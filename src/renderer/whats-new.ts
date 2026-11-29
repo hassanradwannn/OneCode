@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.7': {
+    lead: () => t('Reclaim disk space after OneCode updates.'),
+    highlights: [
+      { icon: 'i-retry', title: () => t('Clean up finished updates'), text: () => t('After a confirmed restart, OneCode removes obsolete update downloads and snapshots while keeping files needed for recovery.') }
+    ]
+  },
   '1.4.6': {
     lead: () => t('Reopen OneCode Remote and pick up where you left off.'),
     highlights: [

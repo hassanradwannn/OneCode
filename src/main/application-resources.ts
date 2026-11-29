@@ -31,6 +31,6 @@ export function packagedApplicationResource(...segments: string[]): string {
 export async function confirmActiveApplicationLayer(): Promise<void> {
   if (process.platform !== 'linux' || !activeApplicationLayer()) return;
   const layers = path.join(app.getPath('userData'), 'application-layers');
-  await fs.rm(path.join(layers, 'launching.json'), { force: true }).catch(() => undefined);
-  await fs.rm(path.join(layers, 'rollback.json'), { force: true }).catch(() => undefined);
+  await fs.rm(path.join(layers, 'launching.json'), { force: true });
+  await fs.rm(path.join(layers, 'rollback.json'), { force: true });
 }

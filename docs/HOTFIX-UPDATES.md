@@ -74,6 +74,8 @@ The main update owner verifies and expands the archive into its versioned cache,
 
 Failures before a successor runs restore the verified previous application snapshot. In a composite update that snapshot is the newly installed base; rollback does not reverse the native installer. An uncertain base installer is not replayed. A running unconfirmed successor is left alone with its rollback copy retained. A forced shutdown or power loss during replacement requires the retained backup or a full installer; automatic recovery is not claimed.
 
+After the updater confirms the successor's visible window, OneCode clears completed downloads and obsolete rollback snapshots from its profile. The same cleanup catches up on older copies covered by the saved success receipt. The updater retains downloads it still needs, unresolved recovery files and the Windows installer/blockmap pair used for differential downloads. On Linux it also retires superseded application layers after layer startup and rollback have settled. Manually downloaded installers and user files are outside the updater's cleanup scope.
+
 The installed full-base version is recorded by the after-pack hook in resources/updater/runtime.json. It is independent of the application version: applying an app capsule cannot advance this base receipt. A matching native hash alone does not satisfy a newer required base; a missing legacy base receipt also requires the verified full base. The detached helper checks the same receipt after installation.
 
 ## Linux application hotfixes

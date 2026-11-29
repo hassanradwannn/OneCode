@@ -59,6 +59,8 @@ import { currentAppImageIdentity, installationKind, type AppImageIdentity } from
 import { explicitBrowserUserData } from './browser.js';
 import { launchBridgePorts } from './bridge-ports.js';
 import { BUILD_CHANNEL } from '../shared/build-channel.js';
+import { activeApplicationLayer } from './application-resources.js';
+import { retireUpdateStorage } from './update-retention.js';
 
 // Explicitly authorized OneCode publisher only. Never use the original project's feed.
 const UPDATES_ENABLED = true;
@@ -195,6 +197,8 @@ type PreparedLinuxLayer = { layer: Awaited<ReturnType<typeof stageLinuxHotfix>>;
 let preparedLinuxLayer: PreparedLinuxLayer | null = null;
 let betaStaged: { config: LocalBetaUpdateConfig; currentRevision: string; targetRevision: string } | null = null;
 let pass: Promise<void> | null = null;
+let retentionPass: Promise<void> | null = null;
+let retentionStarted = false;
 /** Armed only after the requested version and canonical work have both been rechecked. */
 let runAfterInstall = false;
 let requestedVersion: string | null = null;
@@ -267,11 +271,15 @@ export async function restoreUpdateHandoff(): Promise<void> {
     set({ notInstalled: linuxFailure.version });
     logWarn(`update: Linux ${linuxFailure.version} restart was not confirmed (${linuxFailure.error})`);
   }
-  let note: { version?: unknown; schema?: number; status?: string; error?: string; at?: number } | null = null;
+  let note: { version?: unknown; schema?: number; status?: string; error?: string; at?: number; executable?: string } | null = null;
   try { note = JSON.parse(await readFile(handoffNote(), 'utf8')); } catch { return; }
+  if (!note) return;
   // The external bootstrap owns its live handoff. Starting the successor must not erase it.
-  if ((note?.schema === 1 || note?.schema === 2) && note.status !== 'failed' && typeof note.at === 'number' && Date.now() - note.at < 15 * 60_000) return;
-  await rm(handoffNote(), { force: true }).catch(() => undefined);
+  const bootstrap = note?.schema === 1 || note?.schema === 2 || note?.schema === 3;
+  if (bootstrap && note.status !== 'failed' && typeof note.at === 'number' && Date.now() - note.at < 30 * 60_000) return;
+  // A detached installer can still own these files. Keep actual bootstrap receipts for
+  // recovery; the helper archives success and the next explicit update replaces a failure.
+  if (!bootstrap || !note.executable) await rm(handoffNote(), { force: true }).catch(() => undefined);
   const version = typeof note?.version === 'string' && /^\d+\.\d+\.\d+$/.test(note.version) ? note.version : null;
   if (version && isNewer(version, APP_VERSION)) {
     set({ notInstalled: version });
@@ -288,6 +296,42 @@ export function startUpdateChecks(): void {
   recheck = setInterval(() => void checkForUpdates(), RECHECK_MS);
   recheck.unref();
   void checkForUpdates();
+}
+
+/** Run against the visible successor, waiting for the detached installer's terminal receipt.
+ * A download already in progress keeps custody. A later download joins any active cleanup. */
+export function retireUpdatesAfterReady(isQuitting: () => boolean): void {
+  const installation = installationKind();
+  if (retentionStarted || LOCAL_BETA_UPDATE || (installation !== 'windows' && installation !== 'appimage' && installation !== 'deb')) return;
+  const executable = installation === 'appimage' ? currentAppImageIdentity()?.target : process.execPath;
+  if (!executable) return;
+  retentionStarted = true;
+  const deadline = Date.now() + 60_000;
+  const canContinue = () => !runAfterInstall && !isQuitting();
+  const run = async () => {
+    while (pass && canContinue()) await pass;
+    if (!canContinue()) return;
+    const work = retireUpdateStorage({
+      userData: app.getPath('userData'), version: APP_VERSION, channel: BUILD_CHANNEL, installation, executable,
+      activeLayer: activeApplicationLayer()?.root,
+      protectedVersions: [staged?.version, staged?.baseVersion].filter((version): version is string => !!version)
+    }, canContinue);
+    retentionPass = work.then(() => {}, () => {});
+    try {
+      const result = await work;
+      if (result.stages || result.snapshots) logInfo(`update: cleared ${result.stages} completed downloads and ${result.snapshots} obsolete application snapshots`);
+      if ((result.waiting || result.failures) && canContinue() && Date.now() < deadline) {
+        setTimeout(() => { void run(); }, result.waiting ? 1000 : 5000).unref();
+      } else if (result.failures) {
+        logWarn(`update: ${result.failures} obsolete update directories could not be cleared and will be checked again on startup`);
+      }
+    } catch {
+      logWarn('update: could not finish clearing obsolete update files; they will be checked again on startup');
+    } finally {
+      retentionPass = null;
+    }
+  };
+  void run();
 }
 
 /** After a pass: a failure is asked again soon, a success ends the waiting. */
@@ -322,7 +366,7 @@ export function checkForUpdates(): Promise<void> {
   if (runAfterInstall) return Promise.resolve();
   if (!UPDATES_ENABLED) return Promise.resolve();
   if (pass) return pass;
-  const run = runPass()
+  const run = (retentionPass ? retentionPass.then(() => runAfterInstall ? undefined : runPass()) : runPass())
     .catch((err: Error) => {
       // This pass owns GitHub requests; keep its transport failure readable without
       // relabeling HTTP, filesystem or other diagnostics. The log keeps the original.
@@ -1059,6 +1103,8 @@ export function resetUpdateForTests(): void {
   staged = null;
   betaStaged = null;
   pass = null;
+  retentionPass = null;
+  retentionStarted = false;
   runAfterInstall = false;
   listeners.clear();
   if (recheck) clearInterval(recheck);
