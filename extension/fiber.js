@@ -41,7 +41,7 @@
   'use strict';
 
   /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 44;
+  const VERSION = 45;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -1346,6 +1346,7 @@
       const message = messages[index];
       if (!message || typeof message !== 'object') continue;
       const author = message.author;
+      if (author?.role === 'user' && !hiddenMessage(message)) return null;
       if (!author || author.role !== 'assistant') continue;
       const content = message.content;
       if (!content || typeof content !== 'object' || !['text', 'multimodal_text', 'image'].includes(content.content_type)) continue;
@@ -1359,6 +1360,24 @@
   /** Whitespace-only normalisation for an optional DOM decoration match. */
   function visibleText(value) {
     return typeof value === 'string' ? value.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim() : '';
+  }
+
+  // A continued native exchange can expose more than one question. Earlier exact
+  // finals belong to their own questions and are independent of the current end.
+  function earlierFinals(messages) {
+    const finals = new Map();
+    let previous = -1;
+    for (let index = 0; index < (messages?.length || 0); index++) {
+      const item = messages[index];
+      if (item?.author?.role !== 'user' || hiddenMessage(item)) continue;
+      if (previous >= 0) {
+        const question = str(messages[previous].id);
+        const final = turnEndMessageId(messages.slice(previous + 1, index));
+        if (question && final) finals.set(final, question);
+      }
+      previous = index;
+    }
+    return finals;
   }
 
   /**
@@ -2196,10 +2215,15 @@
   }
 
   /** Projects only public user/final assistant bytes from the typed search-unit turn model. */
+  function lastViewQuestionIndex(items) {
+    return items.findLastIndex(item => item?.type === 'user-message' && (str(item.messageId) || str(item.serverMessageId)));
+  }
+
   function messagesFromTurnView(turn) {
     if (!turn || typeof turn !== 'object' || !Array.isArray(turn.items)) return null;
     const out = [], seen = new Set();
-    for (const item of turn.items) {
+    const lastUser = lastViewQuestionIndex(turn.items);
+    for (const [index, item] of turn.items.entries()) {
       if (!item || typeof item !== 'object' || out.length >= MAX_CALLS) continue;
       if (item.type === 'user-message') {
         const id = str(item.messageId) || str(item.serverMessageId);
@@ -2218,7 +2242,7 @@
       if (!id || seen.has(id)) continue;
       const body = typeof item.content === 'string' ? item.content.slice(0, MAX_RENDERED_TEXT) : '';
       const phase = str(item.phase), complete = item.completed === true;
-      const terminal = complete && phase === 'final_answer' && turn.status === 'complete';
+      const terminal = complete && phase === 'final_answer' && (turn.status === 'complete' || index < lastUser);
       const exchange = str(item.turnExchangeId);
       seen.add(id);
       out.push({
@@ -2768,16 +2792,19 @@
     // group while the turn runs. A top-level item owns its id; a nested copy of it is not read twice.
     const topLevel = new Set(entry.turn.items.filter(item => item?.type === 'assistant-message').map(item => str(item.messageId)).filter(Boolean));
     let work = 0;
+    const lastUser = lastViewQuestionIndex(entry.turn.items);
     for (const [index, item] of entry.turn.items.entries()) {
       if (++work > MAX_ROWS) return null;
       if (item?.type === 'user-message' || item?.type === 'assistant-message') {
         const user = item.type === 'user-message', id = str(item.messageId) || (user ? str(item.serverMessageId) : null);
         if (!id) continue;
         if (!remember(id) || (user && item.serverMessageId && item.messageId && item.serverMessageId !== item.messageId)) return null;
+        if (user) lastAnswer = null;
         const role = user ? 'user' : 'assistant', text = user ? item.message : shellItemText(item);
         const final = !user && item.phase === 'final_answer';
         if (final) lastAnswer = item;
-        const completed = final && item.completed === true && entry.turn.status === 'complete';
+        const completed = final && item.completed === true &&
+          (entry.turn.status === 'complete' || index < lastUser);
         messages.push({ id, author: { role }, content: { content_type: 'text', parts: [typeof text === 'string' ? text : ''] },
           channel: user ? null : final ? 'final' : 'commentary', end_turn: completed,
           status: completed ? 'finished_successfully' : 'in_progress', metadata: {} });
@@ -3039,6 +3066,13 @@
         if (shell && !conversation.conflict && conversation.conversationId && endMessageId) {
           const terminal = renderedMessages.find(message => message.role === 'assistant' && message.rawMessageId === endMessageId);
           if (terminal) terminal.stable = true;
+        }
+        if (!conversation.conflict && conversation.conversationId) {
+          const previous = earlierFinals(messages);
+          for (const message of renderedMessages) {
+            if (message.role === 'assistant' && message.responseToQuestionId &&
+                previous.get(message.rawMessageId) === message.responseToQuestionId) message.earlierFinal = true;
+          }
         }
         if (
           codeModeCalls.length === 0 && calls.length === 0 &&

@@ -1918,7 +1918,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return runTaskRequest(requestId ?? randomUUID(), JSON.stringify(['plan', text, backend]), signal => draftTaskPlan(text, backend, publish, signal), publish);
   });
   handle('sessions:send', async (payload) => {
-    const input = inputArgs.parse(payload);
+    const { steerConversationId, ...input } = inputArgs.extend({
+      steerConversationId: z.string().refine(value => isChatProviderConversationId(value, 'chatgpt')).optional()
+    }).parse(payload);
     try { logInfo('main window send received'); } catch { /* Diagnostics cannot reject or replay a Send. */ }
     await validateInputImages(input.images ?? []);
     const authored = input.authoredSource ?? 'text';
@@ -1929,7 +1931,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
         !(await listInputs()).some(row => row.id === input.id) && await applyWrittenFolderApproval(approvalText)) {
       push('state:changed', await buildState());
     }
-    const accepted = await sendDesktopInput(input);
+    const accepted = await sendDesktopInput(input, undefined, steerConversationId);
     try { logInfo('main window send admitted'); } catch { /* Admission already belongs to the outbox. */ }
     return accepted;
   });

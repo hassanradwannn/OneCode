@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 152;
+  const RECORDER_VERSION = 153;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -4194,7 +4194,7 @@
   // 24: adds typed ChatGPT Canvas artifact revisions and generated-video descriptors.
   // 35: adds a bounded mounted-history cursor so repeated scans backfill older native public
   //     thoughts/activity instead of permanently rereading only the newest six turn groups.
-  const FIBER_VERSION = 44;
+  const FIBER_VERSION = 45;
   const FIBER_TIMEOUT_MS = 1500;
   const FIBER_MAX_ROWS = 400;
   /** Assistant turns whose per-call evidence is accepted from one scan. */
@@ -4454,6 +4454,9 @@
           /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(entry.resolvedModel) ? { resolvedModel: entry.resolvedModel } : {}),
         ...(references ? { references } : {}),
         rawText,
+        ...(entry.role === 'assistant' && entry.earlierFinal === true && entry.rawMessageId &&
+            Number.isInteger(entry.order) && typeof entry.responseToQuestionId === 'string'
+          ? { earlierFinal: true } : {}),
         ...(entry.role === 'assistant' && Array.isArray(entry.nativeVisualSurfaces) && entry.nativeVisualSurfaces.length <= 16 &&
           entry.nativeVisualSurfaces.every(surface => typeof surface === 'string' && /^dil:(?:0|[1-9]\d{0,2})$/.test(surface))
           ? { nativeVisualSurfaces: [...new Set(entry.nativeVisualSurfaces)] } : {}),
@@ -4478,6 +4481,7 @@
           conflictingMessages.add(messageId); continue;
         }
         if (message.responseToQuestionId) prior.responseToQuestionId = message.responseToQuestionId;
+        if (message.earlierFinal) prior.earlierFinal = true;
         if (message.stable) prior.stable = true;
         continue;
       }
@@ -4497,6 +4501,7 @@
       if (!question || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(question)) continue;
       if (message.responseToQuestionId && message.responseToQuestionId !== question) conflictingMessages.add(message.messageId);
       else message.responseToQuestionId = question;
+      if (message.earlierFinal && !orderedQuestions.some(later => later.order > message.order)) delete message.earlierFinal;
     }
     const keptMessages = messages.filter((message) => !conflictingMessages.has(message.messageId));
 
@@ -6271,11 +6276,10 @@
           terminalMessageId &&
             (message.rawMessageId === terminalMessageId || message.messageId === terminalMessageId)
         );
-        let state = terminalMessageId
-          ? exactTerminal
-            ? 'final'
-            : 'streaming'
-          : 'streaming';
+        const earlierFinal = message.earlierFinal === true && !exactTerminal && message.responseToQuestionId &&
+          message.responseToQuestionId !== openedUserMessageId && !turn.conversationConflict &&
+          concreteConversation(turn.conversationId) === askedConversation;
+        let state = exactTerminal || earlierFinal ? 'final' : 'streaming';
         // The transcript is independent of MCP correlation and must be durable as soon as
         // ChatGPT exposes a public message id. A thought parent is a stronger logical anchor
         // when available, but it is not permission to record: waiting for it dropped the
@@ -6346,7 +6350,7 @@
             quarantinedTerminalMessageId = terminalMessageId;
         }
         let closedFinal = priorMessage?.closedFinal || null;
-        if (!closedFinal && refusedSettledOwner !== turnId && state === 'final' && message.stable === true && (!turn.terminalState || turn.terminalState === 'complete') && !ownerConflict) {
+        if (!closedFinal && refusedSettledOwner !== turnId && exactTerminal && message.stable === true && (!turn.terminalState || turn.terminalState === 'complete') && !ownerConflict) {
           // Stability may strengthen after the live generation closes. Its exact
           // unchanged settled section can still witness that first stable final;
           // the retained canonical owner alone cannot.
@@ -6368,9 +6372,9 @@
         }
         messagesReported.set(message.messageId, { signature, owner, conflicted: ownerConflict, text: message.rawText, closedFinal });
         if (state === 'streaming' && owner && priorMessage?.text !== message.rawText && freshPublication) noteTurnProgress(owner, 'page-text');
-        const liveAssistant =
+        const liveAssistant = !earlierFinal && (
           Boolean(localOwner && index === activeTurnIndex) ||
-          (!acceptedQuestion && generating && (index === activeTurnIndex || (activeTurnIndex < 0 && index === answer.turns.length - 1)));
+          (!acceptedQuestion && generating && (index === activeTurnIndex || (activeTurnIndex < 0 && index === answer.turns.length - 1))));
         emit({
           kind: 'assistant_message',
           messageId: message.messageId,
@@ -6379,7 +6383,7 @@
           ...(message.resolvedModel ? { resolvedModel: message.resolvedModel } : {}),
           ...(message.references ? { references: message.references } : {}),
           ...(message.createTime ? { authoredAt: message.createTime } : {}),
-          turnId: localOwner || (acceptedQuestion || historicalAggregate ? priorMessage?.owner || streamMessageTurnOwners.get(message.messageId) || undefined : undefined),
+          turnId: localOwner || (acceptedQuestion || historicalAggregate || earlierFinal ? priorMessage?.owner || streamMessageTurnOwners.get(message.messageId) || undefined : undefined),
           text: message.rawText,
           renderedHtml,
           ...(nativeVisualSurfaces?.length ? { nativeVisualSurfaces } : {}),
@@ -6392,7 +6396,7 @@
           ...(liveAssistant && (state === 'final' || (freshPublication && priorMessage?.text !== message.rawText)) ? { activeNow: true } : {}),
           state,
           final: state === 'final',
-          ...(state === 'final' && localOwner && goalTerminalCandidate('completed', localOwner, markedTurns.some(([, marked]) =>
+          ...(exactTerminal && localOwner && goalTerminalCandidate('completed', localOwner, markedTurns.some(([, marked]) =>
               marked.kind === 'HANDOFF' && marked.answer === turn))
             ? { goalEligible: true }
             : {})
@@ -14176,8 +14180,20 @@
         if (await rejectChangedBootstrap() || !sendCurrent()) return false;
         if (permit?.ok !== true || permit.data?.allowed !== true) { await bootstrapDraft.clear(); return false; }
         if (strictResume) {
-          const selected = await CLF_DOM.confirmModelSelection(() => sendCurrent() && stillOnTarget() &&
-            exactBootstrapDraft() && bootstrapDraft.current(), resumeSelection);
+          const currentSelection = () => sendCurrent() && !attempt?.cancelled && stillOnTarget() &&
+            exactBootstrapDraft() && bootstrapDraft.current();
+          let selected = await CLF_DOM.confirmModelSelection(currentSelection, resumeSelection);
+          if (!matchesResumeSelection(selected) && resumeSelection && currentSelection()) {
+            // The fresh composer can lose its proven picker state while the draft is prepared.
+            // Reapply the same native lane once, before arming dispatch and under the same lease.
+            let reproved = false;
+            const restored = await CLF_DOM.selectModelSettings(resumeSelection.model, resumeSelection.reasoningEffort,
+              currentSelection, undefined, resumeSelection.modelSurface ?? boot.modelSurface, undefined,
+              { exactEffort: true, onConfirmed: proof => { reproved = matchesResumeSelection(proof); } });
+            if (restored && reproved && currentSelection()) {
+              selected = await CLF_DOM.confirmModelSelection(currentSelection, resumeSelection);
+            }
+          }
           if (await rejectChangedBootstrap() || !sendCurrent()) return false;
           if (!matchesResumeSelection(selected)) {
             bootstrapAuthorizationFailure = 'bootstrap-model-changed';

@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.8': {
+    lead: () => t('Keep ChatGPT replies and follow-ups in sync with OneCode.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Keep earlier answers visible during a Steer'), text: () => t('OneCode records completed answers under their original questions as a continued chat moves on.') },
+      { icon: 'i-retry', title: () => t('Restore the model before resuming'), text: () => t('Compact & Resume can restore the selected ChatGPT model and effort if the new composer changes them before Send.') },
+      { icon: 'i-file-text', title: () => t('Reclaim disk space after updates'), text: () => t('OneCode clears obsolete update files after confirming the new version has started.') }
+    ]
+  },
   '1.4.7': {
     lead: () => t('Reclaim disk space after OneCode updates.'),
     highlights: [
