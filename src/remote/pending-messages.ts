@@ -3,13 +3,35 @@ import type { InputAttachment } from '../shared/input.js';
 export type OptimisticMessage = { id: string; sessionId: string | null; composerKey?: string; text: string; attachments?: InputAttachment[]; state: 'sending' | 'accepted' | 'unconfirmed'; receipt?: ControlApiInput };
 /** Receipt identity is the only join; identical text and nearby timestamps prove nothing. */
 export function pendingMessages(rows: OptimisticMessage[], inputs: ControlApiInput[], events: ControlApiEvent[], sessionId: string | null, composerKey?: string): OptimisticMessage[] {
-  return rows.flatMap(row => {
-    const receipt = inputs.find(input => input.id === row.id) ?? row.receipt;
+  const receipts = new Map(inputs.map(input => [input.id, input]));
+  const pending = new Map(rows.map(row => [row.id, row]));
+  const messages = events.filter(event => event.kind === 'user_message');
+  const recordedInputs = new Set(messages.map(event => event.inputId));
+  const recordedMessages = new Set(messages.map(event => event.messageId));
+  for (const input of inputs) {
+    const target = input.deliveredSessionId ?? input.sessionId;
+    if (sessionId && target === sessionId && input.authored && !pending.has(input.id) &&
+        input.delivery !== 'sent' && !(input.state === 'cancelled' && input.delivery === 'not_sent')) {
+      pending.set(input.id, { id: input.id, sessionId: target, text: input.text.text, state: 'accepted', receipt: input });
+    }
+  }
+  return [...pending.values()].flatMap(row => {
+    const receipt = receipts.get(row.id) ?? row.receipt;
     const target = receipt?.deliveredSessionId ?? receipt?.sessionId ?? row.sessionId;
-    if (target !== sessionId || target === null && composerKey !== undefined && row.composerKey !== composerKey) return [];
-    if (events.some(event => event.kind === 'user_message' && (event.inputId === row.id || !!receipt?.messageId && event.messageId === receipt.messageId))) return [];
+    if (receipt?.state === 'cancelled' && receipt.delivery === 'not_sent' ||
+        target !== sessionId || target === null && composerKey !== undefined && row.composerKey !== composerKey) return [];
+    if (recordedInputs.has(row.id) || receipt?.messageId && recordedMessages.has(receipt.messageId)) return [];
     return [{ ...row, receipt }];
   });
+}
+
+export function pendingMessageStatus(row: OptimisticMessage): string {
+  const receipt = row.receipt;
+  if (receipt?.delivery === 'sent') return 'Sent ✓';
+  if (receipt?.delivery === 'not_sent') return receipt.error || 'Not sent';
+  if (row.state === 'unconfirmed' || receipt?.delivery === 'unconfirmed') return receipt?.error || 'Delivery unconfirmed';
+  if (receipt?.state === 'queued' && ['after-turn', 'finish'].includes(receipt.mode)) return 'Queued after this turn';
+  return receipt?.error || 'Sending…';
 }
 
 /** Retire only the stored draft that produced this exact accepted send. */

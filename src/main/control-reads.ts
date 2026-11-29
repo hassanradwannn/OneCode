@@ -14,8 +14,9 @@ import type {
   ControlApiText
 } from '../shared/control-api.js';
 import { positionOf } from '../shared/chronology.js';
+import { hasProviderDirective } from '../shared/content-reference.js';
 import { chatProviderForStoredConversation } from '../shared/chat-provider.js';
-import { normalizedToolOutcome, toolCallSummary } from '../shared/session.js';
+import { messageReferences, normalizedToolOutcome, toolCallSummary } from '../shared/session.js';
 import type { SessionEvent, SessionEventKind, SessionSummary, StoredText, SwarmState } from '../shared/session.js';
 import type { LogEntry } from '../shared/types.js';
 import { userPromptText } from '../shared/user-prompt.js';
@@ -25,7 +26,7 @@ import type { SessionControlsView } from './bridge.js';
 import { getLog, logWarn } from './logger.js';
 import { redactSecretText } from './redaction.js';
 import { deliveryProof, listInputs } from './session/input.js';
-import { automaticInput, inputNoticeVisible, MAX_INPUT_IMAGES } from '../shared/input.js';
+import { automaticInput, canSendQueuedNow, inputNoticeVisible, MAX_INPUT_IMAGES } from '../shared/input.js';
 import type { InputEntry } from './session/input.js';
 import { readSession, readSessionEvents, readSessionList, sessionListCursorSchema } from './session/read-model.js';
 
@@ -47,6 +48,7 @@ export class RequestError extends Error {
 
 /** Caps on free text, so a page's size is bounded by its row limit. */
 const TEXT_CAP = 4_000;
+const RICH_TEXT_CAP = 256 * 1024;
 const TOOL_TEXT_CAP = 2_000;
 const TITLE_CAP = 200;
 const TASK_CAP = 1_000;
@@ -285,7 +287,8 @@ async function sessionDetail(id: string, params: URLSearchParams): Promise<Contr
 
 // ---------------------------------------------------------------- events
 
-export function projectEvent(event: SessionEvent, includeNativeMarkup = false): ControlApiEvent {
+export function projectEvent(event: SessionEvent, includeNativeMarkup = false, remote = false): ControlApiEvent {
+  const rich = remote && includeNativeMarkup;
   const base: ControlApiEvent = {
     seq: event.seq,
     // Where the row sits in history. A revised message keeps its first position but carries its
@@ -313,7 +316,8 @@ export function projectEvent(event: SessionEvent, includeNativeMarkup = false): 
         .map(asset => ({ id: asset.id, mimeType: asset.mimeType }));
       return {
         ...base,
-        message: authored === null || authored === undefined ? stored(event.message) : plain(authored),
+        message: authored === null || authored === undefined ? stored(event.message, rich ? RICH_TEXT_CAP : TEXT_CAP)
+          : plain(authored, rich ? RICH_TEXT_CAP : TEXT_CAP),
         messageId: event.messageId,
         inputId: event.inputId,
         inputDelivery: event.inputDelivery,
@@ -325,11 +329,22 @@ export function projectEvent(event: SessionEvent, includeNativeMarkup = false): 
     case 'assistant_message': {
       const nativeId = event.providerMessageId ?? event.messageId;
       const capture = event.renderedHtml;
-      const nativeMarkup = includeNativeMarkup && event.final && nativeId && capture && !capture.truncated &&
-        capture.text.length <= 256 * 1024 && /data-(?:dil-response|onecode-rich-message)/.test(capture.text)
-        ? { messageId: nativeId, capture: stored(capture, 256 * 1024) } : undefined;
-      return { ...base, message: stored(event.message), messageId: event.messageId, final: event.final,
-        state: event.state, resolvedModel: event.resolvedModel, ...(nativeMarkup ? { nativeMarkup } : {}) };
+      const source = event.message.text;
+      const hasReferences = /\uE200|chatgpt-content-reference\{/.test(source);
+      const native = nativeId && capture && (event.final || rich) && /data-(?:dil-response|onecode-rich-message)/.test(capture.text);
+      const markup = includeNativeMarkup && capture && !capture.truncated && capture.text.length <= RICH_TEXT_CAP &&
+        (native || rich && (hasReferences || hasProviderDirective(source))) ? stored(capture, RICH_TEXT_CAP) : undefined;
+      const references = rich && hasReferences && event.references ? messageReferences(event.references.map(reference => ({
+        ...reference,
+        sources: reference.sources.filter(item => redactSecretText(item.url) === item.url).map(item => ({
+          ...item, title: redactSecretText(item.title), source: item.source && redactSecretText(item.source),
+          snippet: item.snippet && redactSecretText(item.snippet)
+        }))
+      }))) : undefined;
+      return { ...base, message: stored(event.message, rich ? RICH_TEXT_CAP : TEXT_CAP), messageId: event.messageId, final: event.final,
+        state: event.state, resolvedModel: event.resolvedModel,
+        ...(native && markup ? { nativeMarkup: { messageId: nativeId, capture: markup } } : markup ? { referenceMarkup: markup } : {}),
+        ...(references ? { references } : {}) };
     }
     case 'native_image':
     case 'native_video':
@@ -390,19 +405,20 @@ export function projectEvent(event: SessionEvent, includeNativeMarkup = false): 
 }
 
 /** One row that cannot be read must not take the rest of the page with it. */
-export function projectReadableEvent(event: SessionEvent, includeNativeMarkup = false): ControlApiEvent {
+export function projectReadableEvent(event: SessionEvent, includeNativeMarkup = false, remote = false): ControlApiEvent {
   try {
-    return projectEvent(event, includeNativeMarkup);
+    return projectEvent(event, includeNativeMarkup, remote);
   } catch {
     return { seq: event.seq, position: event.seq, time: event.time, kind: event.kind, source: event.source, unreadable: true };
   }
 }
 
-async function sessionEvents(id: string, params: URLSearchParams): Promise<ControlApiEvents> {
+async function sessionEvents(id: string, params: URLSearchParams, remote: boolean): Promise<ControlApiEvents> {
+  const maxCursor = remote ? Number.MAX_SAFE_INTEGER : 10_000_000;
   const { rich, ...query } = parseQuery(params, {
-    from: integer(0, 10_000_000).optional(),
-    before: integer(1, 10_000_000).optional(),
-    after: integer(0, 10_000_000).optional(),
+    from: integer(0, maxCursor).optional(),
+    before: integer(1, maxCursor).optional(),
+    after: integer(0, maxCursor).optional(),
     limit: integer(1, MAX_EVENTS).optional(),
     kinds: csv(keysOf(EVENT_KINDS)).optional(),
     rich: z.literal('1').optional()
@@ -413,9 +429,9 @@ async function sessionEvents(id: string, params: URLSearchParams): Promise<Contr
     throw new RequestError(400, 'invalid_query', 'from cannot be combined with before or after');
   }
   return heavy(async () => {
-    const page = await readSessionEvents(id, { ...query, limit: query.limit ?? 50, byResidence: false });
+    const page = await readSessionEvents(id, { ...query, limit: query.limit ?? 50, byResidence: remote });
     if (!page) throw new RequestError(404, 'session_not_found');
-    return { events: page.events.map(event => projectReadableEvent(event, rich === '1')), total: page.total, nextFrom: page.nextFrom,
+    return { events: page.events.map(event => projectReadableEvent(event, rich === '1', remote)), total: page.total, nextFrom: page.nextFrom,
       ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}) };
   });
 }
@@ -451,7 +467,9 @@ export function streamEvents(id: string, from: number, kinds: SessionEventKind[]
 
 // ---------------------------------------------------------------- inputs
 
-export function projectInput(entry: InputEntry): ControlApiInput {
+export function projectInput(entry: InputEntry, remote = false): ControlApiInput {
+  const automatic = automaticInput(entry);
+  const authored = remote && (!entry.purpose || entry.purpose === 'user') && entry.authoredSource !== 'none' && !automatic;
   return {
     id: entry.id,
     sessionId: entry.sessionId,
@@ -465,7 +483,7 @@ export function projectInput(entry: InputEntry): ControlApiInput {
     transportIntent: entry.transportIntent ?? null,
     // Filed by the app itself (a saved interval, recovery pickup or automatic follow-up).
     // A silence boundary alone is not that: it can ride a message a person typed.
-    automatic: automaticInput(entry),
+    automatic,
     purpose: entry.purpose ?? null,
     createdAt: entry.createdAt,
     dueAt: entry.dueAt,
@@ -475,11 +493,13 @@ export function projectInput(entry: InputEntry): ControlApiInput {
     requiresAuthorization: entry.requiresAuthorization === true,
     cancelledByUser: entry.cancelledByUser === true,
     queueOrder: entry.queueOrder ?? null,
+    ...(remote && canSendQueuedNow(entry) ? { canSendNow: true as const } : {}),
+    ...(authored ? { authored: true as const } : {}),
     model: entry.model,
     reasoningEffort: entry.reasoningEffort,
     messageId: entry.messageId ?? null,
     error: entry.error ? line(entry.error, SUMMARY_CAP) : null,
-    text: plain(entry.text),
+    text: authored ? plain(entry.authoredSource === 'objective' ? entry.objective ?? entry.text : entry.text, RICH_TEXT_CAP) : plain(entry.text),
     attachments: entry.attachments?.length ?? 0,
     images: entry.images?.length ?? 0
   };
@@ -497,10 +517,13 @@ export function selectInputs(rows: readonly InputEntry[], query: { state?: reado
   return { rows: matching.slice(-query.limit), total: matching.length };
 }
 
-async function inputs(params: URLSearchParams): Promise<ControlApiInputs> {
-  const query = parseQuery(params, { state: csv(keysOf(INPUT_STATES)).optional(), limit: integer(1, 500).optional() });
-  const selected = selectInputs(await listInputs(), { state: query.state, limit: query.limit ?? 100 });
-  return { inputs: selected.rows.map(projectInput), total: selected.total };
+async function inputs(params: URLSearchParams, remote: boolean): Promise<ControlApiInputs> {
+  const query = parseQuery(params, { state: csv(keysOf(INPUT_STATES)).optional(), limit: integer(1, 500).optional(),
+    ...(remote ? { sessionId: z.string().regex(/^[0-9a-z-]{8,64}$/).optional() } : {}) });
+  const rows = await listInputs();
+  const selected = selectInputs(query.sessionId ? rows.filter(row => (row.deliveredSessionId ?? row.sessionId) === query.sessionId) : rows,
+    { state: query.state, limit: query.limit ?? 100 });
+  return { inputs: selected.rows.map(row => projectInput(row, remote)), total: selected.total };
 }
 
 // ---------------------------------------------------------------- agents
@@ -574,15 +597,16 @@ const SESSION_ROUTE = /^\/v1\/sessions\/([0-9a-z-]{8,64})(\/events)?$/;
  * case-insensitive match would let a differently cased spelling reach the store on filesystems
  * that ignore case, so only the exact spelling is a route.
  */
-export async function serveRead(route: string, params: URLSearchParams): Promise<unknown | undefined> {
+export async function serveRead(route: string, params: URLSearchParams, options?: { remote: boolean }): Promise<unknown | undefined> {
+  const remote = options?.remote ?? false;
   if (route === '/v1/sessions') return sessionList(params);
-  if (route === '/v1/inputs') return inputs(params);
+  if (route === '/v1/inputs') return inputs(params, remote);
   if (route === '/v1/agents') {
     parseQuery(params, {});
     return projectAgents(swarmState());
   }
   if (route === '/v1/log') return activityLog(params);
   const session = SESSION_ROUTE.exec(route);
-  if (session) return session[2] ? sessionEvents(session[1]!, params) : sessionDetail(session[1]!, params);
+  if (session) return session[2] ? sessionEvents(session[1]!, params, remote) : sessionDetail(session[1]!, params);
   return undefined;
 }

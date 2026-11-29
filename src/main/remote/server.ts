@@ -260,7 +260,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     if (req.method === 'GET' && /^\/api\/inputs\/[0-9a-f-]{36}$/.test(route.pathname)) {
       const input = (await listInputs()).find(row => row.id === route.pathname.split('/').at(-1));
-      json(res, 200, input ? projectInput(input) : null); return;
+      json(res, 200, input ? projectInput(input, true) : null); return;
     }
     if (req.method === 'GET' && route.pathname === '/api/schedules') { json(res, 200, await chatScheduler.list()); return; }
     if (req.method === 'GET' && route.pathname === '/api/bootstrap') {

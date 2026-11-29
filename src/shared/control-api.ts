@@ -262,6 +262,8 @@ export type ControlApiEvent = {
   /** `assistant_message`. */
   final?: boolean;
   nativeMarkup?: { messageId: string; capture: ControlApiText };
+  referenceMarkup?: ControlApiText;
+  references?: import('./session.js').MessageReference[];
   state?: string;
   resolvedModel?: string;
   /** `session_start`. */
@@ -348,6 +350,8 @@ export interface ControlApiInput {
   requiresAuthorization: boolean;
   cancelledByUser: boolean;
   queueOrder: number | null;
+  canSendNow?: true;
+  authored?: true;
   model: string | null;
   reasoningEffort: string | null;
   messageId: string | null;

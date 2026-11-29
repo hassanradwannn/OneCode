@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { CHAT_PROVIDERS, chatProviderForConversation } from '../../shared/chat-provider.js';
 import { REASONING_EFFORTS } from '../../shared/session.js';
 import { getSession, renameSession } from '../session/store.js';
-import { sendDesktopInput, cancelDesktopInput } from '../session/start-input.js';
+import { sendDesktopInput, cancelDesktopInput, sendQueuedDesktopInputNow } from '../session/start-input.js';
 import { applyWrittenFolderApproval } from '../root-approval.js';
 import { listInputs } from '../session/input.js';
 import { ensureSelectedChatReady, sessionControlsFor, stopSessionTurn } from '../bridge.js';
@@ -20,6 +20,7 @@ const sessionId = z.string().regex(/^[0-9a-z-]{8,64}$/);
 const send = z.object({ action: z.literal('send'), id: z.string().uuid(), sessionId: sessionId.nullable(), provider: z.enum(CHAT_PROVIDERS),
   text: z.string().trim().min(1).max(64_000), model: z.string().max(200).nullable(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable(),
   modelSurface: z.enum(['chat', 'work']).optional(),
+  expectedConversationId: z.string().min(1).max(256).optional(),
   expectedTurnId: z.string().min(1).max(256).nullable(), afterTurn: z.boolean().optional(), automation: z.enum(['off', 'goal', 'loop']).optional(),
   attachments: z.array(attachmentSchema).max(20).optional(),
   projectId: z.string().uuid().nullable().optional(),
@@ -32,6 +33,8 @@ export const remoteActionSchema = z.discriminatedUnion('action', [send,
   z.object({ action: z.literal('stop'), id: z.string().uuid(), sessionId, expectedTurnId: z.string().min(1).max(256) }).strict(),
   z.object({ action: z.literal('rename'), id: z.string().uuid(), sessionId, title: z.string().trim().min(1).max(120), expectedTitle: z.string().max(120) }).strict(),
   z.object({ action: z.literal('cancel'), id: z.string().uuid(), inputId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal('sendQueuedNow'), id: z.string().uuid(), sessionId, inputId: z.string().uuid(),
+    expectedTurnId: z.string().min(1).max(256).nullable() }).strict(),
   z.object({ action: z.literal('refreshModels'), id: z.string().uuid(), provider: z.enum(CHAT_PROVIDERS),
     model: z.string().min(1).max(200).regex(/^[^\u0000-\u001f\u007f]+$/).optional() }).strict(),
   z.object({ action: z.literal('preferences'), id: z.string().uuid(), expectedRevision: z.string().regex(/^[0-9a-f]{64}$/), changes: z.unknown() }).strict()
@@ -54,6 +57,14 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
     : ensureSelectedChatReady(body.sessionId);
   if (body.action === 'rename') { await renameSession(body.sessionId, body.title, 'manual', undefined, body.expectedTitle); return { title: body.title }; }
   if (body.action === 'stop') return stopSessionTurn(body.sessionId, body.expectedTurnId);
+  if (body.action === 'sendQueuedNow') {
+    const input = (await listInputs()).find(row => row.id === body.inputId);
+    if (input?.sessionId !== body.sessionId || input.conversationId !== session?.conversationId)
+      throw new Error('This message is no longer queued in this chat.');
+    if (!await sendQueuedDesktopInputNow(body.inputId, { delivery: body.expectedTurnId ? 'direct' : 'idle', turnId: body.expectedTurnId }))
+      throw new Error('This message can no longer be sent immediately.');
+    return { queued: true };
+  }
   if (body.modelSurface && (body.provider !== 'chatgpt' || !body.model)) throw new Error('A native Chat/Work model surface requires an explicit ChatGPT model.');
   const existing = (await listInputs()).find(row => row.id === body.id);
   const text = body.plan?.[0] ?? body.text;
@@ -61,7 +72,7 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   if (existing) {
     if ((existing.projectId ?? null) !== (body.projectId ?? null) || existing.text !== text || existing.objective !== objective || JSON.stringify(existing.stages ?? []) !== JSON.stringify(body.plan?.slice(1) ?? []) || existing.sessionId !== (body.sessionId ?? body.id) || existing.chatProvider !== body.provider || existing.model !== body.model || existing.reasoningEffort !== body.reasoningEffort || existing.requestedModelSurface !== body.modelSurface || existing.automation !== body.automation || JSON.stringify(existing.attachments ?? []) !== JSON.stringify(body.attachments ?? []))
       throw new Error('Message id belongs to a different input.');
-    return { input: projectInput(existing) };
+    return { input: projectInput(existing, true) };
   }
   if (session?.conversationId && chatProviderForConversation(session.conversationId) !== body.provider) throw new Error('An existing chat keeps its provider.');
   if (body.projectId) {
@@ -71,7 +82,11 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   }
   const controls = session ? await sessionControlsFor(session.id) : null;
   const activeTurnId = controls?.unfinishedTurnId ?? controls?.activeTurnId ?? null;
-  if ((activeTurnId ?? null) !== body.expectedTurnId) throw new Error('Task state changed. Refresh before sending.');
+  if (body.expectedConversationId && session?.conversationId !== body.expectedConversationId)
+    throw new Error('The provider chat changed. Review the current chat before sending.');
+  const immediateSteer = body.provider === 'chatgpt' && body.expectedTurnId && body.expectedConversationId &&
+    !body.afterTurn && !body.plan ? body.expectedConversationId : undefined;
+  if (!immediateSteer && activeTurnId !== body.expectedTurnId) throw new Error('Task state changed. Review the current chat before sending.');
   if (body.model) {
     const model = resolveChatModel(getChatModels(body.provider).models, body.model);
     // An explicit observed mode can outlive this mutable catalog's other surface.
@@ -91,6 +106,8 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
     ...(body.plan ? { objective, stages: body.plan.slice(1), authoredSource: 'objective' as const }
       : body.automation === 'goal' ? { objective, authoredSource: 'text' as const } : {}),
     ...(body.attachments?.length ? { attachments: body.attachments } : {}),
-    ...(activeTurnId && !body.afterTurn && !body.plan ? { steerTurnId: activeTurnId } : {}), mode: body.plan && activeTurnId ? 'finish' : body.afterTurn ? 'after-turn' : 'auto', dueAt: Date.now(), model: body.model, reasoningEffort: body.reasoningEffort });
-  return { input: projectInput(input) };
+    ...((immediateSteer || activeTurnId) && !body.afterTurn && !body.plan ? { steerTurnId: body.expectedTurnId! } : {}),
+    mode: body.plan && activeTurnId ? 'finish' : body.afterTurn ? 'after-turn' : 'auto', dueAt: Date.now(), model: body.model, reasoningEffort: body.reasoningEffort },
+  undefined, immediateSteer);
+  return { input: projectInput(input, true) };
 }

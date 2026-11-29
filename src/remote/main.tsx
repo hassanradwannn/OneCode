@@ -16,7 +16,8 @@ import { resolveChatModel, currentModelChoiceLabel, nativeReasoningControl, type
 import '../renderer/icons.css';
 import type { InputAttachment } from '../shared/input.js';
 import { historyRoute, mergeHistory } from './history.js';
-import { pendingMessages, retireSubmittedDraft, type OptimisticMessage } from './pending-messages.js';
+import { CONTROL_EVENTS_PAGE_SIZE } from '../shared/control-limits.js';
+import { pendingMessages, pendingMessageStatus, retireSubmittedDraft, type OptimisticMessage } from './pending-messages.js';
 import { settleRemotePoll } from './poll.js';
 
 type RemoteAppearance = { theme: 'system' | 'dark' | 'light'; textSize: 'default' | 'large' | 'extra' };
@@ -96,12 +97,18 @@ function Settings({ bootstrap, refresh, back, appearance, saveAppearance, discon
 function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initialBootstrap: RemoteBootstrap | null }) {
   const [bootstrap, setBootstrap] = useState<RemoteBootstrap | null>(initialBootstrap), [sessions, setSessions] = useState<RemoteSession[]>([]), [nextCursor, setNextCursor] = useState<string | null>(null);
   const [newProject, setNewProject] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null), [detail, setDetail] = useState<RemoteSessionDetail | null>(null), [events, setEvents] = useState<ControlApiEvents['events']>([]), [inputs, setInputs] = useState<ControlApiInput[]>([]);
+  const [selected, setSelected] = useState<string | null>(() => {
+    try {
+      const saved = sessionStorage.getItem('onecode-remote-chat');
+      return saved && /^[0-9a-z-]{8,64}$/.test(saved) ? saved : null;
+    } catch { return null; }
+  });
+  const [detail, setDetail] = useState<RemoteSessionDetail | null>(null), [events, setEvents] = useState<ControlApiEvents['events']>([]), [inputs, setInputs] = useState<ControlApiInput[]>([]);
   const [provider, setProvider] = useState<ChatProvider | null>(initialBootstrap?.preferences.chatProvider ?? initialBootstrap?.providers[0]?.id ?? null), [model, setModel] = useState(''), [effort, setEffort] = useState(''), [draft, setDraft] = useState(''), [view, setView] = useState('chat');
   const [modelSurface, setModelSurface] = useState<NativeModelSurface | undefined>();
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [connected, setConnected] = useState(false), [sending, setSending] = useState(false), [pending, setPending] = useState<string | null>(null), [editing, setEditing] = useState(false), [title, setTitle] = useState('');
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
-  const pendingRef = useRef(pending); pendingRef.current = pending;
+  const [pollError, setPollError] = useState(''), [historyError, setHistoryError] = useState(''), [historyLoaded, setHistoryLoaded] = useState(false);
   const [appearance, setAppearance] = useState(loadAppearance);
   const [mode, setMode] = useState<'off' | 'goal' | 'loop'>('off'), [modeChanged, setModeChanged] = useState(false);
   const [attachments, setAttachments] = useState<InputAttachment[]>([]), [uploading, setUploading] = useState(false);
@@ -121,7 +128,54 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const composerKey = selected ?? `new:${newProject ?? ''}`;
   const composerKeyRef = useRef(composerKey); composerKeyRef.current = composerKey;
   selectedRef.current = selected; draftRef.current = draft; boot.current = bootstrap;
-  const pendingTarget = useRef<string | null>(null), pendingDraft = useRef(''), listLoaded = useRef(false);
+  type Submission = { id: string; key: string; text: string; planKey?: string; checking?: boolean; readingReceipt?: boolean };
+  const submission = useRef<Submission | null>(null), listLoaded = useRef(false);
+  function switchChat(id: string | null): void {
+    selectedRef.current = id;
+    setSelected(id);
+    try {
+      if (id) sessionStorage.setItem('onecode-remote-chat', id);
+      else sessionStorage.removeItem('onecode-remote-chat');
+    } catch { /* in-memory selection */ }
+  }
+  function acceptSend(sent: Submission, receipt: ControlApiInput): void {
+    if (submission.current !== sent) return;
+    const target = receipt.deliveredSessionId ?? receipt.sessionId;
+    setOptimistic(rows => rows.map(row => row.id === sent.id ? { ...row, sessionId: target, receipt, state: 'accepted' } : row));
+    retireSubmittedDraft(drafts.current, attachmentDrafts.current, sent.key, sent.text);
+    if (sent.planKey) plans.current.delete(sent.planKey);
+    if (composerKeyRef.current === sent.key) {
+      if (draftRef.current === sent.text) {
+        draftRef.current = ''; setDraft(''); setAttachments([]);
+        drafts.current.delete(sent.key); attachmentDrafts.current.delete(sent.key);
+      }
+      if (target && selectedRef.current !== target) {
+        setHistoryLoaded(false); setHistoryError(''); setEvents([]); setNextBefore(null); setDetail(null);
+        switchChat(target);
+      }
+      if (sent.planKey) setPlan(null);
+    }
+    submission.current = null; setPending(null); setSending(false); setNotice(''); setError('');
+  }
+  function refuseSend(sent: Submission, error: string): void {
+    if (submission.current !== sent) return;
+    setOptimistic(rows => rows.filter(row => row.id !== sent.id));
+    submission.current = null; setPending(null); setSending(false); setError(error);
+  }
+  async function checkSubmission(sent: Submission, signal?: AbortSignal): Promise<void> {
+    if (sent.readingReceipt) return;
+    sent.readingReceipt = true;
+    try {
+      const receipt = await request<ControlApiInput | null>(`inputs/${sent.id}`, undefined, signal);
+      if (signal?.aborted || submission.current !== sent) return;
+      if (receipt) { acceptSend(sent, receipt); return; }
+      const operation = await request<{ state: string; result?: { ok: boolean; error?: string } } | null>(`operations/${sent.id}`, undefined, signal);
+      if (signal?.aborted || submission.current !== sent) return;
+      if (operation?.state === 'done' && operation.result?.ok === false) {
+        refuseSend(sent, operation.result.error ?? 'Message was not admitted');
+      } else setNotice('Delivery remains unconfirmed.');
+    } finally { sent.readingReceipt = false; }
+  }
   const refreshBootstrap = async () => { const value = await request<RemoteBootstrap>('bootstrap'); setBootstrap(value); return value; };
   useEffect(() => { if (bootstrap && provider === null) setProvider(bootstrap.preferences.chatProvider ?? bootstrap.providers[0]!.id); }, [bootstrap, provider]);
   useEffect(() => {
@@ -130,27 +184,10 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     const poll = async () => {
       const fresh = () => !controller.signal.aborted && selectedRef.current === selected;
       const tasks: Array<() => Promise<void>> = [];
-      tasks.push(async () => {
-        // Keep each browser below the host's bounded journal reader limit.
-        const list = await request<RemoteSessionList>('sessions?limit=50', undefined, controller.signal);
-        if (!fresh()) return;
-        setSessions(previous => [...list.sessions.filter(row => row.conversationId || row.origin?.kind === 'desktop'), ...previous.filter(row => !list.sessions.some(current => current.id === row.id))]);
-        if (!listLoaded.current) { listLoaded.current = true; setNextCursor(list.nextCursor); }
-      });
-      tasks.push(async () => {
-        const queued = await request<ControlApiInputs>('inputs?limit=200', undefined, controller.signal);
-        if (!fresh()) return;
-        setInputs(queued.inputs);
-        if (pendingRef.current) { const input = queued.inputs.find(row => row.id === pendingRef.current); if (input) { setOptimistic(rows => rows.map(row => row.id === input.id ? { ...row, sessionId: input.deliveredSessionId ?? input.sessionId, receipt: input } : row)); setPending(null); setSending(false); retireSubmittedDraft(drafts.current, attachmentDrafts.current, pendingTarget.current, pendingDraft.current); if (composerKeyRef.current === pendingTarget.current) { if (draftRef.current === pendingDraft.current) { setDraft(''); setAttachments([]); } if (input.deliveredSessionId ?? input.sessionId) setSelected(input.deliveredSessionId ?? input.sessionId); } setNotice(''); } }
-      });
       if (selected) tasks.push(async () => {
-        const snapshot = await request<RemoteSessionDetail>(`sessions/${selected}?live=1`, undefined, controller.signal);
-        if (fresh()) setDetail(snapshot);
-      });
-      if (selected) tasks.push(async () => {
-        const history = await request<ControlApiEvents>(historyRoute(selected, historyFrom), undefined, controller.signal);
-        if (!fresh()) return;
-        if (history) {
+        try {
+          const history = await request<ControlApiEvents>(historyRoute(selected, historyFrom), undefined, controller.signal);
+          if (!fresh()) return;
           for (const event of history.events) if (event.presentation?.openId) {
             const id = event.presentation.openId;
             if (historyInitialized && !seenPresentations.has(id)) setFocusOpenId(id);
@@ -159,7 +196,36 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           if (!historyInitialized) setNextBefore(history.nextBefore ?? null);
           historyInitialized = true; historyFrom = history.nextFrom;
           setEvents(previous => mergeHistory(previous, history.events));
+          setHistoryLoaded(true); setHistoryError('');
+        } catch (error) {
+          if (fresh() && !(error instanceof RemoteRequestError && error.message === 'busy')) {
+            setHistoryError(error instanceof RemoteRequestError && error.status === 404
+              ? 'This chat is no longer available.' : 'Could not load chat history. Retrying…');
+          }
+          throw error;
         }
+      });
+      tasks.push(async () => {
+        // Keep each browser below the host's bounded journal reader limit.
+        const list = await request<RemoteSessionList>('sessions?limit=50', undefined, controller.signal);
+        if (!fresh()) return;
+        setSessions(previous => [...list.sessions.filter(row => row.conversationId || row.origin?.kind === 'desktop'), ...previous.filter(row => !list.sessions.some(current => current.id === row.id))]);
+        if (!listLoaded.current) { listLoaded.current = true; setNextCursor(list.nextCursor); }
+      });
+      tasks.push(async () => {
+        const queued = selected ? await request<ControlApiInputs>(`inputs?limit=200&sessionId=${encodeURIComponent(selected)}`, undefined, controller.signal) : null;
+        if (!fresh()) return;
+        setInputs(queued?.inputs ?? []);
+        const sent = submission.current;
+        if (sent?.checking) {
+          const receipt = queued?.inputs.find(row => row.id === sent.id);
+          if (receipt) acceptSend(sent, receipt);
+          else await checkSubmission(sent, controller.signal);
+        }
+      });
+      if (selected) tasks.push(async () => {
+        const snapshot = await request<RemoteSessionDetail>(`sessions/${selected}?live=1`, undefined, controller.signal);
+        if (fresh()) setDetail(snapshot);
       });
       if (skipBootstrapOnce) skipBootstrapOnce = false;
       else tasks.push(async () => {
@@ -174,24 +240,28 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
         // A rejected history query is an application error, not a lost transport.
         if (!(failed instanceof RemoteRequestError) || failed.status === 401 || failed.status >= 500) setConnected(false);
         else setConnected(true);
-        setError(failed.message === 'invalid_query' ? 'Chat history could not load. Reload this page to use the updated client.' : failed.message);
-      } else if (!failures.length) { setConnected(true); setError(''); }
+        setPollError(failed.message);
+      } else if (!failures.length) { setConnected(true); setPollError(''); }
       if (!controller.signal.aborted) timer = setTimeout(() => { void poll(); }, 2500);
     };
     void poll(); return () => { controller.abort(); clearTimeout(timer); };
   }, [selected]);
-  useEffect(() => { if (following.current && boot.current?.preferences.followOutput !== false) pane.current?.scrollTo({ top: pane.current.scrollHeight }); }, [events, optimistic]);
+  useEffect(() => { if (following.current && boot.current?.preferences.followOutput !== false) pane.current?.scrollTo({ top: pane.current.scrollHeight }); }, [events, optimistic, view]);
   useEffect(() => {
     const node = pane.current;
     if (selected && nextBefore !== null && !loadingEarlier && !earlierFailed && node && node.scrollHeight <= node.clientHeight + 96) void loadEarlier();
   }, [selected, nextBefore, loadingEarlier, earlierFailed, events.length]);
   function select(id: string | null, projectId: string | null = null): void {
     const nextKey = id ?? `new:${projectId ?? ''}`;
+    setView('chat');
+    if (nextKey === composerKeyRef.current) return;
+    composerKeyRef.current = nextKey;
     setNewProject(projectId);
     earlierFlight.current = null; setEarlierFailed(false);
     setFocusOpenId(null);
+    setHistoryLoaded(false); setHistoryError(''); setError('');
     attachmentDrafts.current.set(composerKey, attachments); setAttachments(attachmentDrafts.current.get(nextKey) ?? []); setMode('off'); setModeChanged(false);
-    drafts.current.set(composerKey, draft); setSelected(id); setDetail(null); setEvents([]); setNextBefore(null); setLoadingEarlier(false); setNotice(''); setPlan(plans.current.get(nextKey) ?? null); setDraft(drafts.current.get(nextKey) ?? ''); setView('chat'); setModel(''); setEffort(''); setModelSurface(undefined); setModelEdited(false); setEditing(false); following.current = true;
+    drafts.current.set(composerKey, draft); switchChat(id); setDetail(null); setEvents([]); setNextBefore(null); setLoadingEarlier(false); setNotice(''); setPlan(plans.current.get(nextKey) ?? null); setDraft(drafts.current.get(nextKey) ?? ''); setModel(''); setEffort(''); setModelSurface(undefined); setModelEdited(false); setEditing(false); following.current = true;
     if (id === null) setProvider(bootstrap?.preferences.chatProvider ?? null);
     else void action<import('../shared/chat-readiness.js').SelectedChatReadiness>({ action: 'selectChat', id: crypto.randomUUID(), sessionId: id })
       .catch(error => { if (selectedRef.current === id) setError((error as Error).message); });
@@ -215,32 +285,35 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   }, [selected, currentDetail?.selection?.model, currentDetail?.selection?.reasoningEffort, currentDetail?.selection?.modelSurface, actualProvider, catalog?.models.observedAt, modelEdited, bootstrap?.preferences.defaultChatModelAffinity]);
   const activePlan = plan?.key === (composerKey) ? plan : null;
   const planInvalid = !!activePlan?.stages && (!activePlan.stages.length || activePlan.stages.some(stage => !stage.trim()) || JSON.stringify(activePlan.stages).length > 12000);
-  const delivering = inputs.some(row => (row.sessionId === selected || row.deliveredSessionId === selected) && !!selected && !row.automatic && row.delivery === 'pending' && row.state === 'queued');
+  const queuedFollowups = inputs.filter(row => !!selected && (row.deliveredSessionId ?? row.sessionId) === selected &&
+    !row.automatic && row.delivery === 'pending' && row.state === 'queued' && ['after-turn', 'finish'].includes(row.mode));
+  const delivering = inputs.some(row => !!selected && (row.deliveredSessionId ?? row.sessionId) === selected &&
+    row.authored && row.delivery === 'pending' && !queuedFollowups.includes(row));
   const verifyModelSurface = actualProvider === 'chatgpt' && !!model && !!modelSurface && currentModel?.nativeSurface !== modelSurface;
   const modelProblem = verifyModelSurface ? '' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
     : effort && currentModel?.effortsObserved !== false && !currentModel?.efforts.includes(effort as ReasoningEffort) ? 'Choose a supported thinking effort.' : '';
   const send = async (event: FormEvent) => {
-    event.preventDefault(); if (!draft.trim() || sending || pending || uploading || activePlan?.busy || activePlan?.unconfirmed || planInvalid || !actualProvider || (selected && !currentDetail)) return;
+    event.preventDefault(); if (!connected || !draft.trim() || submission.current || uploading || activePlan?.busy || activePlan?.unconfirmed || planInvalid || !actualProvider || (selected && !currentDetail)) return;
     if (activePlan && !activePlan.stages) { await preparePlan(); return; }
     if (modelProblem) { setError(modelProblem); return; }
-    const id = crypto.randomUUID(), target = selected, targetKey = composerKey; pendingTarget.current = targetKey; pendingDraft.current = draft; setSending(true); setError(''); setPending(id);
-    setOptimistic(rows => [...rows, { id, sessionId: target, composerKey: targetKey, text: draft.trim(), ...(attachments.length ? { attachments: [...attachments] } : {}), state: 'sending' }]);
+    const id = crypto.randomUUID();
+    const sent: Submission = { id, key: composerKey, text: draft, planKey: activePlan?.key };
+    submission.current = sent; setSending(true); setError(''); setPending(id);
+    setOptimistic(rows => [...rows, { id, sessionId: selected, composerKey, text: draft.trim(), ...(attachments.length ? { attachments: [...attachments] } : {}), state: 'sending' }]);
     try {
       const result = await action<{ input: ControlApiInput }>({ action: 'send', id, sessionId: selected, projectId: selected ? summary?.projectId ?? null : newProject, provider: actualProvider, text: draft.trim(), model: model || null, reasoningEffort: effort || null, ...(modelSurface ? { modelSurface } : {}), expectedTurnId: unfinishedTurn,
+        ...(currentDetail?.session.conversationId ? { expectedConversationId: currentDetail.session.conversationId } : {}),
         ...(modeChanged || !selected ? { automation: actualMode } : {}), ...(attachments.length ? { attachments } : {}), ...(activePlan?.stages ? { plan: activePlan.stages } : {}),
         afterTurn: !!unfinishedTurn && bootstrap?.preferences.followUp === 'queue' });
-      setOptimistic(rows => rows.map(row => row.id === id ? { ...row, sessionId: result.input.deliveredSessionId ?? result.input.sessionId, receipt: result.input, state: 'accepted' } : row));
-      retireSubmittedDraft(drafts.current, attachmentDrafts.current, targetKey, pendingDraft.current);
-      if (composerKeyRef.current === targetKey) { if (draftRef.current === pendingDraft.current) { setDraft(''); drafts.current.delete(targetKey); setAttachments([]); attachmentDrafts.current.delete(targetKey); } if (result.input.sessionId) setSelected(result.input.sessionId); }
-      if (activePlan) { plans.current.delete(activePlan.key); if (composerKeyRef.current === targetKey) setPlan(null); }
-      setPending(null); setSending(false); setNotice('');
+      acceptSend(sent, result.input);
     } catch (error) {
+      if (error instanceof RemoteRequestError && error.status < 500 && error.status !== 409) {
+        refuseSend(sent, error.message); return;
+      }
+      sent.checking = true;
       setError((error as Error).message); setSending(false);
       setOptimistic(rows => rows.map(row => row.id === id ? { ...row, state: 'unconfirmed' } : row));
-      if (error instanceof RemoteRequestError && error.status < 500 && error.status !== 409) { setPending(null); setOptimistic(rows => rows.filter(row => row.id !== id)); }
-      else if (error instanceof RemoteActionError) {
-        try { if (!await request<ControlApiInput | null>(`inputs/${id}`)) { setPending(null); setOptimistic(rows => rows.filter(row => row.id !== id)); } } catch { /* outcome remains unknown */ }
-      }
+      void checkSubmission(sent).catch(() => undefined);
     }
   };
   const mutate = async (body: Record<string, unknown>) => { try { setError(''); await action({ id: crypto.randomUUID(), ...body }); } catch (error) { setError((error as Error).message); } };
@@ -314,7 +387,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     const target = selected, before = nextBefore, node = pane.current, height = node?.scrollHeight ?? 0, top = node?.scrollTop ?? 0;
     following.current = false; setLoadingEarlier(true);
     try {
-      const page = await request<ControlApiEvents>(`sessions/${encodeURIComponent(target)}/events?before=${before}&limit=100&rich=1`);
+      const page = await request<ControlApiEvents>(`sessions/${encodeURIComponent(target)}/events?before=${before}&limit=${CONTROL_EVENTS_PAGE_SIZE}&rich=1`);
       if (selectedRef.current !== target || earlierFlight.current !== flight) return;
       setEvents(rows => mergeHistory(rows, page.events)); setNextBefore(page.nextBefore ?? null);
       requestAnimationFrame(() => { if (pane.current && selectedRef.current === target) pane.current.scrollTop = top + pane.current.scrollHeight - height; });
@@ -339,17 +412,22 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
         {visibleSessions(sessions.filter(session => session.projectId === project.id)).map(taskRow)}
       </details>)}<p className="eyebrow">Chats</p>{visibleSessions(sessions.filter(session => !(bootstrap.projects ?? []).some(project => project.id === session.projectId))).map(taskRow)}
       {nextCursor && <button onClick={async () => { const page = await request<RemoteSessionList>(`sessions?limit=50&cursor=${encodeURIComponent(nextCursor)}`); setSessions(rows => [...rows, ...page.sessions.filter(row => !rows.some(existing => existing.id === row.id))]); setNextCursor(page.nextCursor); }}>Load more</button>}</div><button className="settings-link" aria-current={view === 'settings' ? 'page' : undefined} onClick={() => setView('settings')}><Icon name="settings" /> Settings</button></aside>
-    {view === 'settings' ? <Settings bootstrap={bootstrap} appearance={appearance} saveAppearance={saveAppearance} refresh={refreshBootstrap} back={() => setView('chat')} disconnect={() => { void request('disconnect', {}).catch(() => undefined).finally(() => { setRemoteToken(''); disconnect(); }); }} /> : <main className={view === 'tasks' ? 'mobile-hidden' : ''}><header className="chat-heading"><div className="heading-line"><h1>{selected ? summary?.title || 'Loading task…' : newProject ? `New chat · ${bootstrap.projects?.find(project => project.id === newProject)?.name ?? 'Project unavailable'}` : 'New chat'}</h1>{!selected && !sending && !pending ? <select aria-label="Provider for this chat" disabled={sending || !!pending} value={actualProvider ?? ''} onChange={event => { setProvider(event.target.value as ChatProvider); setModel(''); setEffort(''); setModelSurface(undefined); setModelEdited(true); }}>{bootstrap.providers.map(provider => <option key={provider.id} value={provider.id}>{provider.label}</option>)}</select> : <span className="muted">{catalog?.label}</span>}</div>{selected && <button onClick={() => { setTitle(summary?.title ?? ''); setEditing(value => !value); }}>Edit task</button>}</header>
+    {view === 'settings' ? <Settings bootstrap={bootstrap} appearance={appearance} saveAppearance={saveAppearance} refresh={refreshBootstrap} back={() => setView('chat')} disconnect={() => { void request('disconnect', {}).catch(() => undefined).finally(() => { setRemoteToken(''); switchChat(null); disconnect(); }); }} /> : <main className={view === 'tasks' ? 'mobile-hidden' : ''}><header className="chat-heading"><div className="heading-line"><h1>{selected ? summary?.title || 'Loading task…' : newProject ? `New chat · ${bootstrap.projects?.find(project => project.id === newProject)?.name ?? 'Project unavailable'}` : 'New chat'}</h1>{!selected && !sending && !pending ? <select aria-label="Provider for this chat" disabled={sending || !!pending} value={actualProvider ?? ''} onChange={event => { setProvider(event.target.value as ChatProvider); setModel(''); setEffort(''); setModelSurface(undefined); setModelEdited(true); }}>{bootstrap.providers.map(provider => <option key={provider.id} value={provider.id}>{provider.label}</option>)}</select> : <span className="muted">{catalog?.label}</span>}</div>{selected && <button onClick={() => { setTitle(summary?.title ?? ''); setEditing(value => !value); }}>Edit task</button>}</header>
       {editing && <form className="edit-title" onSubmit={event => { event.preventDefault(); void mutate({ action: 'rename', sessionId: selected, title, expectedTitle: summary?.title ?? '' }); setEditing(false); }}><input aria-label="Task title" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} required /><button>Save title</button></form>}
       <div className="thread" ref={pane} onScroll={() => { const node = pane.current; if (!node) return; following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 60; if (node.scrollTop < 96 && nextBefore !== null && !loadingEarlier) void loadEarlier(); }}>
-        <div className="transcript">{!selected && <div className="welcome"><h2>What are we working on?</h2><p>Start a task on {bootstrap.host}.</p></div>}
+        <div className="transcript" aria-busy={!!selected && !historyLoaded && !historyError}>{!selected && <div className="welcome"><h2>What are we working on?</h2><p>Start a task on {bootstrap.host}.</p></div>}
+          {selected && !historyLoaded && !historyError && <div className="history-loading" role="status">Loading chat history…</div>}
+          {selected && historyError && <div className="history-loading" role="status">{historyError}</div>}
           {selected && loadingEarlier && <div className="history-loading" role="status">Loading earlier messages…</div>}
           {selected && earlierFailed && <button type="button" onClick={() => void loadEarlier(true)}>Retry earlier messages</button>}
           {selected && <Transcript events={events} sessionId={selected} conversationId={detail?.session.id === selected ? detail.session.conversationId : null} openRequestId={focusOpenId} />}
-          {pendingMessages(optimistic, inputs, events, selected, composerKey).map(row => <article className="human optimistic" key={row.id}>{row.attachments?.some(file => file.mimeType.startsWith('image/')) && <div className="user-images">{row.attachments!.filter(file => file.mimeType.startsWith('image/')).map(file => <button type="button" className="user-image-thumb" aria-label={`Preview ${file.name}`} onClick={() => { void previewAttachment(file); }}>{file.preview ? <img src={file.preview} alt="" /> : <span className="user-image-loading">{file.name}</span>}</button>)}</div>}<div className="msg" dir="auto"><AuthoredText text={row.text} /></div><small>{row.receipt?.delivery === 'sent' ? 'Sent ✓' : row.receipt?.delivery === 'not_sent' ? 'Not sent' : row.state === 'unconfirmed' || row.receipt?.delivery === 'unconfirmed' ? 'Delivery unconfirmed' : 'Sending…'}</small></article>)}
+          {pendingMessages(optimistic, inputs, events, selected, composerKey).map(row => <article className="human optimistic" key={row.id}>{row.attachments?.some(file => file.mimeType.startsWith('image/')) && <div className="user-images">{row.attachments!.filter(file => file.mimeType.startsWith('image/')).map(file => <button type="button" className="user-image-thumb" aria-label={`Preview ${file.name}`} onClick={() => { void previewAttachment(file); }}>{file.preview ? <img src={file.preview} alt="" /> : <span className="user-image-loading">{file.name}</span>}</button>)}</div>}<div className="msg" dir="auto"><AuthoredText text={row.text} /></div><small>{pendingMessageStatus(row)}</small></article>)}
           {activeTurn && <div className="thinking" role="status"><span className="thinking-dot" />{events.some(event => event.turnId === activeTurn && ['assistant_message', 'tool_call'].includes(event.kind)) ? 'Working…' : 'Thinking…'}</div>}
         </div>
-      </div><div className="composer-area"><div className="status" role="status">{pending ? 'Checking delivery…' : sending || delivering ? 'Sending…' : activeTurn ? 'Working' : 'Ready'}{notice ? ` · ${notice}` : ''}</div>{inputs.filter(input => input.sessionId === selected && !input.automatic && input.state === 'queued' && input.delivery === 'pending' && ['after-turn', 'finish'].includes(input.mode)).map(input => <div className="queued" key={input.id}><span>Queued after this turn</span><button onClick={() => { void mutate({ action: 'cancel', inputId: input.id }); }}>Cancel</button></div>)}
+      </div><div className="composer-area"><div className="status" role="status">{sending ? 'Sending…' : pending ? 'Checking delivery…' : delivering ? 'Sending…' : activeTurn ? 'Working' : 'Ready'}{notice ? ` · ${notice}` : ''}</div>{queuedFollowups.map(input => <div className="queued" key={input.id}><span>Queued after this turn</span>
+          {input.canSendNow && input.conversationId === currentDetail?.session.conversationId && (unfinishedTurn || currentDetail?.live?.canSendQueuedWhenIdle) &&
+            <button type="button" disabled={!connected} onClick={() => { void mutate({ action: 'sendQueuedNow', sessionId: selected, inputId: input.id, expectedTurnId: unfinishedTurn }); }}>{unfinishedTurn ? 'Steer' : 'Send now'}</button>}
+          <button type="button" onClick={() => { void mutate({ action: 'cancel', inputId: input.id }); }}>Cancel</button></div>)}
         <CurrentPlan sessionId={selected} plan={currentDetail?.plan} />
         {currentDetail?.providerReadiness && currentDetail.providerReadiness.phase !== 'ready' && <p className="status" role="status">{
           currentDetail.providerReadiness.phase === 'history-wait' ? `Waiting for provider history until ${new Date(currentDetail.providerReadiness.retryAt ?? Date.now()).toLocaleTimeString()}…`
@@ -386,13 +464,16 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
             <DictationButton disabled={sending || !!pending || !!activePlan?.busy} append={value => updateDraft(`${draftRef.current}${draftRef.current ? ' ' : ''}${value}`)} />
             <div className="actions">{unfinishedTurn && !draft.trim()
               ? <button type="button" className="send-control" aria-label={currentDetail?.live?.stopPending ? 'Stop requested' : 'Stop'} onClick={() => { void mutate({ action: 'stop', sessionId: selected, expectedTurnId: unfinishedTurn }); }}><Icon name="stop" /></button>
-              : <button className="send-control" aria-label={activePlan?.stages ? 'Start full plan' : activePlan ? 'Generate plan' : 'Send'} disabled={!connected || sending || !!pending || uploading || !!activePlan?.busy || !!activePlan?.unconfirmed || planInvalid || !draft.trim() || !!selected && !currentDetail || !!modelProblem}><Icon name="send" /></button>}</div>
+              : <button className="send-control" aria-label={activePlan?.stages ? 'Start full plan' : activePlan ? 'Generate plan' : unfinishedTurn ? bootstrap.preferences.followUp === 'queue' ? 'Queue after this turn' : 'Steer' : 'Send'} disabled={!connected || sending || !!pending || uploading || !!activePlan?.busy || !!activePlan?.unconfirmed || planInvalid || !draft.trim() || !!selected && !currentDetail || !!modelProblem}><Icon name="send" /></button>}</div>
           </div></form>
         {modelProblem && <p role="alert">{modelProblem}</p>}
         {currentDetail?.live?.freeRequests && <p className="muted">OpenRouter: {currentDetail.live.freeRequests.remaining} free requests left ({currentDetail.live.freeRequests.used} of {currentDetail.live.freeRequests.limit} used today){currentDetail.live.freeRequests.remaining <= 5 ? ' — low, consider a different model or waiting for the reset' : ''}</p>}
-        {pending && <p className="muted">Checking this message’s original delivery. It will not be sent again automatically. <button onClick={async () => { try { const input = await request<ControlApiInput | null>(`inputs/${pending}`); if (input) setNotice(input.error ?? (input.delivery === 'sent' ? 'Message sent' : input.delivery === 'not_sent' ? 'Message was not sent' : 'Delivery remains unconfirmed')); else { const receipt = await request<{state: string; result?: {ok: boolean; error?: string}} | null>(`operations/${pending}`); if (receipt?.state === 'done' && receipt.result?.ok === false) { setError(receipt.result.error ?? 'Message was not admitted'); setPending(null); } else setNotice('Delivery remains unconfirmed.'); } } catch (error) { setError((error as Error).message); } }}>Check delivery</button></p>}
+        {pending && !sending && <p className="muted">Checking this message’s original delivery. It will not be sent again automatically. <button onClick={() => {
+          const sent = submission.current;
+          if (sent) void checkSubmission(sent).catch(error => { if (submission.current === sent) setError((error as Error).message); });
+        }}>Check delivery</button></p>}
         </div></main>}
-  </div>{attachmentPreview && <div className="attachment-preview-backdrop" role="presentation" onClick={() => setAttachmentPreview(null)}><section className="attachment-preview" role="dialog" aria-modal="true" aria-label={`Preview ${attachmentPreview.name}`} onClick={event => event.stopPropagation()}><header><strong>{attachmentPreview.name}</strong><button type="button" aria-label="Close image preview" onClick={() => setAttachmentPreview(null)}>×</button></header><img src={attachmentPreview.src} alt={attachmentPreview.name} /></section></div>}{error && <div className="error" role="alert">{error}</div>}<nav className="mobile-nav"><button aria-label="Tasks" onClick={() => setView('tasks')}><Icon name="tasks" /></button><button aria-label="Chat" onClick={() => setView('chat')}><Icon name="chat" /></button><button aria-label="New chat" onClick={() => select(null)}><Icon name="plus" /></button><button aria-label="Settings" onClick={() => setView('settings')}><Icon name="settings" /></button></nav></div>;
+  </div>{attachmentPreview && <div className="attachment-preview-backdrop" role="presentation" onClick={() => setAttachmentPreview(null)}><section className="attachment-preview" role="dialog" aria-modal="true" aria-label={`Preview ${attachmentPreview.name}`} onClick={event => event.stopPropagation()}><header><strong>{attachmentPreview.name}</strong><button type="button" aria-label="Close image preview" onClick={() => setAttachmentPreview(null)}>×</button></header><img src={attachmentPreview.src} alt={attachmentPreview.name} /></section></div>}{(error || (!historyError && pollError)) && <div className="error" role="alert">{error || pollError}</div>}<nav className="mobile-nav"><button aria-label="Tasks" onClick={() => setView('tasks')}><Icon name="tasks" /></button><button aria-label="Chat" onClick={() => setView('chat')}><Icon name="chat" /></button><button aria-label="New chat" onClick={() => select(null)}><Icon name="plus" /></button><button aria-label="Settings" onClick={() => setView('settings')}><Icon name="settings" /></button></nav></div>;
 }
 function App() {
   useEffect(() => {

@@ -144,7 +144,7 @@ export async function sendQueuedDesktopInputNow(id: string, intent?: QueuedInput
   void startAcceptedInput(entry, controller).catch(() => undefined);
   return true;
 }
-export async function sendDesktopInput(input: InputArgs, scheduleId?: string): Promise<InputEntry> {
+export async function sendDesktopInput(input: InputArgs, scheduleId?: string, immediateSteerConversation?: string): Promise<InputEntry> {
   if (stopped) throw new Error('The app is shutting down');
   const existing = input.sessionId ? await getSession(input.sessionId) : null;
   const selected = input.provider ?? chatProviderForConversation(existing?.conversationId,
@@ -167,10 +167,10 @@ export async function sendDesktopInput(input: InputArgs, scheduleId?: string): P
     if (entry.state === 'queued') await steerApiInput(entry);
     return entry;
   }
-  if (input.mode === 'finish' || starting.has(input.id)) return scheduleId ? enqueueInput(input, undefined, scheduleId) : enqueueInput(input);
+  if (input.mode === 'finish' || starting.has(input.id)) return enqueueInput(input, undefined, scheduleId, immediateSteerConversation);
   const controller = new AbortController(); starting.set(input.id, controller);
   try {
-    const entry = scheduleId ? await enqueueInput(input, undefined, scheduleId) : await enqueueInput(input);
+    const entry = await enqueueInput(input, undefined, scheduleId, immediateSteerConversation);
     if (controller.signal.aborted) { await cancelInput(input.id); controller.signal.throwIfAborted(); }
     if (entry.state !== 'queued' || entry.transportIntent === 'tool' || entry.attachmentDelivery === 'tool') {
       starting.delete(input.id); return entry;

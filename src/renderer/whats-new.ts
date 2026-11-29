@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.6': {
+    lead: () => t('Reopen OneCode Remote and pick up where you left off.'),
+    highlights: [
+      { icon: 'i-retry', title: () => t('Restore Remote chat history'), text: () => t('Reloading restores the selected chat, including full saved replies, formatted Markdown and recorded source links.') },
+      { icon: 'i-chat', title: () => t('Keep Remote Steers moving'), text: () => t('An explicit ChatGPT Steer stays ready to send across turn changes in the same chat. Attachment failures appear on the message.') }
+    ]
+  },
   '1.4.5': {
     lead: () => t('Open reports, data and launcher source from chat.'),
     highlights: [

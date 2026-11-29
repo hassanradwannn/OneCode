@@ -39,3 +39,32 @@ export function capturedWritingBlocks(source: string): WritingSlot[] {
   if (source.includes(':::writing')) new Marked({ extensions: [writingBlock(slots)] }).lexer(source);
   return slots.filter(slot => slot.complete && slot.source.trim());
 }
+
+const WRITING_MARKER = /^\uE010(\d{1,4})\uE011$/;
+/** Turns each marked writing-block quote into its panel: a header with its name and Copy. */
+export function writingPanels(box: HTMLElement, slots: readonly WritingSlot[], options: { label(text: string): string; copy(value: string): Promise<boolean>; icon?(): Node; failed?(): void }): void {
+  for (const quote of box.querySelectorAll('blockquote')) {
+    const marker = quote.firstElementChild;
+    const slot = marker?.tagName === 'P' ? slots[Number(marker.textContent?.match(WRITING_MARKER)?.[1] ?? -1)] : undefined;
+    if (!slot) continue;
+    marker!.remove();
+    const panel = document.createElement('div');
+    panel.className = 'markdown-writing';
+    const header = document.createElement('div');
+    header.className = 'tool-output-header';
+    const title = document.createElement('strong');
+    title.textContent = slot.label || options.label('Text');
+    const copy = document.createElement('button');
+    copy.className = 'tool-copy';
+    copy.type = 'button';
+    copy.textContent = options.label('Copy');
+    copy.addEventListener('click', () => void options.copy(slot.source).then(ok => {
+      if (ok) copy.textContent = options.label('Copied');
+      else options.failed?.();
+    }));
+    if (options.icon) header.append(options.icon());
+    header.append(title, copy);
+    quote.replaceWith(panel);
+    panel.append(header, quote);
+  }
+}

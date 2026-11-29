@@ -9,7 +9,7 @@ import { selectedChatReadinessFor } from '../bridge.js';
 
 /** Opening chats project the outbox's frozen provider, never the mutable default. */
 export async function remoteRead(route: string, params: URLSearchParams): Promise<unknown> {
-  const view = await serveRead(route, params);
+  const view = await serveRead(route, params, { remote: true });
   if (!route.startsWith('/v1/sessions') || route.endsWith('/events') || !view) return view;
   const inputs = await listInputs();
   const session = (row: ControlApiSession): RemoteSession => ({ ...row, provider: chatProviderForStoredConversation(row.conversationId) ??

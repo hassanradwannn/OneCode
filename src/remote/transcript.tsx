@@ -6,10 +6,12 @@ import type { AgentPlan } from '../shared/agent-plan.js';
 import { chronological } from '../shared/chronology.js';
 import { usageLimitResetText, usageLimitTitle } from '../shared/provider-usage-limit.js';
 import { hasChatErrorEvidence } from '../shared/chat-error.js';
-import { hasProviderDirective, withoutProviderDirectives } from '../shared/content-reference.js';
+import { hasProviderDirective, resolvedCapture, withoutProviderDirectives } from '../shared/content-reference.js';
 import { formatMessageContent, MESSAGE_TAGS, MESSAGE_DROP_TAGS, MAX_MESSAGE_MARKUP } from '../renderer/message-format.js';
 import { sanitizeHtmlTree } from '../renderer/sanitize-html.js';
 import { nativeMessageMarkup, stageNativeMessageContent } from '../renderer/native-message-content.js';
+import { providerReferenceMarkup } from '../renderer/provider-references.js';
+import { writingBlock, writingPanels, type WritingSlot } from '../renderer/writing-block.js';
 import { nativeArtifactBindings, hiddenNativePresentations } from '../renderer/native-artifact-slots.js';
 import { chatProviderForStoredConversation, chatProviderConversationUrl, isBrowserChatProvider, isChatProviderConversationId } from '../shared/chat-provider.js';
 import { captureRenderedMath, drawMath, mathExtensions, separateDisplayMath, type MathSlots } from '../renderer/math.js';
@@ -64,8 +66,9 @@ function UserImages({ sessionId, event }: { sessionId: string; event: ControlApi
   if (!assets.length) return <div className="user-images"><span className="user-image-unavailable" role="status">Image unavailable</span></div>;
   return <div className="user-images">{assets.map((asset, index) => <UserImage key={asset.id} sessionId={sessionId} assetId={asset.id} index={index} onOpen={src => setPreview({ src, index })} />)}{preview && <div className="attachment-preview-backdrop" role="presentation" onClick={() => setPreview(null)}><section className="attachment-preview" role="dialog" aria-modal="true" aria-label={`Preview image ${preview.index + 1}`} onClick={event => event.stopPropagation()}><header><strong>{`Image ${preview.index + 1}`}</strong><button type="button" aria-label="Close image preview" onClick={() => setPreview(null)} autoFocus>×</button></header><img src={preview.src} alt="User attachment" /></section></div>}</div>;
 }
-export function Markdown({ text, sessionId, messageId, nativeMarkup, originalUrl, inlineEvents, openRequestId, ended, openWorkspace }: { text: string; sessionId?: string | null;
+export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMarkup, references, originalUrl, inlineEvents, openRequestId, ended, openWorkspace }: { text: string; sessionId?: string | null;
   messageId?: string; nativeMarkup?: ControlApiEvent['nativeMarkup']; originalUrl?: string;
+  referenceMarkup?: ControlApiEvent['referenceMarkup']; references?: ControlApiEvent['references'];
   inlineEvents?: ControlApiEvent[]; openRequestId?: string | null; ended?: boolean;
   openWorkspace?: (messageId: string, href: string) => void }) {
   const host = useRef<HTMLDivElement>(null);
@@ -74,21 +77,21 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, originalUrl
   useEffect(() => {
     const box = host.current; if (!box) return;
     const abort = new AbortController();
-    const source = text.slice(0, MAX_MESSAGE_MARKUP), math: MathSlots = { formulas: [] };
-    const parser = new Marked({ gfm: true, extensions: [...mathExtensions(math), {
-      name: 'providerInlineReference', level: 'inline',
-      start: value => { const at = value.search(/:{1,2}chatgpt-content-reference\{/); return at < 0 ? undefined : at; },
-      tokenizer(value) { const found = /^:{1,2}chatgpt-content-reference\{[^}\n]*\}/.exec(value);
-        return found ? { type: 'providerInlineReference', raw: found[0] } : undefined; },
-      renderer: () => ''
-    }] });
+    const raw = text.slice(0, MAX_MESSAGE_MARKUP);
+    const directive = hasProviderDirective(raw);
+    const source = directive ? withoutProviderDirectives(raw) : raw;
+    const capture = nativeMarkup?.capture ?? referenceMarkup;
+    const math: MathSlots = { formulas: [] }, writing: WritingSlot[] = [];
+    const providerReferences = providerReferenceMarkup(source, capture, references, label);
+    const parser = new Marked({ gfm: true, extensions: [writingBlock(writing), ...mathExtensions(math), ...providerReferences.extensions] });
     const template = document.createElement('template');
     const native = nativeMessageMarkup(nativeMarkup?.capture, nativeMarkup?.messageId);
     const bindings = nativeArtifactBindings(nativeMarkup?.capture, nativeMarkup?.messageId,
       (inlineEvents ?? []).flatMap(row => row.presentation ? [row.presentation] : []));
     const nextMounts: Array<{ host: HTMLElement; event: ControlApiEvent }> = [];
-    template.innerHTML = native ?? parser.parse(separateDisplayMath(source), { async: false });
-    if (native !== null) captureRenderedMath(template.content, math);
+    const rendered = native ?? (directive && resolvedCapture(referenceMarkup) ? referenceMarkup.text : null);
+    template.innerHTML = rendered ?? parser.parse(separateDisplayMath(source), { async: false });
+    if (rendered !== null) captureRenderedMath(template.content, math);
     const mountNative = stageNativeMessageContent(template.content, {
       key: JSON.stringify([sessionId, messageId]),
       copy: copyText,
@@ -115,8 +118,22 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, originalUrl
     box.replaceChildren(template.content);
     if (openWorkspace && messageId) restoreWorkspaceLinks(box, source);
     setMounts(nextMounts);
-    if (!box.textContent?.trim() && source && native === null) box.textContent = source;
     formatMessageContent(box, { languages, copy: copyText }); drawMath(box, math);
+    writingPanels(box, writing, { label, copy: copyText });
+    providerReferences.mount(box, ({ sources }) => {
+      const group = document.createElement('span');
+      group.append(' (');
+      for (const [index, source] of sources.entries()) {
+        if (index > 0) group.append(', ');
+        const link = document.createElement('a');
+        link.href = source.url;
+        link.textContent = source.source || new URL(source.url).hostname;
+        link.title = source.title;
+        group.append(link);
+      }
+      group.append(')');
+      return group;
+    });
     let disposed = false;
     for (const link of box.querySelectorAll<HTMLAnchorElement>('a[href]')) {
       const href = link.getAttribute('href')!;
@@ -156,7 +173,7 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, originalUrl
     }
     return () => { disposed = true; abort.abort(); };
   }, [text, sessionId, messageId, nativeMarkup?.messageId, nativeMarkup?.capture.text, openWorkspace,
-    nativeMarkup?.capture.truncated, originalUrl, inlineKey]);
+    nativeMarkup?.capture.truncated, referenceMarkup, references, originalUrl, inlineKey]);
   return <><div ref={host} className="msg rich" dir="auto" />{sessionId && mounts.map(item => createPortal(
     <RichPresentation event={item.event} sessionId={sessionId} openRequestId={openRequestId ?? null} ended={ended} />,
     item.host, item.event.presentation?.id))}</>;
@@ -286,15 +303,15 @@ export function Transcript({ events, sessionId, conversationId, openRequestId }:
     const answerTurn = row.turnId && completed.has(row.turnId) && lastFinal.get(row.turnId) === row.position ? row.turnId : null;
     const changes = answerTurn ? summarizeTurnChanges(changeCalls.get(answerTurn) ?? []) : [];
     const readDocuments = answerTurn ? documentReads.get(answerTurn) : undefined;
-    if (row.kind === 'assistant_message' && !text.trim() && !row.nativeMarkup) return null;
+    if (row.kind === 'assistant_message' && !text.trim() && !row.nativeMarkup && !resolvedCapture(row.referenceMarkup)) return null;
     if (!row.presentation && ['progress', 'page_tool'].includes(row.kind)) return <div className="activity-row" key={row.position}><Icon name="check-circle" /><span>{text || row.label || 'Working'}</span></div>;
     return <article key={row.position} className={row.kind === 'user_message' ? 'human' : row.kind === 'chat_error' ? 'chat-error' : 'message'}>
       {row.presentation || row.kind === 'native_image' || row.kind === 'native_video'
         ? <RichPresentation event={row} sessionId={sessionId} openRequestId={openRequestId} ended={!!row.turnId && events.some(event => event.kind === 'turn_end' && event.turnId === row.turnId)} />
         : row.kind === 'user_message' ? <><UserImages sessionId={sessionId} event={row} /><div className="msg" dir="auto"><AuthoredText text={text} /></div></> : <>
           {row.kind === 'chat_error' && row.usageLimit && <><strong>{usageLimitTitle(row.usageLimit)}</strong><p>{usageLimitResetText(row.usageLimit) ? `Reset reported: ${usageLimitResetText(row.usageLimit)}. Retry manually when access is available.` : 'The provider did not report a reset time. Retry manually when access is available.'}</p></>}
-          <Markdown text={text} sessionId={sessionId} messageId={row.kind === 'assistant_message' ? row.messageId : undefined}
-            nativeMarkup={row.nativeMarkup} originalUrl={originalUrl} openRequestId={openRequestId}
+          <Markdown text={rawText} sessionId={sessionId} messageId={row.kind === 'assistant_message' ? row.messageId : undefined}
+            nativeMarkup={row.nativeMarkup} referenceMarkup={row.referenceMarkup} references={row.references} originalUrl={originalUrl} openRequestId={openRequestId}
             ended={!!row.turnId && events.some(event => event.kind === 'turn_end' && event.turnId === row.turnId)}
             inlineEvents={inlineEvents} openWorkspace={openWorkspace} />
           {row.kind === 'assistant_message' && row.final && row.messageId &&

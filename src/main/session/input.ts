@@ -1013,7 +1013,7 @@ export function fileRotationInput(sessionId: string, turnId: string): Promise<In
   });
 }
 
-export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwner'], scheduleId?: string): Promise<InputEntry> {
+export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwner'], scheduleId?: string, immediateSteerConversation?: string): Promise<InputEntry> {
   const selectedProvider = raw.provider ?? getConfig().ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
   return serial(async () => {
     const input = inputArgs.parse(raw);
@@ -1034,6 +1034,10 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       return { ...prior };
     }
     const requestedSession = input.sessionId ? await getSession(input.sessionId) : null;
+    if (immediateSteerConversation && (requestedSession?.conversationId !== immediateSteerConversation ||
+        chatProviderForConversation(immediateSteerConversation) !== 'chatgpt' || !input.steerTurnId ||
+        finishOwner || scheduleId || await conversationWasSuperseded(immediateSteerConversation)))
+      throw new Error('The provider chat changed before Steer could be queued.');
     if (scheduleId && (!requestedSession?.conversationId || requestedSession.origin?.kind === 'worker'))
       throw new Error('Scheduled input requires a bound normal chat');
     if (input.provider && requestedSession?.conversationId && chatProviderForConversation(requestedSession.conversationId) !== input.provider)
@@ -1044,7 +1048,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     const requestedSteerTurnId = input.steerTurnId;
     let steerSource = input.steerTurnId && input.sessionId && requestedSession?.conversationId
       ? await steeringSource(input.sessionId, requestedSession.conversationId, input.steerTurnId) : null;
-    if (input.steerTurnId && !steerSource) {
+    if (input.steerTurnId && !steerSource && !immediateSteerConversation) {
       // The renderer can race the recorder by one native turn boundary. Losing the authored
       // follow-up here forced the user to type it again and was especially common after a long
       // Steer/Compact cycle. A stale Steer target is not permission to inject into the successor,
@@ -1115,6 +1119,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       ...(steerSource ? { steerReady: true as const } : {}),
       ...(injectionOwner ? { toolTurnId: injectionOwner.turnId } : {}), ...(transportIntent ? { transportIntent } : {}),
       ...(requestedMode !== input.mode ? { requestedMode } : {}), ...(finishOwner ? { finishOwner } : {}), state: 'queued', owner: null, createdAt: Date.now(), conversationId: null };
+    if (immediateSteerConversation) entry.sendNowAt = entry.createdAt;
     const selection = requestedSession?.selectedModel;
     const sessionSurface = entry.chatProvider === 'chatgpt' && requestedSession?.conversationId && selection?.conversationId === requestedSession.conversationId &&
       selection.model === input.model && (selection.modelSurface === 'chat' || selection.modelSurface === 'work') ? selection.modelSurface : undefined;
@@ -1139,6 +1144,8 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     }
     if (retryOpening) { entry.opening = true; entry.requestedSessionId = input.sessionId; }
     entry.conversationId = await target(entry);
+    if (immediateSteerConversation && entry.conversationId !== immediateSteerConversation)
+      throw new Error('The provider chat changed before Steer could be queued.');
     if (!input.sessionId) {
       entry.opening = true;
       entry.sessionId = input.id;
