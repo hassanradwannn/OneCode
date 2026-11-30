@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.10': {
+    lead: () => t('Resume ChatGPT chats after the model picker closes.'),
+    highlights: [
+      { icon: 'i-retry', title: () => t('Finish closing the ChatGPT model picker'), text: () => t('Compact & Resume checks that the picker has closed and confirms the saved model and reasoning before sending the handoff.') }
+    ]
+  },
   '1.4.9': {
     lead: () => t('Start new Claude chats from OneCode.'),
     highlights: [

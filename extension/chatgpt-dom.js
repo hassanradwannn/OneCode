@@ -3241,6 +3241,7 @@ var CLF_DOM = (() => {
     return panel?.getClientRects().length &&
       !panel.closest(':is([role="menu"],[role="listbox"],[role="dialog"])[data-state="closed"]') ? panel : null;
   }
+  const modelPickerClosed = () => !activeModelPickerPanel() && modelPickerTrigger()?.getAttribute('aria-expanded') !== 'true';
   /** Match the row's leading name, excluding secondary captions and decorations. */
   function pickerVersionNamed(row, expected) {
     const text = node => String(node.textContent || '').replace(/\s+/g, ' ').trim();
@@ -3351,35 +3352,44 @@ var CLF_DOM = (() => {
       },
       async close(keepSelection = false) {
         try {
-        if (!stillCurrent()) return false;
-        if (!picker()) return true;
-        ensureMotion();
-        const panel = ownMotion(picker());
-        const dialog = panel.closest('[role="dialog"]'), active = document.activeElement;
-        if (!shown(panel) && !shown(dialog)) return true;
-        const isClosed = () => !openPicker() && (!dialog?.isConnected || !shown(dialog));
-        const button = trigger();
-        const expanded = button?.getAttribute('aria-expanded');
-        // Escape can cancel the highlighted effort. The native toggle can own
-        // a visibly open controlled portal even when aria-expanded is omitted.
-        // A different picker or a remounted composer cannot inherit the action.
-        if (keepSelection && button && (expanded === 'true' || expanded === null) && openPicker() === panel &&
-            button.getAttribute('data-clf-picker-route') === location.pathname &&
-            composer()?.closest('form')?.isConnected &&
-            (button.getAttribute('aria-controls') || '').split(/\s+/).some(id =>
-              id && (document.getElementById(id) === panel || document.getElementById(id) === dialog)) &&
-            activate(button)) {
-          if (await wait(isClosed, 1000)) return stillCurrent();
-          if (!stillCurrent() || openPicker() !== panel || trigger() !== button) return false;
-        }
-        // Escape belongs inside the picker focus trap, not to its outside trigger.
-        // A dispatched key is only an attempt: native unmount/animation owns closure.
-        if (!key(panel.contains(active) || dialog?.contains(active) ? active : panel, 'Escape')) return false;
-        const closed = Boolean(await wait(isClosed));
-        // Rebind passive selection proof to the closed trigger, not the removed
-        // menu node. Reading metadata never reopens or changes the picker.
-        if (closed && stillCurrent()) await readPickerState();
-        return closed && stillCurrent();
+          if (!stillCurrent()) return false;
+          const panel = picker(), dialog = panel?.closest('[role="dialog"]');
+          const isClosed = () => modelPickerClosed() && (!dialog?.isConnected || !shown(dialog));
+          if (isClosed()) return true;
+          ensureMotion();
+          ownMotion(panel);
+          const button = trigger(), form = composer()?.closest('form'), route = location.pathname;
+          let toggled = false;
+          const toggle = () => {
+            if (toggled || !stillCurrent() || location.pathname !== route || trigger() !== button ||
+                !form?.contains(button) || composer()?.closest('form') !== form ||
+                button?.getAttribute('data-clf-picker-route') !== route) return false;
+            const expanded = button.getAttribute('aria-expanded'), open = openPicker();
+            const ids = (button.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean);
+            if (ids.length > 4) return false;
+            const controls = ids.map(id => document.getElementById(id)).filter(Boolean);
+            // The portal and trigger can settle separately. An expanded, proven
+            // composer toggle can close its own picker even after the portal leaves.
+            const detached = expanded === 'true' && !open && !shown(dialog) && controls.every(node => !shown(node));
+            const ownsOpen = keepSelection && (expanded === 'true' || expanded === null) && open && open === panel &&
+              controls.length === 1 && (controls[0] === panel || controls[0] === dialog);
+            if (!detached && !ownsOpen) return false;
+            toggled = activate(button);
+            return toggled;
+          };
+          if (toggle() && await wait(isClosed, 1000)) return stillCurrent();
+          const open = openPicker();
+          if ((open && open === panel) || shown(dialog)) {
+            // Escape belongs inside the original native focus scope.
+            const active = document.activeElement;
+            if (!stillCurrent() || trigger() !== button || (open && open !== panel) ||
+                !key(panel.contains(active) || dialog?.contains(active) ? active : panel, 'Escape')) return false;
+          }
+          let closed = Boolean(await wait(isClosed));
+          if (!closed && toggle()) closed = Boolean(await wait(isClosed));
+          // Refresh the exact selection after the portal and trigger agree.
+          if (closed && stillCurrent()) await readPickerState();
+          return closed && stillCurrent() && isClosed();
         } finally {
           motion?.remove(); motion = null;
           for (const panel of motionPanels) if (panel.getAttribute('data-clf-picker-motion') === motionToken) panel.removeAttribute('data-clf-picker-motion');
@@ -3452,7 +3462,7 @@ var CLF_DOM = (() => {
     }
     // Closing the native menu can briefly leave stale state or no picker owner
     // while the composer remounts. Wait for the exact pair without reopening it.
-    const closed = () => !activeModelPickerPanel() && modelPickerTrigger()?.getAttribute('aria-expanded') !== 'true';
+    const closed = modelPickerClosed;
     const deadline = performance.now() + 2500;
     let reason = 'picker-not-closed';
     while (current() && performance.now() < deadline) {
