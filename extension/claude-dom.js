@@ -882,15 +882,31 @@ var CLF_DOM = (() => {
   }
   const conversationTitle = () => document.title.replace(/\s*[-–|]\s*Claude\s*$/, '').trim();
   const newChatControl = async (current = () => true) => current() ? unique(all('a[href="/new"][aria-label="New chat"],a[href="/new"][data-testid="new-chat-button"]')) : null;
-  const surfaceGroup = () => unique(all('[role="radiogroup"][data-cds="SegmentedControl"][aria-label="Surface"]'));
+  function surfaceAccessibleLabel(node) {
+    const reference = compact(node.getAttribute('aria-labelledby'));
+    if (reference) {
+      const label = document.getElementById(reference);
+      if (label && !label.closest(OWN)) return compact(label.textContent);
+    }
+    return compact(node.getAttribute('aria-label'));
+  }
   function surfaceRows() {
-    const group = surfaceGroup(); if (!group) return null;
-    const rows = all(':scope > [role="radio"]', group).filter(shown).map(node => {
-      const copy = node.cloneNode(true); for (const icon of copy.querySelectorAll('[data-cds="Icon"],svg,[aria-hidden="true"]')) icon.remove();
-      return { node, label: compact(text(copy)), selected: node.getAttribute('aria-checked') === 'true' };
+    const group = unique(all('[role="radiogroup"]').filter(node =>
+      !node.closest(`${TURN},[role="dialog"],[role="menu"]`) && surfaceAccessibleLabel(node) === 'Surface'));
+    if (!group) return null;
+    const rows = all('[role="radio"]', group).filter(node => shown(node) && node.closest('[role="radiogroup"]') === group).map(node => {
+      // The compact composer renders icons and names the controls through ARIA.
+      let label = surfaceAccessibleLabel(node);
+      if (!label) {
+        const copy = node.cloneNode(true);
+        for (const icon of copy.querySelectorAll('[data-cds="Icon"],svg,[aria-hidden="true"]')) icon.remove();
+        label = compact(text(copy)) || compact(node.getAttribute('title'));
+      }
+      return { node, label, checked: node.getAttribute('aria-checked') };
     });
     return rows.length === 2 && rows.every(row => ['Chat', 'Cowork'].includes(row.label)) &&
-      new Set(rows.map(row => row.label)).size === 2 && rows.filter(row => row.selected).length === 1 ? rows : null;
+      new Set(rows.map(row => row.label)).size === 2 &&
+      rows.filter(row => row.checked === 'true').length === 1 && rows.filter(row => row.checked === 'false').length === 1 ? rows : null;
   }
   async function prepareChatModelSurface(current) {
     if (!current() || !composer()) return false;
@@ -899,14 +915,14 @@ var CLF_DOM = (() => {
     const rows = surfaceRows() || await waitFor(surfaceRows, current, 3500);
     if (!rows || !current()) return false;
     const chat = rows.find(row => row.label === 'Chat'); if (!chat || !enabled(chat.node)) return false;
-    if (chat.selected) return true;
+    if (chat.checked === 'true') return true;
     // A mode switch may replace the editing host. Only an empty fresh composer
     // may cross it; a restored human draft or attachment remains protected.
     if (composerAuthoredText() || hasComposerAttachments()) return false;
     chat.node.click();
     return Boolean(await waitFor(() => {
       const next = surfaceRows();
-      return next?.some(row => row.label === 'Chat' && row.selected) && next.some(row => row.label === 'Cowork' && !row.selected) &&
+      return next?.some(row => row.label === 'Chat' && row.checked === 'true' && enabled(row.node)) &&
         composer() && !composerAuthoredText() && !hasComposerAttachments();
     }, current, 3500));
   }

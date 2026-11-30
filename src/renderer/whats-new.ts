@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.9': {
+    lead: () => t('Start new Claude chats from OneCode.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Recognize the compact Claude composer'), text: () => t('OneCode recognizes the icon-only Chat and Cowork controls before checking your selected Claude model and reasoning effort.') }
+    ]
+  },
   '1.4.8': {
     lead: () => t('Keep ChatGPT replies and follow-ups in sync with OneCode.'),
     highlights: [
