@@ -3097,10 +3097,18 @@ var CLF_DOM = (() => {
         numeric.remaining--;
         continue;
       }
-      // ChatGPT also assigns clipboard PNG names from the current UTC upload window.
       const clipboard = pending.get('image.png');
+      if (!clipboard?.remaining || !clipboard.clipboardPngs || pending.has(name) || composerImageFileName(button) !== name) return false;
+      // The native composer can convert a clipboard PNG into a numbered WebP.
+      // The new tile must expose the same name on its actual image and control.
+      if (/^image(?:\([1-9]\d{0,3}\))?\.webp$/.test(name)) {
+        clipboard.remaining--;
+        clipboard.clipboardPngs--;
+        continue;
+      }
+      // ChatGPT also assigns clipboard PNG names from the current UTC upload window.
       const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\)\.png$/.exec(name);
-      if (!clipboard?.remaining || !clipboard.clipboardPngs || !timestamp || pending.has(name) || composerImageFileName(button) !== name) return false;
+      if (!timestamp) return false;
       const [, year, month, day, hour, minute, second] = timestamp;
       const renamedAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
       if (!(renamedAt >= uploadStartedAt && renamedAt <= Math.min(Date.now(), uploadStartedAt + 15000))) return false;

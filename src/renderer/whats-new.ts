@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.11': {
+    lead: () => t('Send pasted screenshots through ChatGPT.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Recognize converted screenshots'), text: () => t('OneCode confirms the upload when ChatGPT converts a pasted PNG to a WebP attachment.') }
+    ]
+  },
   '1.4.10': {
     lead: () => t('Resume ChatGPT chats after the model picker closes.'),
     highlights: [
