@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 153;
+  const RECORDER_VERSION = 154;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -1002,6 +1002,7 @@
       : [];
     corePluginList = event.data.pluginList === true;
     reportCorePlugin();
+    for (const check of pageViewChecks) void check();
   });
   // The same list is the app's proof that this install's plugin exists in this account, so Setup
   // can call it done without a test message. Told once per state: the list comes again on every
@@ -1039,6 +1040,24 @@
   }
   function currentCoreMention() {
     return pageCoreMention();
+  }
+  const CORE_MENTION_UNAVAILABLE = 'ChatGPT did not confirm the exact OneCode Core connector for this send. Check the connected Core in OneCode Setup and retry. Nothing was submitted.';
+  async function prepareChatGptAttachmentCore(stillCurrent) {
+    if (currentCoreMention()) return true;
+    if (!ownNamesKnown || !stillCurrent() || !CLF_DOM.composerWritable() ||
+        CLF_DOM.composerAuthoredText().trim() || CLF_DOM.hasComposerAttachments()) return false;
+    // The optional ChatGPT mention can load its native suggestions on demand.
+    // Use the empty composer before staging the real draft or any attachments.
+    // The native catalog still has to return the exact configured Core identity.
+    const query = '@onecode';
+    if (!CLF_DOM.insertPrompt(query)) return false;
+    const probe = CLF_DOM.captureComposerDraft(query, stillCurrent);
+    try {
+      const found = await waitPageView(currentCoreMention, () => stillCurrent() && probe.current(), 5000, 100);
+      return await probe.clear() && Boolean(found) && stillCurrent();
+    } finally {
+      probe.dispose();
+    }
   }
   /**
    * Whether the user's own prompts carry the Core mention (the app's ui.mentionCore, on unless off).
@@ -15455,6 +15474,8 @@
       let modelFailure = '';
       intakeStage('model');
       const chatGPTAttachments = CLF_DOM.provider === 'chatgpt' && Boolean(input.images?.length || input.attachments?.length);
+      const requiresCoreMention = () => input.purpose !== 'decision' && !(input.coreMention === false && !input.recovery && !agent) &&
+        Boolean(input.recovery || agent || mentionCore);
       const selectAfterUpload = chatGPTAttachments && !intoRunningTurn() && Boolean(input.model || input.reasoningEffort);
       const selectInputModel = (current, options) => CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, current,
         reason => { modelFailure = reason; }, input.modelSurface, input.modelLabel, options);
@@ -15483,6 +15504,12 @@
         'content_delivery_composer_changed',
         "The provider composer changed before sending"
       ));
+      if (chatGPTAttachments && requiresCoreMention() && !intoRunningTurn() && !currentCoreMention()) {
+        intakeStage('draft');
+        const current = () => onTarget() && !CLF_DOM.generating() && !CLF_DOM.stopButton();
+        if (!await prepareChatGptAttachmentCore(current) || !current() || protectedDraft())
+          return fail(CORE_MENTION_UNAVAILABLE, 'core-connector-unavailable');
+      }
       let insertionFailure = '';
       intakeStage('inserting');
       if (CLF_DOM.provider === 'claude' && input.nativeSkill) {
@@ -15890,13 +15917,11 @@
       }, matchesSubmittedBootstrap, DESKTOP_RECEIPT_MS, why => { nativeSendRefusal = why; noteWithdraw(why); },
       // A person's message asking for a picture goes out without the mention (the app decides:
       // ChatGPT switches its own image tool off for a message that mentions an app).
-      input.purpose === 'decision' || (input.coreMention === false && !input.recovery && !agent) ? null
-        : input.recovery || agent || mentionCore ? currentCoreMention() : null,
+      requiresCoreMention() ? currentCoreMention() : null,
       since => sentRequestSince(since, forEpoch), !!message.directTurn, draft, prepareAttachments,
       input.coreMention === false && !input.recovery && !agent,
       () => { sendAttempted = true; },
-      input.purpose !== 'decision' && !(input.coreMention === false && !input.recovery && !agent) &&
-        Boolean(input.recovery || agent || mentionCore), priorUserIdsForNode, nativeUserReceipts, input.model, input.reasoningEffort,
+      requiresCoreMention(), priorUserIdsForNode, nativeUserReceipts, input.model, input.reasoningEffort,
       CLF_DOM.provider === 'chatgpt' && input.opening && !target && !temporary && !input.images?.length && !input.attachments?.length
         ? async (action, current) => {
           if (!sendAttempted || !sendingTarget() || !current()) return false;
@@ -15947,7 +15972,7 @@
           return fail('Native Send receipt was not confirmed.');
         }
         if (!authorizing && !sendAttempted && !receipt && nativeSendRefusal === 'core-connector-unavailable')
-          return fail('The exact enabled OneCode Core connector could not be confirmed in this provider account. Check the current Core name and URL in OneCode Setup and its exact native composer connector. Nothing was submitted for this task.');
+          return fail(CORE_MENTION_UNAVAILABLE, 'core-connector-unavailable');
         // The Gemini adapter reports these only before its actual task click.
         // Retire the existing claim with a useful error instead of silently
         // reclaiming it until preparation timeout. A possibly granted Send or
