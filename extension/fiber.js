@@ -41,7 +41,7 @@
   'use strict';
 
   /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 45;
+  const VERSION = 46;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -91,6 +91,7 @@
   const SEARCH_TURN_ANCHOR = '[data-chatgpt-search-unit-key$=":user"]';
   const SEARCH_TURN_UNIT = '[data-chatgpt-search-unit-key]';
   const TURN_SECTION = `${LEGACY_TURN_SECTION}, ${SHELL_TURN}, ${SEARCH_TURN_ANCHOR}`;
+  const POSITIONAL_TURN_KEY = /^fallback-turn-\d+$/;
   /** ChatGPT-rendered authored prose. Tool rows and this extension's own surfaces are excluded. */
   const MARKDOWN = '.markdown, [data-markdown-text-style="assistant-message"]';
   const TOOL = 'span[class*="tool-message"], div.pointer-events-none.contents, div:has(> [data-testid="cot-v5-tool-icon-pile"])';
@@ -2784,7 +2785,15 @@
     for (let at = fiber, up = 0; at && up < 16; up++, at = at.return) {
       if (Array.isArray(at.memoizedProps?.entry?.turn?.items)) { entry = at.memoizedProps.entry; break; }
     }
-    if (!entry || !turnId || entry.id !== turnId || entry.turn.items.length > MAX_ROWS) return null;
+    if (!entry || !turnId || !str(entry.id) || entry.turn.items.length > MAX_ROWS) return null;
+    // Newer shells can key the mounted exchange by its native question while
+    // the typed entry has its own id. Join those only through an exact user item.
+    if (entry.id !== turnId) {
+      if (section.getAttribute('data-turn-key') !== turnId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(turnId)) return null;
+      const question = entry.turn.items.some(item => item?.type === 'user-message' &&
+        (item.messageId || item.serverMessageId) === turnId && (!item.serverMessageId || item.serverMessageId === turnId));
+      if (!question) return null;
+    }
     const messages = [], calls = [], slots = [], seen = new Set(), callSources = new Map(), executionIds = [], images = new Map();
     let lastAnswer = null;
     const remember = id => { if (!id || seen.has(id)) return false; seen.add(id); return true; };
@@ -2808,10 +2817,10 @@
         messages.push({ id, author: { role }, content: { content_type: 'text', parts: [typeof text === 'string' ? text : ''] },
           channel: user ? null : final ? 'final' : 'commentary', end_turn: completed,
           status: completed ? 'finished_successfully' : 'in_progress', metadata: {} });
-        const key = `${turnId}:${index}:${role}`;
+        const key = `${entry.id}:${index}:${role}`;
         const nodes = [...section.querySelectorAll('[data-content-search-unit-key], [data-chatgpt-search-unit-key]')].filter(node => {
           if (node.closest('[data-turn-key]') !== section) return false;
-          if (node.getAttribute('data-content-search-unit-key') === key) return true;
+          if (!POSITIONAL_TURN_KEY.test(entry.id) && node.getAttribute('data-content-search-unit-key') === key) return true;
           // The current shell keeps a positional search-unit key, but publishes
           // the exact native message id separately. Only that single id and
           // matching role may join the new slot to this page-model item.
@@ -2947,7 +2956,15 @@
         groups.push({ turnId: id, sections: members, fiberSection: section, search: true });
         continue;
       }
-      const id = section.matches?.(SHELL_TURN) ? str(section.querySelector('[data-content-search-turn-key]')?.getAttribute('data-content-search-turn-key')) : str(section.getAttribute('data-turn-id'));
+      let id = str(section.getAttribute('data-turn-id'));
+      if (section.matches?.(SHELL_TURN)) {
+        const searchKey = str(section.querySelector('[data-content-search-turn-key]')?.getAttribute('data-content-search-turn-key'));
+        const nativeKey = str(section.getAttribute('data-turn-key'));
+        // Search can renumber a visible exchange when history virtualizes. Keep
+        // legacy typed keys, but never let a position hide a stable native key.
+        id = searchKey && !POSITIONAL_TURN_KEY.test(searchKey) ? searchKey
+          : nativeKey && !POSITIONAL_TURN_KEY.test(nativeKey) ? nativeKey : null;
+      }
       const previous = groups[groups.length - 1];
       if (id && previous && previous.turnId === id) previous.sections.push(section);
       else groups.push({ turnId: id, sections: [section], fiberSection: section, search: false });

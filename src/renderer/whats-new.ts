@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.14': {
+    lead: () => t('Keep ChatGPT replies in sync with OneCode.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Save replies under the right question'), text: () => t('OneCode uses the native question ID to save a reply when ChatGPT’s search key is missing or positional.') }
+    ]
+  },
   '1.4.13': {
     lead: () => t('Keep ChatGPT tool calls with their chat.'),
     highlights: [
