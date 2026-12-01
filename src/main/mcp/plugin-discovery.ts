@@ -6,7 +6,7 @@ export function pluginDiscoveryInstructions(name: string, provider: ChatProvider
   const identity = provider === 'claude'
     ? 'Use only the fresh app-authored local task capability in this chat. Outer exec code carries its exact onecode-session first line, or native calls supply onecode_session_key. Nested exec children inherit it. Never invent or borrow another task credential.'
     : provider === 'chatgpt'
-    ? 'ChatGPT Core tools require no Gemini routing credentials. If a different connector asks for conversation_id/session_key, select the configured ChatGPT connector instead; never invent or borrow credentials.'
+    ? 'For a OneCode-authored ChatGPT task, run Core discovery, including tools.plugins, inside Core exec with the exact onecode-session first line from the latest task. A direct native call uses that task’s onecode_session_key. Follow the configured ChatGPT connector’s schema; never invent or borrow credentials.'
     : 'Gemini direct calls use only the latest app-supplied binding in this chat; exec children inherit it. Never invent or borrow a binding.';
   return `${route}\n${identity}\n${PLUGIN_DISCOVERY_INSTRUCTIONS}\nFor Computer use, prefer the enabled plugin bridge and advertised schemas. Skill versions do not identify the running daemon; inspect its version/status and protocol errors before replacing it.`;
 }

@@ -573,6 +573,16 @@ function withUnattributedNotice(
   allowUnattributed: boolean
 ): ToolResult {
   if (conversationId) return result;
+  if (mcpProvider() === 'chatgpt' && !requestId) {
+    return {
+      ...result,
+      content: [...result.content, { type: 'text', text: '\n--- Identity notice ---\n' +
+        'OneCode received this call without a provider request ID or a verified task authorization and filed it as Unattributed. ' +
+        'For the next tool call, use the authorization from the latest OneCode-authored message in this chat. Copy its exact `// onecode-session: ...` line to the start of Core exec code, or supply that value as `onecode_session_key` in a direct native call. ' +
+        'Keep the key private. If the current task has no authorization line, ask the user to send the next instruction through OneCode. ' +
+        'The result above still states what ran. Keep completed work and never replay a tool whose execution was successful or uncertain. This notice does not change tool permissions.' }]
+    };
+  }
   const eta = unattributedRepairEta(Date.now(), requestId);
   const recovery = eta === null ? '' : `The next attribution recovery check is in about ${eta}s. `;
   return {

@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.13': {
+    lead: () => t('Keep ChatGPT tool calls with their chat.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Recover attribution on the next tool call'), text: () => t('OneCode puts task authorization first and tells ChatGPT how to include it on the next call when a completed call was filed as Unattributed.') }
+    ]
+  },
   '1.4.12': {
     lead: () => t('Send ChatGPT attachments when Core suggestions load on demand.'),
     highlights: [

@@ -214,6 +214,7 @@ function createLocalBindingOwner(provider: LocalCapabilityProvider) {
       `// onecode-session: ${key}`,
       'Then call the requested tool through tools. Nested tools inherit this authorization. For an unfamiliar tool, inspect its inputSchema in ALL_TOOLS.',
       `When a direct call is needed, including session_finish, use onecode_session_key="${key}" in its current schema. If a cached direct schema omits the field for an ordinary tool, use Core exec.`,
+      'If a tool result is filed as Unattributed, keep the result and use this authorization on the next call.',
       'If OneCode refuses a call with CALLER_IDENTITY_REQUIRED and confirms no tool ran, correct that call using the authorization in this message. Use the latest message’s authorization, keep it out of visible replies, and never replay a tool whose execution is uncertain.',
       'Workers may finish with await tools.agents({action:"finish",result:"your verified report"}) as their last nested call after awaiting all earlier tools. Use approved native paths or relative paths with workdir for shell commands. Use app virtual paths in Core read and edit tools.',
       ...(getConfig().mcp.useChatgptWebSkill === true ? ['Use the installed onecode-chatgpt skill for workflow guidance.'] : [])
