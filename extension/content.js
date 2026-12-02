@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 156;
+  const RECORDER_VERSION = 157;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -1042,7 +1042,7 @@
     return pageCoreMention();
   }
   const CORE_MENTION_UNAVAILABLE = 'ChatGPT did not confirm the exact OneCode Core connector for this send. Check the connected Core in OneCode Setup and retry. Nothing was submitted.';
-  async function prepareChatGptAttachmentCore(stillCurrent) {
+  async function prepareChatGptCoreMention(stillCurrent) {
     if (currentCoreMention()) return true;
     if (!ownNamesKnown || !stillCurrent() || !CLF_DOM.composerWritable() ||
         CLF_DOM.composerAuthoredText().trim() || CLF_DOM.hasComposerAttachments()) return false;
@@ -3956,15 +3956,20 @@
     let timer = null;
     let urgentQueued = false;
     let idlePresentationPending = false;
+    let lastHiddenLiveObservation = -Infinity;
     const observer = new MutationObserver((records) => {
       if (!recorderHandle.healthy() || !sameChat()) return;
+      const widgetChanged = CLF_DOM.provider === 'chatgpt' && records.some(record =>
+        record.type === 'attributes' && record.target?.closest?.('[data-dil-response]') &&
+        record.target.closest(TURN_SECTION) && !record.target.closest('.clf-stream'));
       // Attribute-only native updates matter when React reuses the submit button.
       // Ignore unrelated styling/Fiber stamps; they cannot change composer readiness.
       if (records.every(record => record.type === 'attributes')) {
         const composer = CLF_DOM.composerBox();
         const pixelsChanged = records.some(record => record.target?.tagName === 'IMG' &&
           ['src', 'srcset'].includes(record.attributeName));
-        if (!pixelsChanged && (!composer || !records.some(record => composer.contains(record.target) || record.target.contains?.(composer)))) return;
+        if (!widgetChanged && !pixelsChanged &&
+            (!composer || !records.some(record => composer.contains(record.target) || record.target.contains?.(composer)))) return;
       }
       // Stop is mounted under the composer, outside TURN_SECTION. In a background tab the final
       // prose can arrive while Stop still exists (scheduling the throttled debounce below), and
@@ -4013,7 +4018,7 @@
         return Boolean(element && !ownStreamNode(element) &&
           (element.matches?.(authoredSelector) || element.closest?.(authoredSelector) || element.querySelector?.(authoredSelector)));
       };
-      idlePresentationPending ||= records.some(record =>
+      idlePresentationPending ||= widgetChanged || records.some(record =>
         record.type === 'characterData'
           ? nativeAuthoredNode(record.target)
           : [...(record.addedNodes || []), ...(record.removedNodes || [])].some(nativeAuthoredNode));
@@ -4035,14 +4040,25 @@
         }
         return;
       }
-      // Background tabs are allowed to throttle setTimeout aggressively. The ordinary 250 ms
-      // debounce below is therefore not a reliable way to notice the one mutation that matters
-      // most: ChatGPT has just dropped its Stop control and the final transcript mutation has
-      // landed. If this document already believed a generation was open, inspect that terminal
-      // candidate in a microtask immediately. `observe()` still fails closed on transient Stop
-      // dropouts, and Fiber `end_turn` remains the exact early-completion proof, so this does not
-      // revive the old interrupted-marker false positive. It only removes a throttled timer from
-      // the path that starts turn_end -> Goal in a hidden tab.
+      // Chromium can suspend the debounce long enough for a hidden chat's reply to
+      // finish before OneCode shows anything. Use native live mutations as the
+      // wakeup, at most once per normal debounce interval. Keep the ordinary
+      // timer for a trailing update when a burst ends within that interval.
+      if (CLF_DOM.provider === 'chatgpt' && document.visibilityState === 'hidden' && idlePresentationPending &&
+          !urgentQueued && performance.now() - lastHiddenLiveObservation >= TRANSCRIPT_OBSERVE_MS &&
+          (generating || CLF_DOM.generating())) {
+        if (timer !== null) { clearTimeout(timer); timer = null; }
+        urgentQueued = true;
+        lastHiddenLiveObservation = performance.now();
+        const observedEpoch = epoch;
+        void Promise.resolve().then(() => {
+          urgentQueued = false;
+          if (!recorderHandle.healthy() || epoch !== observedEpoch || !sameChat()) return;
+          idlePresentationPending = false;
+          observe();
+        });
+        return;
+      }
       if (timer !== null) return;
       // Streaming Markdown can mutate once per token and a virtualized history mount can
       // deliver hundreds of DOM records in one navigation. Running the full conversation
@@ -4071,7 +4087,8 @@
       }, TRANSCRIPT_OBSERVE_MS);
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
-      attributeFilter: ['data-testid', 'aria-label', 'hidden', 'aria-hidden', 'inert', 'style', 'class', 'src', 'srcset'] });
+      attributeFilter: ['data-testid', 'aria-label', 'hidden', 'aria-hidden', 'inert', 'style', 'class', 'src', 'srcset',
+        'aria-checked', 'aria-valuenow', 'aria-valuetext', 'checked', 'value', 'open'] });
     rememberCleanup(() => {
       observer.disconnect();
       if (timer !== null) clearTimeout(timer);
@@ -15504,10 +15521,13 @@
         'content_delivery_composer_changed',
         "The provider composer changed before sending"
       ));
-      if (chatGPTAttachments && requiresCoreMention() && !intoRunningTurn() && !currentCoreMention()) {
+      // ChatGPT may load Core suggestions only after the @ query, including for a
+      // text-only send. Probe before staging so discovery never edits the task.
+      if (CLF_DOM.provider === 'chatgpt' && requiresCoreMention() && !intoRunningTurn() && !currentCoreMention() &&
+          (chatGPTAttachments || !CLF_DOM.composerAuthoredText().trim())) {
         intakeStage('draft');
         const current = () => onTarget() && !CLF_DOM.generating() && !CLF_DOM.stopButton();
-        if (!await prepareChatGptAttachmentCore(current) || !current() || protectedDraft())
+        if (!await prepareChatGptCoreMention(current) || !current() || protectedDraft())
           return fail(CORE_MENTION_UNAVAILABLE, 'core-connector-unavailable');
       }
       let insertionFailure = '';

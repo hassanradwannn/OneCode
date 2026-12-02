@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.18': {
+    lead: () => t('Keep ChatGPT replies and interactive previews in sync.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Record live updates from background tabs'), text: () => t('OneCode uses changes in the ChatGPT page to capture streaming text and widgets when the browser throttles the tab timer.') },
+      { icon: 'i-check', title: () => t('Confirm Core before staging a text message'), text: () => t('OneCode can load the exact Core connector on demand before preparing a text-only ChatGPT send.') },
+      { icon: 'i-panel-right', title: () => t('Keep responsive previews readable'), text: () => t('Interactive previews such as calculators keep the available chat width when a scrollbar appears.') }
+    ]
+  },
   '1.4.17': {
     lead: () => t('Send pasted screenshots through ChatGPT.'),
     highlights: [

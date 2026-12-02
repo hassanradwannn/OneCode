@@ -44,6 +44,51 @@ function consoleBridgeScript(channel: string): string {
   return `(function(){const key=${key};let sent=0;const emit=(level,args)=>{if(sent++>100)return;let text='';try{text=args.map(v=>typeof v==='string'?v:JSON.stringify(v)).join(' ').slice(0,4000)}catch{text='[unserializable]'};parent.postMessage({__onecodeArtifactPreview:key,level,text},'*')};for(const level of ['log','info','warn','error']){const original=console[level]?.bind(console);console[level]=(...args)=>{emit(level,args);original?.(...args)}};addEventListener('error',e=>emit('error',[e.message||'Preview error']));addEventListener('unhandledrejection',e=>emit('error',[String(e.reason||'Unhandled rejection')]));addEventListener('securitypolicyviolation',e=>emit('error',['Offline preview blocked a resource ('+e.effectiveDirective+').']))})();`;
 }
 
+function nativeSizeBridgeScript(channel: string): string {
+  return `(function(){
+    let pending = false, last = '';
+    const pixels = value => parseFloat(value) || 0;
+    const horizontal = (style, properties) => properties.reduce((sum, name) => sum + pixels(style[name]), 0);
+    const intrinsicWidth = node => {
+      const width = node.computedStyleMap?.().get('width');
+      if (width?.unit !== 'px' || width.value <= 0) return null;
+      const style = getComputedStyle(node);
+      const borderBox = style.boxSizing === 'border-box' ? 0 :
+        horizontal(style, ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']);
+      return width.value + borderBox + horizontal(style, ['marginLeft', 'marginRight']);
+    };
+    const report = () => {
+      pending = false;
+      const body = document.body;
+      const nodes = [...body.children].filter(node => !['SCRIPT', 'STYLE'].includes(node.tagName));
+      if (!nodes.length) return;
+      const style = getComputedStyle(body);
+      const bottom = Math.max(...nodes.map(node => node.getBoundingClientRect().bottom));
+      const height = Math.ceil(bottom - body.getBoundingClientRect().top + pixels(style.paddingBottom));
+      // Responsive boxes take their width from the frame. Giving that width back
+      // to the host makes a vertical scrollbar shrink the frame on each resize.
+      const widths = nodes.map(intrinsicWidth);
+      const width = widths.every(value => value !== null) ? Math.ceil(Math.max(...widths) +
+        horizontal(style, ['paddingLeft', 'paddingRight'])) : null;
+      const key = width + ':' + height;
+      if (key === last) return;
+      last = key;
+      parent.postMessage({__onecodeArtifactPreview:${JSON.stringify(channel)},height,width}, '*');
+    };
+    const schedule = () => {
+      if (!pending) {
+        pending = true;
+        requestAnimationFrame(report);
+      }
+    };
+    addEventListener('load', () => {
+      schedule();
+      new ResizeObserver(schedule).observe(document.body);
+    });
+    addEventListener('resize', schedule);
+  })();`;
+}
+
 function previewShell(body: string, head: string, channel: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">${head}<script>${consoleBridgeScript(channel).replace(/<\/script/gi, '<\\/script')}</script></head><body>${body}</body></html>`;
 }
@@ -119,7 +164,7 @@ async function webDocument(files: ArtifactFile[], entrypoint: string, channel: s
     // Only the opaque frame can report its own layout; the host never reads its
     // document. The receiver scopes and bounds this presentation-only message.
     const size = parsed.createElement('script');
-    size.textContent = `(function(){let pending=false,last='';const report=()=>{pending=false;const body=document.body;const nodes=[...body.children].filter(n=>!['SCRIPT','STYLE'].includes(n.tagName));if(!nodes.length)return;const boxes=nodes.map(n=>n.getBoundingClientRect()),bounds=body.getBoundingClientRect(),style=getComputedStyle(body);const height=Math.ceil(Math.max(...boxes.map(n=>n.bottom))-bounds.top+parseFloat(style.paddingBottom||'0')),width=Math.ceil(Math.max(...boxes.map(n=>n.right))-bounds.left+parseFloat(style.paddingRight||'0'));const key=width+':'+height;if(key===last)return;last=key;parent.postMessage({__onecodeArtifactPreview:${JSON.stringify(channel)},height,width},'*')};const schedule=()=>{if(!pending){pending=true;requestAnimationFrame(report)}};addEventListener('load',()=>{schedule();new ResizeObserver(schedule).observe(document.body)});addEventListener('resize',schedule)})();`;
+    size.textContent = nativeSizeBridgeScript(channel);
     parsed.body.append(size);
   }
   if (widget) {
