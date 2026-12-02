@@ -3115,8 +3115,8 @@ var CLF_DOM = (() => {
         clipboard.clipboardPngs--;
         continue;
       }
-      // ChatGPT also assigns clipboard PNG names from the current UTC upload window.
-      const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\)\.png$/.exec(name);
+      // ChatGPT assigns a UTC upload timestamp to both original PNGs and converted WebPs.
+      const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\)\.(?:png|webp)$/.exec(name);
       if (!timestamp) return false;
       const [, year, month, day, hour, minute, second] = timestamp;
       const renamedAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
