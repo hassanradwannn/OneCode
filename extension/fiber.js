@@ -41,7 +41,7 @@
   'use strict';
 
   /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 46;
+  const VERSION = 47;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -1138,6 +1138,35 @@
     const drop = 'script,style,iframe,object,embed,link,meta,base,video,audio,canvas,[hidden],[aria-hidden="true"],[data-code-block-controls],[data-markdown-copy="exclude"]';
     const controls = 'details,summary';
     const references = 'a,[role="link"],[data-testid="chatgpt-citation"],[data-citation-id],[data-citation-index],[data-client-defined-widget*="citation"],[data-client-defined-widget*="reference"],[data-d-component="popover-trigger"]';
+    const interactive = 'button,input,select,textarea,img,iframe,canvas,video,audio';
+    const localCheckbox = 'button[type="button"][role="checkbox"][data-d-component="checkbox"]';
+    const nativeProgress = /^(\d{1,2}) of (\d{1,2}) completed$/i;
+    const checklistOf = card => {
+      if (card.closest(`${references},[data-client-defined-widget="code_block"]`)) return null;
+      const buttons = [...card.querySelectorAll(interactive)].filter(node => !node.closest('[hidden],[aria-hidden="true"]'));
+      if (!buttons.length || buttons.length > 64 || card.querySelector('form')) return null;
+      const ids = new Set(), states = new Map();
+      for (const button of buttons) {
+        if (!button.matches(localCheckbox) || button.closest('[data-d-component="card"]') !== card ||
+            button.closest(`[inert],${references}`) ||
+            !/^[A-Za-z_:][A-Za-z0-9_.:-]{0,100}$/.test(button.id) || ids.has(button.id)) return null;
+        const label = [...(button.parentElement?.children || [])].filter(node => node.matches('label') && node.htmlFor === button.id);
+        if (label.length !== 1 || !label[0].textContent.trim()) return null;
+        const aria = button.getAttribute('aria-checked'), state = button.getAttribute('data-state');
+        const checked = aria === 'true' || aria === 'false' ? aria === 'true'
+          : state === 'checked' || state === 'unchecked' ? state === 'checked' : null;
+        if (checked === null) return null;
+        ids.add(button.id);
+        states.set(button, checked);
+      }
+      const checkedCount = [...states.values()].filter(Boolean).length;
+      const counters = [...card.querySelectorAll('[data-d-component]')].filter(node => {
+        if (node.children.length) return false;
+        const match = nativeProgress.exec(node.textContent.trim());
+        return match && Number(match[2]) === buttons.length && Number(match[1]) === checkedCount;
+      });
+      return { states, counter: counters.length === 1 ? counters[0] : null };
+    };
     const visual = node => {
       if (!node || node.closest('[data-client-defined-widget="code_block"]')) return false;
       // Link/citation chrome (including document icons) is not an authored visual.
@@ -1187,13 +1216,18 @@
       }
       return kept.join(';');
     };
-    const clean = source => {
+    const clean = (source, checklist = null) => {
       if (source.querySelectorAll('*').length > 2000) return '';
       const copy = source.cloneNode(true);
       const originals = [source, ...source.querySelectorAll('*')];
       const copies = [copy, ...copy.querySelectorAll('*')];
       const styles = new WeakMap(), classes = new Map();
-      for (let at = 0; at < copies.length; at++) styles.set(copies[at], safeStyle(originals[at]));
+      const controlStates = new WeakMap();
+      const counter = checklist ? copies[originals.indexOf(checklist.counter)] : null;
+      for (let at = 0; at < copies.length; at++) {
+        styles.set(copies[at], safeStyle(originals[at]));
+        if (checklist?.states.has(originals[at])) controlStates.set(copies[at], checklist.states.get(originals[at]));
+      }
       for (const node of [...copy.querySelectorAll(drop)]) node.remove();
       const elements = [copy, ...copy.querySelectorAll('*')];
       for (const node of elements) {
@@ -1207,7 +1241,7 @@
         for (const attr of [...node.attributes]) {
           const name = attr.name.toLowerCase(), value = attr.value;
           if (name === 'dir' && /^(?:ltr|rtl|auto)$/.test(value) || name === 'title' && value.length <= 500 ||
-              name === 'id' && /^[A-Za-z][A-Za-z0-9_.:-]{0,100}$/.test(value) || name === 'for' && value.length <= 100 ||
+              name === 'id' && /^[A-Za-z_:][A-Za-z0-9_.:-]{0,100}$/.test(value) || name === 'for' && value.length <= 101 ||
               name === 'role' && /^[a-z-]{1,40}$/.test(value) || name.startsWith('aria-') && value.length <= 500 ||
               ['type','value','min','max','step','name','placeholder','rows','cols'].includes(name) && value.length <= 500 ||
               ['checked','selected','disabled','readonly','multiple','open'].includes(name) ||
@@ -1219,6 +1253,11 @@
         }
         for (const attr of [...node.attributes]) node.removeAttribute(attr.name);
         for (const [name, value] of keep) node.setAttribute(name, value);
+        if (controlStates.has(node)) {
+          node.setAttribute('data-onecode-checklist-checkbox', '');
+          node.setAttribute('aria-checked', String(controlStates.get(node)));
+        }
+        if (node === counter) node.setAttribute('data-onecode-checklist-progress', '');
         if (style) {
           if (!classes.has(style)) classes.set(style, `oc-native-${classes.size}`);
           node.setAttribute('class', classes.get(style));
@@ -1237,9 +1276,22 @@
         if (tag === 'form') node.removeAttribute('action');
       }
       const body = copy.outerHTML;
-      const script = `<script>(function(){document.addEventListener('submit',e=>e.preventDefault());document.addEventListener('input',e=>{const n=e.target;if(!(n instanceof HTMLInputElement))return;n.setAttribute('aria-valuenow',n.value);if(n.id)for(const o of document.querySelectorAll('output[for="'+CSS.escape(n.id)+'"]'))o.value=n.value})})()<\/script>`;
+      const checklistScript = checklist ? `
+        const boxes = [...document.querySelectorAll('button[data-onecode-checklist-checkbox]')];
+        const progress = document.querySelector('[data-onecode-checklist-progress]');
+        for (const box of boxes) box.addEventListener('click', () => {
+          if (box.disabled || box.getAttribute('aria-disabled') === 'true') return;
+          box.setAttribute('aria-checked', String(box.getAttribute('aria-checked') !== 'true'));
+          if (progress) {
+            const checked = boxes.filter(node => node.getAttribute('aria-checked') === 'true').length;
+            progress.textContent = checked + ' of ' + boxes.length + ' completed';
+          }
+        });
+      ` : '';
+      const script = `<script>(function(){document.addEventListener('submit',e=>e.preventDefault());document.addEventListener('input',e=>{const n=e.target;if(!(n instanceof HTMLInputElement))return;n.setAttribute('aria-valuenow',n.value);if(n.id)for(const o of document.querySelectorAll('output[for="'+CSS.escape(n.id)+'"]'))o.value=n.value});${checklistScript}})()<\/script>`;
       const rules = [...classes].map(([style, name]) => `.${name}{${style.replace(/</g, '\\3c ')}}`).join('');
-      return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:dark;font:14px/1.4 system-ui,sans-serif;background:#171717;color:#ededed}body{margin:0;padding:12px;overflow:auto}*,*:before,*:after{box-sizing:border-box}button,input,select,textarea{font:inherit;color:inherit}button,input,select,textarea,details{max-width:100%}${rules}</style></head><body>${body}${script}</body></html>`;
+      const checklistStyles = checklist ? 'button[data-onecode-checklist-checkbox]{cursor:pointer;min-width:18px;min-height:18px}button[data-onecode-checklist-checkbox][aria-checked="true"]::after{content:"\\2713"}' : '';
+      return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:dark;font:14px/1.4 system-ui,sans-serif;background:#171717;color:#ededed}body{margin:0;padding:12px;overflow:auto}*,*:before,*:after{box-sizing:border-box}button,input,select,textarea{font:inherit;color:inherit}button,input,select,textarea,details{max-width:100%}${rules}${checklistStyles}</style></head><body>${body}${script}</body></html>`;
     };
     for (const message of renderedMessages || []) {
       if (out.length >= MAX_PROVIDER_DIL_SURFACES || message?.role !== 'assistant' || !message.rawMessageId) continue;
@@ -1254,31 +1306,40 @@
       const transcriptNodes = [...transcript.querySelectorAll('*')];
       const slots = [];
       const excluded = [];
+      const legacyRoots = [];
       let surface = 0;
       let complete = true;
+      const capture = (node, ordinal, checklist = null) => {
+        if (ordinal < 0 || ordinal >= (checklist ? 200 : 100) || out.length >= MAX_PROVIDER_DIL_SURFACES) { complete = false; return; }
+        const text = clean(node, checklist);
+        if (!text || text.length > MAX_PROVIDER_ARTIFACT_TEXT) { complete = false; return; }
+        const nativeSurface = `dil:${ordinal}`;
+        out.push({ messageId: message.rawMessageId, nativeSurface, title: 'Interactive content',
+          kind: 'web', entrypoint: 'index.html', files: [{ path: 'index.html', text, mimeType: 'text/html', language: 'html' }],
+          order: message.order, createTime: message.createTime });
+        const at = sourceNodes.indexOf(node);
+        if (at >= 0) slots.push({ node: transcriptNodes[at], surface: nativeSurface });
+      };
       for (const response of responses) {
         const priorCandidates = [...response.querySelectorAll('[data-d-component]')].filter(priorVisual);
         const priorSelected = priorCandidates.filter(node => !priorCandidates.some(parent => parent !== node && parent.contains(node)));
         for (let at = 0; at < priorSelected.length; at++) if (surface + at < 100 && !visual(priorSelected[at])) excluded.push(`dil:${surface + at}`);
         const candidates = priorCandidates.filter(visual);
         const selected = candidates.filter(node => !candidates.some(parent => parent !== node && parent.contains(node)));
+        legacyRoots.push(...selected);
         for (const node of selected) {
           const ordinal = priorSelected.indexOf(node);
-          if (ordinal < 0 || out.length >= MAX_PROVIDER_DIL_SURFACES || surface + ordinal >= 100) { complete = false; continue; }
-          const text = clean(node);
-          if (!text || text.length > MAX_PROVIDER_ARTIFACT_TEXT) { complete = false; continue; }
-          out.push({
-            messageId: message.rawMessageId,
-            nativeSurface: `dil:${surface + ordinal}`,
-            title: 'Interactive content',
-            kind: 'web', entrypoint: 'index.html',
-            files: [{ path: 'index.html', text, mimeType: 'text/html', language: 'html' }],
-            order: message.order, createTime: message.createTime
-          });
-          const at = sourceNodes.indexOf(node);
-          if (at >= 0) slots.push({ node: transcriptNodes[at], surface: `dil:${surface + ordinal}` });
+          capture(node, ordinal < 0 ? -1 : surface + ordinal);
         }
         surface += priorSelected.length;
+      }
+      // Keep checklist ordinals separate. A diagram that mounts later during
+      // streaming must not inherit the checklist's existing artifact identity.
+      let checklistOrdinal = 100;
+      for (const response of responses) for (const card of response.querySelectorAll('[data-d-component="card"]')) {
+        if (card.closest('[data-dil-response]') !== response || legacyRoots.some(node => node.contains(card) || card.contains(node))) continue;
+        const checklist = checklistOf(card);
+        if (checklist) capture(card, checklistOrdinal++, checklist);
       }
       // Canonical rawText stays intact for export/copy and exact completion proof.
       // Retain an exact DOM slot and fallback until its immutable preview is ready.
@@ -2778,13 +2839,37 @@
     }
     return out;
   }
+  function shellEntryOf(fiber) {
+    for (let at = fiber, up = 0; at && up < 16; up++, at = at.return) {
+      if (Array.isArray(at.memoizedProps?.entry?.turn?.items)) return at.memoizedProps.entry;
+    }
+    return null;
+  }
+
+  /** During streaming the exchange wrapper can mount before its model owner.
+   * Read only native message slots inside this same exchange, with one typed owner. */
+  function shellFiberOf(section, fiber) {
+    const outer = shellEntryOf(fiber);
+    if (outer?.turn.items.length) return fiber;
+    const anchors = section.querySelectorAll('[data-content-search-unit-key], [data-chatgpt-search-unit-key], [data-markdown-text-style="assistant-message"]');
+    if (anchors.length > MAX_ROWS) return null;
+    let source = null, owner = null;
+    for (const anchor of anchors) {
+      if (anchor.closest('[data-turn-key]') !== section ||
+          anchor.closest(`${OWN_SURFACES},${TOOL},[hidden],[aria-hidden="true"],[inert],[contenteditable]`)) continue;
+      const candidate = fiberOf(anchor), entry = shellEntryOf(candidate);
+      if (!entry?.turn.items.length) continue;
+      if (outer && (outer.id !== entry.id || (outer.conversationId && entry.conversationId && outer.conversationId !== entry.conversationId))) return null;
+      if (owner && owner !== entry) return null;
+      if (!owner) { owner = entry; source = candidate; }
+    }
+    return source ?? fiber;
+  }
+
   /** Translate only publicly identified items in the mounted exchange. Missing item ids
    * stay missing; a stopped turn does not manufacture replies to its tool calls. */
   function shellTurnSource(fiber, section, turnId) {
-    let entry = null;
-    for (let at = fiber, up = 0; at && up < 16; up++, at = at.return) {
-      if (Array.isArray(at.memoizedProps?.entry?.turn?.items)) { entry = at.memoizedProps.entry; break; }
-    }
+    const entry = shellEntryOf(fiber);
     if (!entry || !turnId || !str(entry.id) || entry.turn.items.length > MAX_ROWS) return null;
     // Newer shells can key the mounted exchange by its native question while
     // the typed entry has its own id. Join those only through an exact user item.
@@ -3012,10 +3097,12 @@
       const section = group.fiberSection || group.sections[0];
       let entry = null;
       try {
-        const fiber = fiberOf(section);
+        const isShell = section.matches?.(SHELL_TURN);
+        let fiber = fiberOf(section);
+        if (isShell) fiber = shellFiberOf(section, fiber);
         if (!fiber) continue;
-        const shell = section.matches?.(SHELL_TURN) ? shellTurnSource(fiber, section, group.turnId) : null;
-        if (section.matches?.(SHELL_TURN) && !shell) continue;
+        const shell = isShell ? shellTurnSource(fiber, section, group.turnId) : null;
+        if (isShell && !shell) continue;
         const viewTurn = group.search ? turnViewOf(fiber) : null;
         const messages = shell ? shell.messages : viewTurn ? messagesFromTurnView(viewTurn) : turnMessagesOf(fiber);
         const codeReceipts = codeModeReceipts(messages || []);
