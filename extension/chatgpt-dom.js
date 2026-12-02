@@ -2906,13 +2906,22 @@ var CLF_DOM = (() => {
     }
   }
 
-  function composerImageFileName(button) {
+  function composerImagePreview(button) {
     const tile = button.closest('[data-composer-attachments] [role="button"][aria-label]');
     if (!tile || tile === button) return;
     const name = tile.getAttribute('aria-label');
     const actions = [...tile.querySelectorAll('button')];
-    if (name && actions.length === 1 && actions[0] === button &&
-        [...tile.querySelectorAll('img[alt]')].some(image => image.getAttribute('alt') === name)) return name;
+    if (name && actions.length === 1 && actions[0] === button) {
+      const image = [...tile.querySelectorAll('img[alt]')].find(image => image.getAttribute('alt') === name);
+      if (image) return { name, image };
+    }
+  }
+
+  function composerPreviewSource(button) {
+    const preview = composerImagePreview(button);
+    const source = preview?.image.getAttribute('src');
+    const host = preview?.image.closest('[data-composer-attachments]');
+    if (host && source?.startsWith(`blob:${location.origin}/`)) return { host, source };
   }
 
   /** Native attachment identity from the composer's exact tile/remove control. */
@@ -2933,8 +2942,8 @@ var CLF_DOM = (() => {
             open.closest('[data-composer-attachments]') === attachmentHost) return name;
       }
     }
-    const image = composerImageFileName(button);
-    if (image) return image;
+    const preview = composerImagePreview(button);
+    if (preview) return preview.name;
     const group = button.closest('[role="group"][aria-label]');
     if (group?.querySelector('[data-default-action="true"] button')) {
       const actions = [...group.querySelectorAll('button')].filter(node => !node.closest('[data-default-action="true"]'));
@@ -3098,7 +3107,7 @@ var CLF_DOM = (() => {
         continue;
       }
       const clipboard = pending.get('image.png');
-      if (!clipboard?.remaining || !clipboard.clipboardPngs || pending.has(name) || composerImageFileName(button) !== name) return false;
+      if (!clipboard?.remaining || !clipboard.clipboardPngs || pending.has(name) || composerImagePreview(button)?.name !== name) return false;
       // The native composer can convert a clipboard PNG into a numbered WebP.
       // The new tile must expose the same name on its actual image and control.
       if (/^image(?:\([1-9]\d{0,3}\))?\.webp$/.test(name)) {
@@ -3148,14 +3157,14 @@ var CLF_DOM = (() => {
       // same bounded wait as files, under the app's 12-minute preparation claim.
       const timeout = 10 * 60_000, deadline = performance.now() + timeout;
       let observer, timer, poll;
-      let ownedTiles = null;
+      let ownedTiles = null, ownedPreviews = null;
       const finish = (ok) => { observer?.disconnect(); clearTimeout(timer); clearInterval(poll); resolve(ok); };
+      const reject = reason => { explain?.(reason); finish(false); };
       const expired = () => {
-        if (stillCurrent()) explain?.('upload-timeout');
-        finish(false);
+        reject(stillCurrent() ? 'upload-timeout' : 'upload-owner-changed');
       };
       const check = () => {
-        if (!stillCurrent()) return finish(false);
+        if (!stillCurrent()) return reject('upload-owner-changed');
         if (performance.now() >= deadline) return expired();
         const host = composerBox() || composerActions()?.host;
         if (!host) return;
@@ -3164,14 +3173,26 @@ var CLF_DOM = (() => {
         const tiles = [...host.querySelectorAll('button[aria-label]')].filter((button) => !priorTiles.has(button) && composerFileName(button));
         // Every attached file must belong to this input. A newly added user attachment
         // cannot be silently included just because the requested subset finished uploading.
-        if (tiles.length > images.length) return finish(false);
-        if (!ownedTiles && tiles.length === images.length && matchesUploadBatch(images, tiles, Boolean(draft), uploadStartedAt)) ownedTiles = tiles;
+        if (tiles.length > images.length) return reject('unexpected-extra-attachments');
+        if (!ownedTiles && tiles.length === images.length && matchesUploadBatch(images, tiles, Boolean(draft), uploadStartedAt)) {
+          ownedTiles = tiles;
+          ownedPreviews = draft ? tiles.map(composerPreviewSource) : null;
+        }
         if (!ownedTiles) return;
-        // The provider can rename report.md to report(1).md during processing.
-        // Bind once by exact original names, then retain those exact remove controls.
-        if (tiles.length !== ownedTiles.length || tiles.some(node => !ownedTiles.includes(node))) return finish(false);
+        if (tiles.length !== ownedTiles.length) return reject('attachment-count-changed');
+        if (tiles.some(node => !ownedTiles.includes(node))) {
+          // React can replace image controls when an upload settles. A unique local
+          // preview in the same attachment container identifies each original image.
+          const previews = tiles.map(composerPreviewSource);
+          if (!ownedPreviews?.every(Boolean) || !previews.every(Boolean) ||
+              new Set(previews.map(preview => preview.source)).size !== tiles.length ||
+              !previews.every(preview => ownedPreviews.some(owned => owned.host === preview.host && owned.source === preview.source))) {
+            return reject('attachment-controls-changed');
+          }
+          ownedTiles = tiles;
+        }
         if (!host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') && (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()))) {
-          if (draft?.attachments(ownedTiles) === false) return finish(false);
+          if (draft?.attachments(ownedTiles) === false) return reject('composer-draft-changed');
           finish(true);
         }
       };
