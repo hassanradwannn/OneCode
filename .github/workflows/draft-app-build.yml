@@ -11,6 +11,10 @@ on:
         description: Existing draft tag (beta-vX.Y.Z or vX.Y.Z)
         required: true
         type: string
+      release_id:
+        description: Numeric GitHub release ID for direct lookup when the draft is absent from the release list
+        required: false
+        type: string
       operation:
         description: App release operation
         required: true
@@ -64,6 +68,7 @@ jobs:
     env:
       SOURCE_REF: ${{ inputs.source_ref }}
       RELEASE_TAG: ${{ inputs.release_tag }}
+      RELEASE_ID: ${{ inputs.release_id }}
       BUILD_OPERATION: ${{ inputs.operation }}
       BASE_VERSION: ${{ matrix.platform == 'win32' && (inputs.base_version_win32 || inputs.base_version) || (inputs.base_version_linux || inputs.base_version) }}
       BUILD_PLATFORM: ${{ matrix.platform }}
@@ -327,6 +332,7 @@ jobs:
     env:
       SOURCE_REF: ${{ inputs.source_ref }}
       RELEASE_TAG: ${{ inputs.release_tag }}
+      RELEASE_ID: ${{ inputs.release_id }}
       BUILD_OPERATION: ${{ inputs.operation }}
       # For platform=all, each matrix build already validated its own base and the finalizer
       # rechecks the common draft/source contract through Windows. A one-platform retry must

@@ -15,6 +15,7 @@ const env = process.env;
 const source = path.resolve(env.APP_SOURCE_DIR || '.');
 const sourceRef = (env.SOURCE_REF || '').toLowerCase();
 const tag = env.RELEASE_TAG || '';
+const releaseId = env.RELEASE_ID || '';
 const selectedOperation = env.BUILD_OPERATION || '';
 const platform = env.BUILD_PLATFORM || '';
 const baseVersion = env.BASE_VERSION || '';
@@ -27,6 +28,7 @@ function fail(message) {
 function validateInputs() {
   if (!['verify', 'stage', 'upload'].includes(operation)) fail('Choose verify, stage, or upload.');
   if (!/^[0-9a-f]{40}$/.test(sourceRef)) fail('source_ref must be an exact 40 character commit SHA.');
+  if (releaseId && !/^[1-9][0-9]*$/u.test(releaseId)) fail('release_id must be a positive numeric GitHub release ID.');
   if (!['beta-full', 'beta-capsule', 'beta-release', 'beta-full-backfill', 'stable-full', 'stable-capsule', 'stable-release', 'stable-full-backfill'].includes(selectedOperation)) fail('Unsupported app build operation.');
   if (!['win32', 'linux'].includes(platform)) fail('Only Windows x64 and Linux x64 are supported.');
   if (selectedOperation === 'beta-capsule' || selectedOperation === 'beta-release' || selectedOperation === 'stable-capsule' || selectedOperation === 'stable-release') {
@@ -104,7 +106,7 @@ async function getRelease(tagName, token) {
 }
 
 async function verifyReleaseTarget(token, metadata) {
-  const release = await getRelease(metadata.tag, token);
+  const release = releaseId ? await github(`/releases/${releaseId}`, token) : await getRelease(metadata.tag, token);
   const publishedBackfill = selectedOperation === 'stable-full-backfill' || selectedOperation === 'beta-full-backfill';
   if (publishedBackfill) {
     if (release.tag_name !== metadata.tag || release.draft !== false || !release.published_at || release.prerelease !== (metadata.channel === 'beta')) {
