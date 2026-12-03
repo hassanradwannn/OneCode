@@ -2,7 +2,8 @@
  * Passive, bounded page-response projection.
  *
  * Never reads request headers, cookies or credentials. Bounded send/resume JSON contributes
- * only model/message ids or the resume's conversation id. Besides
+ * only model/message ids or the resume's conversation id. A server-accepted
+ * text question also contributes a digest, never the prompt. Besides
  * quota metadata, it observes the two opaque identifiers ChatGPT itself puts in the live
  * conversation event stream: `conversation_id` and `metadata.request_id`. The latter can
  * reach the stream tens of seconds before React publishes it, which is the difference between
@@ -13,7 +14,7 @@
  */
 (() => {
   'use strict';
-  const OBSERVER_VERSION = 7;
+  const OBSERVER_VERSION = 8;
   const prior = window.__cosUsageObserver;
   // An extension update re-executes this file in pages that stay open, and the same protocol
   // version used to keep the *old* code running until the tab was reloaded — measured
@@ -274,7 +275,7 @@
     const appName = typeof name === 'string' && name.length <= 200 ? name : null;
     return [{ requestId, appId: match[1], linkId: match[2], appName }];
   }
-  function readOrigin(frame, stream = {}) {
+  function readOrigin(frame, stream = {}, includeAcceptedUser = false) {
       if (!frame || frame.length > 512 * 1024) { stream.header = null; return; }
       const lines = frame.split(/\r?\n/);
       const type = lines.filter(line => line.startsWith('event:')).at(-1)?.slice(6).trim() || 'message';
@@ -346,7 +347,27 @@
         body?.input_message?.metadata?.request_id]
         .filter(id => typeof id === 'string' && REQUEST.test(id)));
       const sightings = appSightingsOf(body?.message);
-      return requestIds.size || sightings.length ? { conversationId, requestIds: [...requestIds], sightings } : null;
+      const question = includeAcceptedUser && body?.type === 'input_message' ? body.input_message : null;
+      const parts = question?.content?.parts;
+      const acceptedUser = question?.author?.role === 'user' && typeof question.id === 'string' && CONVERSATION.test(question.id) &&
+        question.content?.content_type === 'text' && Array.isArray(parts) && parts.length > 0 && parts.length <= 32 &&
+        parts.every(part => typeof part === 'string') ? { id: question.id, text: parts.join('\n') } : null;
+      return requestIds.size || sightings.length || acceptedUser
+        ? { conversationId, requestIds: [...requestIds], sightings, acceptedUser } : null;
+  }
+  async function publishAcceptedUser(conversationId, user, observedAt) {
+    if (!user.text || user.text.length > 256_000 || !crypto.subtle) return;
+    const compact = value => value.replace(/\s+/g, '');
+    // The native editor can store hard breaks and punctuation as Markdown.
+    // Match the recorder's existing exact-then-one-unescape receipt rules.
+    const asTyped = user.text.replace(/\\\r?\n/g, '\n').replace(/\\([!-\/:-@\[-\x60{-~])/g, '$1')
+      .replace(/(^|\n)&#x20;/g, '$1 ');
+    const encoder = new TextEncoder();
+    const digests = await Promise.all([...new Set([compact(user.text), compact(asTyped)])].map(async value => {
+      const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value));
+      return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    }));
+    if (active) post({ type: 'cos-accepted-user', conversationId, id: user.id, observedAt, digests }, location.origin);
   }
   async function inspectRequestOrigins(response, observedAt) {
     if (!active) return;
@@ -362,10 +383,16 @@
     const timer = setTimeout(() => void reader.cancel().catch(() => {}), ORIGIN_LISTEN_MS);
     const decoder = new TextDecoder(), emitted = new Set(), stream = {};
     let bytes = 0, buffer = '';
+    let acceptedUserSeen = false;
+    const sendResponse = !url.pathname.endsWith('/resume');
     const sighted = new Set();
     const scan = (frame) => {
-      const origin = readOrigin(frame, stream);
+      const origin = readOrigin(frame, stream, sendResponse && !acceptedUserSeen);
       if (!origin) return;
+      if (origin.acceptedUser) {
+        acceptedUserSeen = true;
+        void publishAcceptedUser(origin.conversationId, origin.acceptedUser, observedAt).catch(() => {});
+      }
       const newSightings = (origin.sightings || []).filter(sighting => !sighted.has(sighting.requestId)).slice(0, 16 - sighted.size);
       if (newSightings.length) {
         for (const sighting of newSightings) sighted.add(sighting.requestId);

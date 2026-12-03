@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 157;
+  const RECORDER_VERSION = 158;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -943,6 +943,21 @@
    */
   const SENT_REQUEST_MS = 10_000;
   const sentRequests = [];
+  const acceptedUserReceipts = [];
+  async function submittedUserDigest(text) {
+    if (!text || !crypto.subtle || typeof TextEncoder !== 'function') return null;
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  function acceptedUserSince(since, digest) {
+    if (!digest) return null;
+    const route = CLF_DOM.conversationId();
+    if (!route) return null;
+    const ids = new Set(acceptedUserReceipts.filter(receipt => receipt.conversationId === route &&
+      receipt.observedAt >= since && receipt.observedAt - since <= SENT_REQUEST_MS && receipt.digests.includes(digest))
+      .map(receipt => receipt.id));
+    return ids.size === 1 ? { id: ids.values().next().value } : null;
+  }
   // A Send started in this document's earlier epoch keeps its request when the first route of
   // the chat it opened advances the epoch (submittedSendLifetime holds that send through it).
   function sentRequestSince(since, sendEpoch = epoch) {
@@ -14755,6 +14770,19 @@
     flushStreamRequestOrigins();
   }
   window.addEventListener('message', (event) => {
+    if (!alive || event.source !== window || event.origin !== location.origin || event.data?.type !== 'cos-accepted-user') return;
+    const { conversationId: owner, id, observedAt, digests } = event.data;
+    const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+    const now = Date.now();
+    if (typeof owner !== 'string' || !uuid.test(owner) || typeof id !== 'string' || !uuid.test(id) ||
+        !Number.isFinite(observedAt) || observedAt > now || now - observedAt > DESKTOP_RECEIPT_MS ||
+        !Array.isArray(digests) || digests.length < 1 || digests.length > 2 ||
+        digests.some(value => typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value))) return;
+    acceptedUserReceipts.push({ conversationId: owner, id, observedAt, digests });
+    if (acceptedUserReceipts.length > 8) acceptedUserReceipts.shift();
+    for (const check of pageViewChecks) void check();
+  });
+  window.addEventListener('message', (event) => {
     if (!alive || event.source !== window || event.origin !== location.origin || event.data?.type !== 'cos-send-request') return;
     const at = Date.now();
     const ids = Array.isArray(event.data.messageIds) ? event.data.messageIds : [];
@@ -15872,6 +15900,11 @@
       }
       // The legacy wire field also binds unfiled reserved openings before recorder evidence.
       if (input.opening || input.projectId) desktopProjectInput = { id: input.id, owner: input.owner };
+      // ChatGPT can start returning a reply and calling Core before its page model
+      // exposes the submitted question. Its accepted text echo can prove the same
+      // authorized click without waiting for the rendered question to hydrate.
+      const submittedDigest = CLF_DOM.provider === 'chatgpt' && !temporary && !chatGPTAttachments
+        ? await submittedUserDigest(submittedText).catch(() => null) : null;
       let receipt = null;
       let nativeSendRefusal = null;
       // This text was inserted by the app, and the newer shell stores inserted text
@@ -15938,7 +15971,7 @@
       // A person's message asking for a picture goes out without the mention (the app decides:
       // ChatGPT switches its own image tool off for a message that mentions an app).
       requiresCoreMention() ? currentCoreMention() : null,
-      since => sentRequestSince(since, forEpoch), !!message.directTurn, draft, prepareAttachments,
+      since => acceptedUserSince(since, submittedDigest) || sentRequestSince(since, forEpoch), !!message.directTurn, draft, prepareAttachments,
       input.coreMention === false && !input.recovery && !agent,
       () => { sendAttempted = true; },
       requiresCoreMention(), priorUserIdsForNode, nativeUserReceipts, input.model, input.reasoningEffort,
