@@ -37,7 +37,8 @@ import { renderEditCards } from './tool-artifacts.js';
 import { chatErrorPresentation, duplicateChatErrors } from './chat-error.js';
 import { hasChatErrorEvidence } from '../shared/chat-error.js';
 import { renderRecoveryCountdowns } from './recovery.js';
-import type { RecoveryCountdown } from '../shared/recovery.js';
+import { recoveryEpisode, type RecoveryCountdown } from '../shared/recovery.js';
+import { renderUserRequests } from './user-requests.js';
 import { communicationTitle, foldAgentCommunication, participatingWorkers, workerAvatar } from './agent-communication.js';
 import { structureTimeline, type RoundPart } from './timeline-rounds.js';
 import type { TurnTrace } from '../shared/turn-trace.js';
@@ -192,6 +193,16 @@ const projectVisibleCounts = new Map<string, number>();
 function projectGroup(id: string | null | undefined): string | null {
   return id && !projects.find(project => project.id === id)?.ungrouped ? id : null;
 }
+
+function chatDateGroup(updatedAt: number, now: Date): 'Today' | 'Yesterday' | 'Previous 7 days' | 'Earlier' {
+  const boundary = new Date(now);
+  boundary.setHours(0, 0, 0, 0);
+  if (updatedAt >= boundary.getTime()) return 'Today';
+  boundary.setDate(boundary.getDate() - 1);
+  if (updatedAt >= boundary.getTime()) return 'Yesterday';
+  boundary.setDate(boundary.getDate() - 6);
+  return updatedAt >= boundary.getTime() ? 'Previous 7 days' : 'Earlier';
+}
 /** The row's "⋯" button as the sidebar holds it now; repaints replace it. */
 function rowMenuButton(owner: string): HTMLElement | null {
   return [...document.querySelectorAll<HTMLElement>('[data-row-menu]')].find(button => button.dataset.rowMenu === owner) ?? null;
@@ -206,6 +217,7 @@ function projectMenuItems(id: string): RowMenuItem[] {
   const color = projects.find(row => row.id === id)?.color ?? null;
   const link = projects.find(row => row.id === id)?.chatgpt;
   return [
+    { action: 'related-folders', icon: 'i-folder', label: () => t('Related folders'), run: () => void editRelatedFolders(id) },
     // Only when its native Gemini Project could not be created; otherwise nothing about it shows.
     ...(link?.state === 'failed' || link?.state === 'uncertain' ? [{
       action: 'chatgpt-retry', icon: 'i-retry', disabled: retryingChatgptProject.has(id),
@@ -228,6 +240,58 @@ function projectMenuItems(id: string): RowMenuItem[] {
       run: () => void removeProjectFromSidebar(id)
     }
   ];
+}
+
+async function editRelatedFolders(id: string): Promise<void> {
+  const project = projects.find(row => row.id === id && !row.ungrouped);
+  const state = project && await run(api.getState());
+  if (!project || !state || document.getElementById('relatedFoldersDialog')) return;
+  const dialog = document.createElement('dialog');
+  dialog.id = 'relatedFoldersDialog'; dialog.className = 'plugin-dialog related-folders-dialog';
+  dialog.setAttribute('aria-labelledby', 'relatedFoldersTitle');
+  const title = el('h2', '', () => t('Related folders')); title.id = 'relatedFoldersTitle';
+  const form = document.createElement('form');
+  const choices = new Map(state.config.roots.filter(root => root.kind !== 'file' && root.path !== project.path)
+    .map(root => [root.path, `/${root.name}`]));
+  for (const saved of project.relatedFolders ?? []) if (!choices.has(saved)) choices.set(saved, t('Unavailable folder') + ' · ' + saved);
+  const list = el('div', 'related-folders-list');
+  for (const [folder, label] of choices) {
+    const input = document.createElement('input'); input.type = 'checkbox'; input.name = 'folder'; input.value = folder;
+    input.checked = project.relatedFolders?.includes(folder) === true;
+    const row = el('label', 'related-folder-choice'); row.append(input, el('span', '', label)); list.append(row);
+  }
+  if (!choices.size) list.append(el('p', '', () => t('There are no other approved folders.')));
+  const cancel = el('button', 'btn', () => t('Cancel')) as HTMLButtonElement;
+  const save = el('button', 'btn', () => t('Save')) as HTMLButtonElement;
+  cancel.type = 'button'; save.type = 'submit';
+  cancel.addEventListener('click', () => dialog.close());
+  const actions = el('div', 'related-folders-actions'); actions.append(cancel, save);
+  form.append(el('p', '', () => t('Adds project context. Your approved folders govern access.')), list, actions);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    try {
+      const updated = await run(api.setRelatedFolders(id, new FormData(form).getAll('folder').map(String)));
+      if (!updated) return;
+      projects = projects.map(row => row.id === id ? updated : row);
+      dialog.close();
+    } finally { save.disabled = false; }
+  });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.append(title, form); document.body.append(dialog); dialog.showModal();
+}
+
+async function moveSidebarChat(id: string, projectId: string | null, expected: string | null, offerUndo = true): Promise<void> {
+  const moved = await run(api.moveChatToProject(id, projectId, expected));
+  if (!moved) return;
+  const ids = new Set(moved.moved);
+  sessions = sessions.map(row => ids.has(row.id) ? { ...row, projectId: projectId ?? undefined } : row);
+  if (projectId) expandedProjects.add(projectId);
+  paintSessions();
+  if (offerUndo && moved.moved.length) toast(t('Chat moved to {0}', [projects.find(project => project.id === projectId)?.name ?? t('No project')]), {
+    label: t('Undo'), run: () => void moveSidebarChat(id, moved.from, projectId, false)
+  });
 }
 
 const retryingChatgptProject = new Set<string>();
@@ -1119,6 +1183,14 @@ function sessionRow(summary: SessionSummary): HTMLElement {
       });
     }
   }
+  if (summary.origin?.kind !== 'worker' && summary.origin?.kind !== 'helper' && summary.conversationId) {
+    const from = summary.projectId ?? null;
+    items.push({ action: 'move-project', label: () => t('Move to project'), icon: 'i-folder', submenu: () =>
+      [{ id: null, name: t('No project') }, ...projects.filter(project => !project.ungrouped)].map(project => ({
+        action: `move-${project.id ?? 'none'}`, checked: project.id === from, label: () => project.name,
+        run: () => { if (project.id !== from) void moveSidebarChat(summary.id, project.id, from); }
+      })) });
+  }
   items.push(remove);
   const more = el('button', 'btn row-menu-button sess-menu') as HTMLButtonElement;
   more.type = 'button'; more.dataset.rowMenu = owner; more.append(icon('i-more-vertical'));
@@ -1527,6 +1599,8 @@ function paintSessions(): void {
     };
     return [...ordered(true), ...ordered(false)];
   });
+  const today = new Date();
+  let chatDate = '';
   for (const entry of orderedSessions) {
     if (entry.origin?.kind === 'worker') continue;
     if (!entry.conversationId && entry.origin?.kind !== 'desktop') { diagnostics.push(entry); continue; }
@@ -1537,6 +1611,10 @@ function paintSessions(): void {
       tasks.push({ entry, workers, selected: entry.id === selectedId || workers?.some(worker => worker.id === selectedId) === true });
       projectRows.set(projectId, tasks);
     } else {
+      if (!pinnedChat(entry)) {
+        const date = chatDateGroup(entry.updatedAt, today);
+        if (date !== chatDate) { chatDate = date; rows.push(el('div', 'chat-date-group', () => t(date))); }
+      }
       const row = sessionRow(entry); rows.push(row);
       row.dataset.sortScope = pinnedSortScope('', pinnedChat(entry));
       if (workers || workerStarts.has(entry.id)) group(entry.id, workers ?? [], row, rows);
@@ -1602,7 +1680,12 @@ function paintSessions(): void {
     const count = projectVisibleCounts.get(id) ?? PROJECT_TASK_PAGE_SIZE;
     const shown = tasks.filter((task, index) => index < count || task.selected);
     const shownRows: HTMLElement[] = [];
+    let projectDate = '';
     for (const task of shown) {
+      if (!pinnedChat(task.entry)) {
+        const date = chatDateGroup(task.entry.updatedAt, today);
+        if (date !== projectDate) { projectDate = date; shownRows.push(el('div', 'chat-date-group', () => t(date))); }
+      }
       const row = sessionRow(task.entry);
       row.dataset.sortScope = pinnedSortScope(id, pinnedChat(task.entry));
       shownRows.push(row);
@@ -1793,7 +1876,7 @@ function paintGoalProgress(): void {
   labels.retrying = t("Provider busy · retry {0}{1}", [progress?.attempt ?? '', progress?.retryAt ? t(' at {0}', [new Date(progress.retryAt).toLocaleTimeString(currentLanguage())]) : '']);
   const mode = $<HTMLSelectElement>('chatAutomation').value === 'loop' ? t('Loop') : t('Goal');
   labels.settling = `${mode} · ${wait?.reason === 'native-busy' ? providerText('Gemini resumed work · waiting before retry') : wait?.reason === 'silence' ? t('Waiting before recovery reload') : wait?.reason === 'quiet' ? t('Waiting for tool inactivity') :
-    wait?.reason === 'workers' ? t('Waiting for this chat’s sub-agents') : wait?.reason === 'tools' ? t('Waiting for running tools') : wait?.reason === 'listening' ? t('Waiting for activity after recovery') : wait?.reason === 'closed' ? t('Paused until this chat is open in the browser') : t('Answer settling')}`;
+    wait?.reason === 'workers' ? t('Waiting for this chat’s sub-agents') : wait?.reason === 'tools' ? t('Waiting for running tools') : wait?.reason === 'user-step' ? t('Waiting for your step') : wait?.reason === 'listening' ? t('Waiting for activity after recovery') : wait?.reason === 'closed' ? t('Paused until this chat is open in the browser') : t('Answer settling')}`;
   // The dock already describes this same silence/listening deadline. Keep the
   // Loop/Goal task controls, but do not present its shared wait as another action.
   const sharedRecoveryWait = phase === 'settling' && wait?.until !== undefined &&
@@ -2209,6 +2292,12 @@ function paintAutomationSwitch(): void {
 async function refreshSessionControls(): Promise<void> {
   const id = selectedId, generation = ++controlsGeneration;
   const planHost = $('agentPlan');
+  let manualHost = document.getElementById('userRequests');
+  if (!manualHost) { manualHost = el('div', 'user-requests'); manualHost.id = 'userRequests'; planHost.after(manualHost); }
+  if (!id || manualHost.dataset.sessionId !== id) {
+    manualHost.dataset.sessionId = id ?? '';
+    renderUserRequests(manualHost, id, [], async () => {}, () => {});
+  }
   if (planHost.dataset.sessionId !== (id ?? '')) renderAgentPlan(planHost, id, null);
   const menu = $('sessionControls');
   if (controlledSessionId !== id || controlledSelection !== selectionGeneration) {
@@ -2243,6 +2332,11 @@ async function refreshSessionControls(): Promise<void> {
   }
   const controls = await run(api.getSessionControls(id));
   if (generation !== controlsGeneration || id !== selectedId) return;
+  renderUserRequests(manualHost, id, controls?.userRequests ?? [], async (sessionId, stepId, answer) => {
+    if (sessionId !== selectedId) return;
+    await run(api.answerUserRequest(sessionId, stepId, answer));
+    if (sessionId === selectedId) await refreshSessionControls();
+  }, text => { void run(api.writeClipboard(text)); });
   renderAgentPlan(planHost, id, controls?.plan ?? null);
   controlledSessionId = id;
   controlledSelection = selectionGeneration;
@@ -4918,6 +5012,28 @@ function paintHandoff(): void {
 /** The live deadline takes precedence over the existing dismissible repair receipt. */
 function paintRecoveryStatus(): boolean {
   const host = $('recoveryStatus');
+  let history = document.getElementById('recoveryEpisode') as HTMLDetailsElement | null;
+  if (!history) {
+    history = document.createElement('details'); history.id = 'recoveryEpisode'; history.className = 'recovery-episode';
+    host.after(history);
+  }
+  const episode = selectedId && detailFor === selectedId ? recoveryEpisode(events.slice(-120)) : null;
+  const key = JSON.stringify([selectedId, episode]);
+  if (history.dataset.episode !== key) {
+    const sameChat = history.dataset.sessionId === (selectedId ?? '');
+    if (!sameChat || !episode) history.open = false;
+    history.dataset.episode = key; history.dataset.sessionId = selectedId ?? '';
+    history.hidden = !episode;
+    history.classList.toggle('stopped', episode?.stopped === true);
+    history.replaceChildren();
+    if (episode) {
+      history.append(el('summary', '', () => t('{0} · since {1} · {2} attempts', [
+        episode.stopped ? t('Recovery stopped') : t('Chat recovery'), new Date(episode.since).toLocaleTimeString(), episode.attempts])));
+      const rows = el('ul', '');
+      for (const item of episode.items) rows.append(el('li', '', `${new Date(item.time).toLocaleTimeString()}  ${item.text}`));
+      history.append(rows);
+    }
+  }
   const countdowns = selectedId && controlledSessionId === selectedId && controlledSelection === selectionGeneration ? controlledRecovery : [];
   const sessionForCountdown = controlledSessionId;
   // #1032: the user may keep a visibly working answer from being reloaded. Main refuses once the
@@ -7205,7 +7321,12 @@ export function initChat(next: Deps): void {
     ...projectSortEntries(),
     ...sessions.filter(entry => (entry.conversationId || entry.origin?.kind === 'desktop') && entry.origin?.kind !== 'worker')
       .map(entry => ({ id: entry.id, scope: pinnedSortScope(projectGroup(entry.projectId) ?? '', pinnedChat(entry)) }))
-  ], paintSessions);
+  ], paintSessions, (id, target) => {
+    const chat = sessions.find(row => row.id === id && row.conversationId && row.origin?.kind !== 'worker' && row.origin?.kind !== 'helper');
+    if (!chat || !projects.some(project => project.id === target && !project.ungrouped) || chat.projectId === target) return false;
+    void moveSidebarChat(id, target, chat.projectId ?? null);
+    return true;
+  });
   deps = next;
   const providerPicker = $<HTMLSelectElement>('newChatProvider');
   populateProviderPicker(providerPicker);

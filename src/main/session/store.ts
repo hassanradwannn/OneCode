@@ -29,6 +29,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isNativeModelId, isProModel } from '../../shared/chat-models.js';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
+import { userRequestSchema, userRequestsFileSchema, type UserRequest, type UserRequestAnswer } from '../../shared/user-requests.js';
 import type {
   AssetRef,
   Handoff,
@@ -3374,6 +3375,61 @@ export async function readSessionPlan(id: string): Promise<AgentPlan | null> {
   return readPlanFile(id);
 }
 
+async function readUserRequestFile(id: string): Promise<UserRequest[]> {
+  try {
+    return userRequestsFileSchema.parse(JSON.parse(await fs.readFile(path.join(sessionDir(id), 'user-requests.json'), 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function writeUserRequestFile(id: string, rows: readonly UserRequest[]): Promise<void> {
+  const target = path.join(sessionDir(id), 'user-requests.json');
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, JSON.stringify(rows), { encoding: 'utf8', mode: 0o600 });
+    await fs.rename(temporary, target);
+  } finally { await fs.rm(temporary, { force: true }).catch(() => undefined); }
+}
+
+export async function readSessionUserRequests(id: string): Promise<UserRequest[]> {
+  assertSessionId(id);
+  await open.get(id)?.queue;
+  return readUserRequestFile(id);
+}
+
+export async function fileUserRequest(id: string, conversationId: string,
+  request: Omit<UserRequest, 'id' | 'state' | 'createdAt' | 'answeredAt'>): Promise<UserRequest | null> {
+  const entry = await ensureOpen(id);
+  return enqueueSessionOperation(entry, 'file step for user', async () => {
+    if (entry.summary.conversationId !== conversationId) return null;
+    const rows = await readUserRequestFile(id);
+    const waiting = rows.filter(row => row.state === 'open');
+    const duplicate = waiting.find(row => row.command === request.command && row.folder === request.folder &&
+      (row.command || row.purpose === request.purpose));
+    if (duplicate) return duplicate;
+    if (waiting.length >= 20) return null;
+    const step = userRequestSchema.parse({ ...request, id: randomUUID(), state: 'open', createdAt: Date.now() });
+    const retained = rows.filter(row => row.state !== 'open').slice(-(59 - waiting.length));
+    await writeUserRequestFile(id, [...retained, ...waiting, step].sort((a, b) => a.createdAt - b.createdAt));
+    return step;
+  });
+}
+
+export async function answerUserRequest(sessionId: string, requestId: string, state: UserRequestAnswer): Promise<UserRequest | null> {
+  const entry = await ensureOpen(sessionId);
+  return enqueueSessionOperation(entry, 'answer step for user', async () => {
+    const rows = await readUserRequestFile(sessionId);
+    const step = rows.find(row => row.id === requestId);
+    if (!step) return null;
+    if (step.state !== 'open') return step.state === state ? step : null;
+    const answer = userRequestSchema.parse({ ...step, state, answeredAt: Date.now() });
+    await writeUserRequestFile(sessionId, rows.map(row => row.id === requestId ? answer : row));
+    return answer;
+  });
+}
+
 export async function updateSessionPlan(
   id: string, conversationId: string, input: AgentPlanUpdate, startedAt: number,
   recovery?: { storedAt: number }
@@ -3650,6 +3706,22 @@ export async function bindSessionProject(id: string, projectId: string): Promise
     if (entry.summary.projectId === projectId) return;
     if (entry.summary.projectId) throw new Error('Session already belongs to another project');
     const staged = { ...entry.summary, projectId };
+    await writeSummary(staged, entry.historySeq);
+    entry.summary = staged;
+    publishAttachmentSummary(staged);
+  });
+}
+
+/** The explicit sidebar move is separate from initial assignment and native project routing. */
+export async function moveSessionProject(id: string, projectId: string | null, expected: string | null,
+  validate: (summary: Readonly<SessionSummary>) => Promise<void>): Promise<void> {
+  const entry = await ensureOpen(id);
+  await enqueueSessionOperation(entry, 'project move', async () => {
+    if ((entry.summary.projectId ?? null) !== expected) throw new Error('The chat moved. Refresh before trying again.');
+    await validate(entry.summary);
+    if (expected === projectId) return;
+    const { projectId: _, ...rest } = entry.summary;
+    const staged = projectId ? { ...rest, projectId } : rest;
     await writeSummary(staged, entry.historySeq);
     entry.summary = staged;
     publishAttachmentSummary(staged);

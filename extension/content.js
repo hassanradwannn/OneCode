@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 159;
+  const RECORDER_VERSION = 160;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -4245,7 +4245,7 @@
   // 24: adds typed ChatGPT Canvas artifact revisions and generated-video descriptors.
   // 35: adds a bounded mounted-history cursor so repeated scans backfill older native public
   //     thoughts/activity instead of permanently rereading only the newest six turn groups.
-  const FIBER_VERSION = 47;
+  const FIBER_VERSION = 48;
   const FIBER_TIMEOUT_MS = 1500;
   const FIBER_MAX_ROWS = 400;
   /** Assistant turns whose per-call evidence is accepted from one scan. */
@@ -11998,9 +11998,10 @@
       // React may replace the editor node while the durable send permit is pending.
       // Reacquire the current editable composer and verify the exact frozen prompt: an
       // unchanged draft survives remounts, while changed or user-owned text still fails closed.
-      const sendComposer = editable();
+      const sendComposer = editable() || (sameSource()
+        ? await waitPageView(editable, () => current() && sameSource(), INTERRUPT_WAIT_MS) : null);
+      if (!current()) return;
       if (!sameSource() || !sendComposer || squeeze(authored(sendComposer)) !== squeeze(prompt)) {
-        CLF_DOM.clearPromptExact(prompt);
         return void (await abandonBeforeSend(
           t(
             'content_compact_message_box_changed_preserved',

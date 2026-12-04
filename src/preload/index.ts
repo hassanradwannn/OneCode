@@ -307,6 +307,9 @@ const api = {
   listSessions: (options?: { cursor?: SessionListCursor; limit?: number; projectId?: string }) =>
     call<SessionList>('sessions:list', options ?? {}),
   listProjects: () => call<LocalProject[]>('projects:list'),
+  setRelatedFolders: (id: string, folders: string[]) => call<LocalProject>('projects:relatedFolders', { id, folders }),
+  moveChatToProject: (sessionId: string, projectId: string | null, expectedProjectId: string | null) =>
+    call<{ from: string | null; moved: string[] }>('projects:moveChat', { sessionId, projectId, expectedProjectId }),
   addProject: () => call<LocalProject | null>('projects:add'),
   retryChatgptProject: (id: string) => call<LocalProject | null>('projects:chatgpt-retry', { id }),
   removeProject: (id: string) => call<LocalProject>('projects:remove', { id }),
@@ -416,6 +419,8 @@ const api = {
     return () => ipcRenderer.removeListener('chatModels:changed', wrapped);
   },
   getSessionControls: (id: string) => call<SessionControlsView>('sessions:controls', { id }),
+  answerUserRequest: (id: string, requestId: string, answer: import('../shared/user-requests.js').UserRequestAnswer) =>
+    call<import('../shared/user-requests.js').UserRequest>('sessions:answerUserRequest', { id, requestId, answer }),
   cancelRecovery: (id: string) => call<boolean>('sessions:cancelRecovery', { id }),
   setSessionAutomation: (id: string, automation: SessionControlsView['automation'], afterTurn?: boolean) => call<SessionControlsView>('sessions:automation', { id, automation, afterTurn }),
   setSessionObjective: (id: string, text: string, mode: 'goal' | 'loop') => call<SessionControlsView>('sessions:objective', { id, text, mode }),

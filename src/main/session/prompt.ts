@@ -6,7 +6,7 @@ import { withMcpProvider } from '../mcp/provider-context.js';
 import { geminiBindingsEnabled } from '../gemini/bindings.js';
 import { chatProviderForConversation, DEFAULT_CHAT_PROVIDER, type ChatProvider } from '../../shared/chat-provider.js';
 import { getSession } from './store.js';
-import { getSessionProject, projectWorkspace } from '../projects.js';
+import { getSessionProject, projectWorkspace, relatedFolderContext } from '../projects.js';
 import { resolvePath } from '../sandbox.js';
 import { MAX_BROWSER_MESSAGE_CHARS, prependUserPrompt } from '../../shared/user-prompt.js';
 import { selectedSkillInstructions, type SelectedSkill } from './skill-prompt.js';
@@ -195,6 +195,7 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   // other Skill the chat can use is still listed, exactly as without routing.
   const config = getConfig();
   const session = scope.sessionId ? await getSession(scope.sessionId) : null;
+  const related = effectiveCapabilities(config).read ? await relatedFolderContext(scope.sessionId ? session?.projectId : scope.projectId) : null;
   const provider = chatProviderForConversation(session?.conversationId, scope.chatProvider ?? config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
   const chatgptSkill = provider === 'chatgpt' && config.mcp.useChatgptWebSkill === true;
   const compact = provider === 'claude' || provider === 'openrouter' || chatgptSkill || provider === 'gemini' && (geminiBindingsEnabled() || config.mcp.useGeminiWebSkill === true);
@@ -203,7 +204,7 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   const library = compact ? undefined : await listSkillLibrary(scope.autoSkills !== undefined ? { ...skillScope, managedFromCatalog: true } : skillScope);
   const core = [provider === 'chatgpt' ? scope.routingInstructions : null,
     compact ? (provider === 'claude' ? claudeOpeningInstructions() : provider === 'openrouter' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions()) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
-    ...(compact ? [FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS] : []),
+    ...(compact ? [FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS] : []), related,
     provider !== 'chatgpt' ? scope.routingInstructions : null].filter(Boolean).join('\n\n');
   const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills);
   fitSessionPrompt(text, core, null, budget, [], scope.workingDirectory, compact); // Only Core/task overflow is mandatory.
@@ -219,9 +220,11 @@ export async function prepareSkillFollowup(text: string, authored: string, budge
   if ((await promptFolder(scope))?.real !== folder?.real) throw new Error('The selected project changed during Skill preparation');
   const session = scope.sessionId ? await getSession(scope.sessionId) : null;
   const provider = chatProviderForConversation(session?.conversationId, scope.chatProvider ?? getConfig().ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
+  const related = effectiveCapabilities(getConfig()).read ? await relatedFolderContext(scope.sessionId ? session?.projectId : scope.projectId) : null;
   const compactSkill = provider === 'chatgpt' && getConfig().mcp.useChatgptWebSkill === true || provider === 'claude' || provider === 'openrouter';
   const discovery = [
     ...(scope.routingInstructions ? [scope.routingInstructions] : []),
+    ...(related ? [related] : []),
     WORKSPACE_OUTPUT_INSTRUCTIONS,
     ...((provider === 'gemini' || provider === 'claude' || provider === 'openrouter') && effectiveCapabilities(getConfig()).create ? [ARTIFACT_FLOW_REMINDER] : []),
     ...(effectiveCapabilities(getConfig()).read ? compactSkill

@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.5.0': {
+    lead: () => t('Keep replies in sync and organize work across providers.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Capture replies on ChatGPT’s new layout'), text: () => t('OneCode recognizes both conversation layouts and keeps a visible history of recovery attempts.') },
+      { icon: 'i-check', title: () => t('Steps for you'), text: () => t('A provider can hand you a step to complete yourself. Mark it done or skip it from OneCode or Remote.') },
+      { icon: 'i-folder', title: () => t('Move chats and add project context'), text: () => t('Move an idle chat to a different project and undo the move. Add related approved folders for context.') }
+    ]
+  },
   '1.4.20': {
     lead: () => t('Keep Claude and Gemini messages moving.'),
     highlights: [

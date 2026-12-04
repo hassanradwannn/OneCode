@@ -4,7 +4,8 @@ const MAX_IDS = 5000;
 export const SIDEBAR_PROJECT_SCOPE = ':projects';
 type Entry = { id: string; scope: string };
 
-export function createSidebarOrder(list: HTMLElement, entries: () => Entry[], repaint: () => void) {
+export function createSidebarOrder(list: HTMLElement, entries: () => Entry[], repaint: () => void,
+  moveProject?: (id: string, projectId: string) => boolean) {
   const orders = new Map<string, string[]>();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -59,11 +60,16 @@ export function createSidebarOrder(list: HTMLElement, entries: () => Entry[], re
   function clearMarkers(): void {
     for (const row of list.querySelectorAll('.sort-before, .sort-after')) row.classList.remove('sort-before', 'sort-after');
   }
-  function finish(commit: boolean): void {
+  function finish(commit: boolean, x?: number, y?: number): void {
     const current = drag;
     if (!current) return;
     drag = null;
-    if (commit && current.active && current.target) move(current.id, current.target, !!current.after, current.scope);
+    if (commit && current.active) {
+      const project = current.scope !== SIDEBAR_PROJECT_SCOPE && x !== undefined && y !== undefined
+        ? document.elementFromPoint?.(x, y)?.closest<HTMLElement>('[data-project-id]')?.dataset.projectId : undefined;
+      if (!(project && moveProject?.(current.id, project)) && current.target)
+        move(current.id, current.target, !!current.after, current.scope);
+    }
     current.row.classList.remove('is-sorting'); list.classList.remove('is-sorting'); clearMarkers();
     if (list.hasPointerCapture(current.pointer)) list.releasePointerCapture(current.pointer);
     // Normal clicks retain the original row until their selection handler has run.
@@ -105,7 +111,7 @@ export function createSidebarOrder(list: HTMLElement, entries: () => Entry[], re
     drag.target = target && rowId(target); drag.after = !before;
     target?.classList.add(before ? 'sort-before' : 'sort-after');
   });
-  window.addEventListener('pointerup', event => { if (event.pointerId === drag?.pointer) finish(true); });
+  window.addEventListener('pointerup', event => { if (event.pointerId === drag?.pointer) finish(true, event.clientX, event.clientY); });
   window.addEventListener('pointercancel', event => { if (event.pointerId === drag?.pointer) finish(false); });
   list.addEventListener('lostpointercapture', () => finish(false));
   window.addEventListener('blur', () => finish(false));

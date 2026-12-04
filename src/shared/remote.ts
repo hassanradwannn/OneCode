@@ -23,6 +23,8 @@ export type RemoteSessionDetail = Omit<ControlApiSessionDetail, 'session'> & {
   session: RemoteSession;
   providerReadiness?: import('./chat-readiness.js').SelectedChatReadiness | null;
   plan?: import('./agent-plan.js').AgentPlan | null;
+  userRequests?: import('./user-requests.js').UserRequest[];
+  recoveryEpisode?: import('./recovery.js').RecoveryEpisode | null;
   selection?: { model: string; reasoningEffort?: import('./session.js').ReasoningEffort; modelSurface?: import('./chat-models.js').NativeModelSurface } | null;
 };
 export type RemoteSessionList = Omit<ControlApiSessionList, 'sessions'> & { sessions: RemoteSession[] };

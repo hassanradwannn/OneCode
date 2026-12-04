@@ -26,7 +26,8 @@ var CLF_DOM = (() => {
   // @ehkogh/#318: an alternate exchange contains both roles. Keep the native
   // structure intact; the MAIN reader supplies exact message ids on its slots.
   const LEGACY_TURN = 'section[data-testid^="conversation-turn"]';
-  const SHELL_TURN = '[data-app-shell-main-surface] [data-thread-find-target="conversation"] [data-turn-key]';
+  // ChatGPT can mark the mounted conversation with either main-shell attribute.
+  const SHELL_TURN = ':is([data-app-shell-main-surface], [data-app-shell-focus-area="main"]) [data-thread-find-target="conversation"] [data-turn-key]';
   const SHELL_UNIT = '[data-content-search-unit-key]';
   // September 2026 search-unit rollout: the user/assistant rows are direct children of a
   // data-turn-key container rather than section[data-testid] or data-content-search units.

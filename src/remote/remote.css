@@ -38,3 +38,11 @@ aside{display:flex;flex-direction:column;min-height:0;overflow:hidden;gap:8px;pa
 .user-image-thumb img { display: block; width: 96px; height: 96px; object-fit: contain; border: 1px solid var(--line); border-radius: 12px; }
 .user-image-loading, .user-image-unavailable { display: grid; place-items: center; width: 96px; min-height: 96px; padding: 6px; border: 1px solid var(--line); border-radius: 12px; color: var(--sub); font-size: 11px; text-align: center; }
 @media (max-width: 700px) { .user-image-thumb img, .user-image-loading, .user-image-unavailable { width: 80px; height: 80px; } }
+.remote-user-step, .remote-recovery {
+  border: 1px solid var(--border, #7776); border-radius: 8px; padding: 8px 12px; margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.remote-recovery.stopped { border-color: #c78e39; }
+.remote-recovery ul { max-height: 140px; overflow: auto; padding-inline-start: 20px; }
+.remote-user-step pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.remote-user-step .step-actions { display: flex; gap: 8px; }

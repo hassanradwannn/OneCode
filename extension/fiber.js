@@ -41,7 +41,7 @@
   'use strict';
 
   /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 47;
+  const VERSION = 48;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -87,7 +87,7 @@
   /** ChatGPT's own turn anchors, which is where a turn's message model hangs. */
   // Shell anchors and typed items adapted from @ehkogh's #318. Keep one wire format.
   const LEGACY_TURN_SECTION = 'section[data-testid^="conversation-turn"]';
-  const SHELL_TURN = '[data-app-shell-main-surface] [data-thread-find-target="conversation"] [data-turn-key]';
+  const SHELL_TURN = ':is([data-app-shell-main-surface], [data-app-shell-focus-area="main"]) [data-thread-find-target="conversation"] [data-turn-key]';
   const SEARCH_TURN_ANCHOR = '[data-chatgpt-search-unit-key$=":user"]';
   const SEARCH_TURN_UNIT = '[data-chatgpt-search-unit-key]';
   const TURN_SECTION = `${LEGACY_TURN_SECTION}, ${SHELL_TURN}, ${SEARCH_TURN_ANCHOR}`;
@@ -3051,7 +3051,10 @@
           : nativeKey && !POSITIONAL_TURN_KEY.test(nativeKey) ? nativeKey : null;
       }
       const previous = groups[groups.length - 1];
-      if (id && previous && previous.turnId === id) previous.sections.push(section);
+      // Each shell exchange has its own typed owner even when the mounted
+      // search index temporarily repeats a key for adjacent exchanges.
+      if (id && previous?.turnId === id && !section.matches?.(SHELL_TURN) && !previous.fiberSection.matches?.(SHELL_TURN))
+        previous.sections.push(section);
       else groups.push({ turnId: id, sections: [section], fiberSection: section, search: false });
     }
     // Keep the latest user/assistant boundary on every scan, then page the bounded remainder

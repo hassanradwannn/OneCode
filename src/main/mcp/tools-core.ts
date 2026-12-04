@@ -1,6 +1,7 @@
 import { registerAutomationsTool } from './automations-tool.js';
 import { toolDeclaration } from './tool-declarations.js';
 import { registerPlanTool } from './plan-tool.js';
+import { registerUserRequestTools } from './user-request-tools.js';
 import { registerHandoffTool } from './handoff-tool.js';
 import { registerArtifactTool } from './artifact-tool.js';
 import { registerPluginBridge } from './plugin-bridge-tool.js';
@@ -1178,6 +1179,7 @@ export function registerCoreTools(reg: SurfaceRegistrar): void {
 
   if (reg.sessionToolsExposed) {
     registerPlanTool(reg);
+    registerUserRequestTools(reg);
     // Do not advertise a save tool whose admission proof belongs to another adapter.
     if (mcpProvider() === 'gemini') registerHandoffTool(reg);
   }

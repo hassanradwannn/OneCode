@@ -150,6 +150,7 @@ import {
   findSessionByConversation,
   getSession,
   readSessionPlan,
+  readSessionUserRequests,
   listUsageSessions,
   readRecentEvents,
   readLatestUserMessage,
@@ -281,6 +282,8 @@ export const STALE_SWARM_MS = 2 * 60_000;
  */
 /** Per-conversation floor between browser reload/open actions, regardless of why they were requested. */
 export const BROWSER_RECOVERY_COOLDOWN_MS = 3 * 60_000;
+export const STALLED_RELOAD_LIMIT = 5;
+const stalledReloads = new Map<string, number>();
 const STALE_SWARM_SWEEP_MS = 30_000;
 /** /events batches currently between parse and durable/session+worker lifecycle completion. */
 let observationWritesInFlight = 0;
@@ -2498,6 +2501,7 @@ function goalBlockReason(id: string): 'worker' | 'blocked' | '' {
 
 export type SessionControlsView = {
   sessionId: string;
+  userRequests?: import('../shared/user-requests.js').UserRequest[];
   recovery?: import('../shared/recovery.js').RecoveryCountdown[];
   plan: import('../shared/agent-plan.js').AgentPlan | null;
   conversationId: string;
@@ -2543,6 +2547,7 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   // Reuse the recorder's process-local observation (or an exact attributed running
   // tool) so opening old recordings after restart cannot resurrect Stop/Working.
   const live = liveConversations().find(entry => entry.conversationId === id && entry.sessionId === sessionId);
+  const userRequests = await readSessionUserRequests(sessionId).catch(() => []);
   const apiTurn = apiTurnStatus(sessionId, session.activeTurnId ?? null);
   const activityExpiry = sessionActivityExpiresAt(session);
   const stopping = commands.some(c => c.spec.type === 'stop' && c.spec.sessionId === sessionId && c.spec.turnId === session.activeTurnId);
@@ -2552,7 +2557,7 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   if (!isBrowserChatProvider(chatProviderForConversation(id))) {
     const policy = await sessionInputPolicy(sessionId);
     return { sessionId, conversationId: id, activeTurnId, unfinishedTurnId: session.activeTurnId ?? null,
-      plan: await readSessionPlan(sessionId), recovery: [], finishHeld: false, finishWaiting: false,
+      plan: await readSessionPlan(sessionId), userRequests, recovery: [], finishHeld: false, finishWaiting: false,
       queueAtFinish: false, canInject: false, canSendDirectly: !blocked && !!policy.directTurn,
       canSendQueuedWhenIdle: !blocked && policy.settled, stopPending: apiTurn === 'stopping',
       apiActivity: apiActivity(sessionId, session.activeTurnId ?? null), objective: '', loopAfterTurn: false,
@@ -2566,7 +2571,7 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   const finishWaiting = await sessionFinishWaiting(sessionId, activeTurnId, id);
   const recovery = await sessionRecoveryCountdowns(sessionId, id);
   return { sessionId, plan, conversationId: id, activeTurnId, unfinishedTurnId: session.activeTurnId ?? null, finishHeld,
-    recovery,
+    recovery, userRequests,
     queueAtFinish: !blocked && inputPolicy.queueAtFinish, canInject: !blocked && inputPolicy.canInject,
     canSendDirectly: !blocked && !!inputPolicy.directTurn,
     canSendQueuedWhenIdle: !blocked && inputPolicy.browserAllowed && inputPolicy.settled,
@@ -8349,6 +8354,7 @@ async function goalInputPriority(conversationId: string, sessionId: string, turn
 
 /** Both UIs describe the same existing reply and work deadlines, without another clock owner. */
 async function goalWaitFor(conversationId: string, sessionId: string, now = Date.now(), closed = false): Promise<import('../shared/goal.js').GoalWait | null> {
+  if ((await readSessionUserRequests(sessionId)).some(step => step.state === 'open')) return { reason: 'user-step' };
   const pending = goalPendingReplyFor(conversationId);
   if (!pending) {
     const countdowns = await sessionRecoveryCountdowns(sessionId, conversationId);
@@ -8371,6 +8377,7 @@ async function goalWaitFor(conversationId: string, sessionId: string, now = Date
 }
 
 async function chatStillWorking(conversationId: string, turnId: string, sessionId: string, now = Date.now()): Promise<boolean> {
+  if ((await readSessionUserRequests(sessionId)).some(step => step.state === 'open')) return true;
   if (runningToolCalls(conversationId) > 0) return true;
   const workGrant = activeUntil.get(conversationId);
   if (workGrant?.sessionId === sessionId && workGrant.mcpBacked && !workGrant.thinkingFailed && workGrant.until > now) return true;
@@ -9545,6 +9552,7 @@ function queueBrowserRecovery(
  * goes on producing activity for as long as it stays broken.
  */
 function noteRecoveryActivity(conversationId: string): void {
+  stalledReloads.delete(conversationId);
   const held = repairsInFlight.get(conversationId);
   if (!held) return;
   if (held.reason === 'unattributed' || held.reason === 'assistant-error') return;
@@ -10789,7 +10797,14 @@ async function queueStalledTabRecovery(conversationId: string, now = Date.now())
   if (!working && !compacting && agent?.role !== 'worker' && !(goalActiveFor(conversationId) && goalPendingReplyFor(conversationId))) {
     return declined('no turn is running in it');
   }
+  const attempts = stalledReloads.get(conversationId) ?? 0;
+  if (attempts === STALLED_RELOAD_LIMIT) {
+    stalledReloads.set(conversationId, attempts + 1);
+    await recordNote(session.id, `Stopped trying to recover this chat after ${STALLED_RELOAD_LIMIT} attempts. The provider page showed no new activity.`);
+  }
+  if (attempts >= STALLED_RELOAD_LIMIT) return declined(`its page showed no activity after ${STALLED_RELOAD_LIMIT} recovery attempts`);
   if (queueBrowserRecovery(conversationId, session.id, `stalled:${now}`, 'stalled', 0, now)) {
+    stalledReloads.set(conversationId, attempts + 1);
     logInfo(`bridge: ${name} is a stalled browser tab — asking the browser to reload the exact chat once`);
   } else {
     declined('a browser action for it is already pending');
@@ -11613,6 +11628,7 @@ function clearUnattributedIncident(): void {
   repairsInFlight.clear();
   lastBrowserRecoveryAt.clear();
   turnRepairSpent.clear();
+  stalledReloads.clear();
   assistantRecoveryCancelled.clear();
   pagelessChats.clear();
   // The told-once set belongs to the incident state this tears down. Left behind, a give-up

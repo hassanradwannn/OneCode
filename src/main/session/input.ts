@@ -337,7 +337,7 @@ export async function sessionInputPolicy(sessionId: string, observedActivity?: I
   const current = await getSession(sessionId);
   if (current?.conversationId !== session.conversationId || current?.activeTurnId !== session.activeTurnId)
     return { queueAtFinish: false, canInject: false, injectionTurnId: null, directTurn: null, browserAllowed: false, settled: false };
-  const settled = (terminal && ((end.outcome === 'completed' && !activity.possible && !activity.exact) ||
+  const settled = (terminal && (((end.outcome === 'completed' || end.outcome === 'stalled') && !activity.possible && !activity.exact) ||
     (end.outcome === 'failed' && end.reason === 'thinking_failed'))) ||
     (!astra && !!completed && !activity.possible && !activity.exact);
   // Ordinary authored input follows this chat's actual work. Anonymous calls

@@ -5,8 +5,10 @@ import { rawPromises as fs } from './rawfs.js';
 import { readDurable, writeDurableNow } from './durable.js';
 import { getConfig } from './config.js';
 import { nativePathIdentity, resolvePath } from './sandbox.js';
-import { bindSessionProject, findSessionByConversation, getSession } from './session/store.js';
-import { CHATGPT_PROJECT_ID, PROJECT_COLORS, type ChatgptProjectLink, type LocalProject, type ProjectColor } from '../shared/projects.js';
+import { bindSessionProject, findSessionByConversation, getSession, indexedSessions, moveSessionProject } from './session/store.js';
+import { inFlightToolCalls } from './mcp/call-context.js';
+import type { SessionSummary } from '../shared/session.js';
+import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type LocalProject, type ProjectColor } from '../shared/projects.js';
 
 const at = z.number().finite().nonnegative();
 const requestId = z.string().uuid();
@@ -22,7 +24,8 @@ const projectSchema = z.object({
   id: z.string().uuid(), name: z.string().min(1).max(160), path: z.string().min(1).max(32768),
   color: z.enum(PROJECT_COLORS).optional(),
   createdAt: z.number().finite().nonnegative(), ungrouped: z.boolean().optional(),
-  chatgpt: chatgptSchema.optional()
+  chatgpt: chatgptSchema.optional(),
+  relatedFolders: z.array(z.string().min(1).max(32768)).max(MAX_RELATED_FOLDERS).optional()
 });
 const catalogSchema = z.array(projectSchema).max(200);
 let mutations: Promise<unknown> = Promise.resolve();
@@ -37,6 +40,46 @@ export async function listProjects(): Promise<LocalProject[]> {
 }
 export async function getProject(id: string): Promise<LocalProject | null> {
   return (await listProjects()).find(project => project.id === id) ?? null;
+}
+
+export function setRelatedFolders(projectId: string, folders: readonly string[]): Promise<LocalProject> {
+  const operation = mutations.then(async () => {
+    z.array(z.string().min(1).max(32768)).max(MAX_RELATED_FOLDERS).parse(folders);
+    const projects = await listProjects();
+    const project = projects.find(row => row.id === projectId && !row.ungrouped);
+    if (!project) throw new Error('Project not found');
+    const roots = getConfig().roots;
+    const selected: string[] = [];
+    for (const folder of folders) {
+      const approved = roots.find(root => root.kind !== 'file' && samePath(root.path, folder));
+      const canonical = approved?.path ?? project.relatedFolders?.find(saved => saved === folder);
+      if (!canonical) throw new Error('Choose a related folder from your approved folders');
+      if (!samePath(canonical, project.path) && !selected.some(other => samePath(other, canonical))) selected.push(canonical);
+    }
+    if (JSON.stringify(project.relatedFolders ?? []) === JSON.stringify(selected)) return project;
+    const updated = { ...project, relatedFolders: selected };
+    await writeDurableNow('projects', projects.map(row => row.id === projectId ? updated : row));
+    return updated;
+  });
+  mutations = operation.catch(() => undefined);
+  return operation;
+}
+
+export async function relatedFolderContext(projectId: string | null | undefined): Promise<string | null> {
+  if (!projectId) return null;
+  const project = await getProject(projectId);
+  if (!project?.relatedFolders?.length) return null;
+  const roots = getConfig().roots;
+  const visible = await Promise.all(project.relatedFolders.map(async folder => {
+    const root = roots.find(entry => entry.kind !== 'file' && samePath(entry.path, folder));
+    if (!root) return null;
+    try {
+      const resolved = await resolvePath(roots, `/${root.name}`);
+      return samePath(resolved.real, folder) && (await fs.stat(resolved.real)).isDirectory() ? resolved.virtual : null;
+    } catch { return null; }
+  }));
+  const paths = visible.filter(Boolean);
+  return paths.length ? `Related project folders for context: ${JSON.stringify(paths)}. Use the project's working folder. Current folder approvals govern access.` : null;
 }
 /** Folder picker callers approve roots separately; project selection cannot widen them. */
 export function addProject(folderPath: string): Promise<LocalProject> {
@@ -101,6 +144,46 @@ export async function assignSessionProject(sessionId: string, projectId: string)
   if (!project) throw new Error('Project not found');
   await resolveProject(project);
   await bindSessionProject(sessionId, project.id);
+}
+
+export function moveChatToProject(sessionId: string, projectId: string | null, expectedProjectId: string | null): Promise<{ from: string | null; moved: string[] }> {
+  const operation = mutations.then(async () => {
+    const session = await getSession(sessionId);
+    if (!session || (session.projectId ?? null) !== expectedProjectId) throw new Error('The chat moved or is unavailable. Refresh before trying again.');
+    if (session.origin?.kind === 'worker' || session.origin?.kind === 'helper') throw new Error('A sub-agent chat follows its main chat');
+    if (projectId) {
+      const project = await getProject(projectId);
+      if (!project || project.ungrouped) throw new Error('Project not found');
+      await resolveProject(project);
+    }
+    const { listInputs } = await import('./session/input.js');
+    const queued = new Set((await listInputs()).filter(input => ['queued', 'browser', 'tool', 'decision'].includes(input.state)).map(input => input.sessionId));
+    const validate = async (row: Readonly<SessionSummary>): Promise<void> => {
+      if (row.activeTurnId || row.conversationId && inFlightToolCalls(row.conversationId) || queued.has(row.id))
+        throw new Error('Wait for this chat and its sub-agents to finish before moving it.');
+    };
+    const children = new Map<string, SessionSummary[]>();
+    for (const row of await indexedSessions()) {
+      const parent = row.origin?.fromSessionId;
+      if (!parent || (row.origin?.kind !== 'worker' && row.origin?.kind !== 'helper')) continue;
+      const siblings = children.get(parent) ?? [];
+      siblings.push(row); children.set(parent, siblings);
+    }
+    const family = [session];
+    const seen = new Set([session.id]);
+    for (const row of family) for (const child of children.get(row.id) ?? []) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id); family.push(child);
+    }
+    for (const row of family) await validate(row);
+    const changed = family.filter(row => (row.projectId ?? null) !== projectId).reverse();
+    // Save the main chat last. A failed write can be retried from the same
+    // visible source, and descendants already moved need no second write.
+    for (const row of changed) await moveSessionProject(row.id, projectId, row.projectId ?? null, validate);
+    return { from: expectedProjectId, moved: changed.map(row => row.id) };
+  });
+  mutations = operation.catch(() => undefined);
+  return operation;
 }
 export async function projectWorkspace(projectId: string): Promise<{ virtual: string; real: string }> {
   const project = await getProject(projectId);

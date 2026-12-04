@@ -1,3 +1,6 @@
+import type { SessionEvent } from './session.js';
+import { positionOf } from './chronology.js';
+
 /** Read-only projection of an existing recovery deadline. Never authorizes an action. */
 export type RecoveryCountdown = {
   kind: 'unattributed' | 'unattributed-wait' | 'assistant-error' | 'tab-recovery' | 'thinking-failed' | 'native-busy' | 'silence' | 'post-reload' | 'pickup' | 'pickup-stopped' | 'provider-limit' | 'compaction';
@@ -18,6 +21,50 @@ export type RecoveryCountdown = {
 /** A pickup is offered at most three times: after 2, 5 and 10 minutes. */
 export const BROWSER_PICKUP_MAX_ATTEMPTS = 3;
 export const BROWSER_PICKUP_BACKOFF_MS = [2, 5, 10].map(minutes => minutes * 60_000) as [number, ...number[]];
+
+export const RECOVERY_EVENT_KINDS = ['user_message', 'assistant_message', 'turn_start', 'turn_end', 'tool_call', 'progress', 'chat_error', 'note'] as const;
+export interface RecoveryEpisode {
+  since: number;
+  attempts: number;
+  stopped: boolean;
+  items: { time: number; text: string }[];
+}
+
+/** Summarize the current episode from recorded receipts, across all providers. */
+export function recoveryEpisode(events: readonly SessionEvent[]): RecoveryEpisode | null {
+  let items: { time: number; text: string; attempt: boolean; stopped?: boolean }[] = [];
+  const reloads = new Map<string, typeof items[number]>();
+  for (const event of [...events].sort((a, b) => positionOf(a) - positionOf(b))) {
+    const automatic = event.kind === 'user_message' && event.source === 'app' && CONTINUE_TEXTS.some(prefix =>
+      RECOVERY_NOTES.some(note => (event.authoredText ?? event.message.text).startsWith(`${prefix} ${note}`)));
+    if ((event.kind === 'turn_end' && event.outcome === 'completed') ||
+        (event.kind === 'user_message' && !automatic) || event.kind === 'assistant_message' || event.kind === 'tool_call') {
+      items = []; reloads.clear(); continue;
+    }
+    if (event.kind === 'progress' && event.source === 'app' && event.progressId?.startsWith('browser-repair:')) {
+      const time = event.time;
+      const known = reloads.get(event.progressId);
+      if (known) { known.text = event.message.text; known.time = time; }
+      else {
+        const item = { time, text: event.message.text, attempt: true };
+        reloads.set(event.progressId, item); items.push(item);
+      }
+    } else if (event.kind === 'chat_error') {
+      items.push({ time: event.time, text: event.message.text, attempt: false });
+    } else if (automatic && items.length) {
+      items.push({ time: event.time, text: 'Automatic follow-up', attempt: true });
+    } else if (event.kind === 'turn_end' && ['failed', 'stalled'].includes(event.outcome)) {
+      items.push({ time: event.time, text: event.outcome === 'stalled' ? 'The turn stalled' : 'The turn failed', attempt: false });
+    } else if (event.kind === 'note' && event.source === 'app' && !event.continuation &&
+        /^(This chat stopped|Stopped trying to recover|The browser did not pick up this chat|Goal paused)/.test(event.message.text)) {
+      items.push({ time: event.time, text: event.message.text, attempt: false, stopped: true });
+    }
+  }
+  if (!items.length) return null;
+  items.sort((a, b) => a.time - b.time);
+  return { since: items[0]!.time, attempts: items.filter(item => item.attempt).length, stopped: items.at(-1)?.stopped === true,
+    items: items.slice(-50).map(item => ({ time: item.time, text: item.text.slice(0, 1000) })) };
+}
 
 const CONTINUE_TEXTS = [
   'Continue until you are fully finished.',

@@ -112,7 +112,9 @@ import type { WorkerWorktreeCleanupOffer } from '../shared/session.js';
 import { unifiedExecManager } from './codex/manager.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import { RESERVED_ROOT_NAMES, SandboxError, resolvePath } from './sandbox.js';
-import { addProject, expireArmedProjectCreates, getSessionProject, listProjects, onProjectLinkChange, projectWorkspace, removeProject, retryProjectCreate, setProjectColor } from './projects.js';
+import { addProject, expireArmedProjectCreates, getSessionProject, listProjects, moveChatToProject, onProjectLinkChange, projectWorkspace, removeProject, retryProjectCreate, setProjectColor, setRelatedFolders } from './projects.js';
+import { answerUserRequest } from './session/store.js';
+import { userRequestAnswerSchema } from '../shared/user-requests.js';
 import { createProjectEntry, listProjectDirectory, previewProjectFile, projectFileTarget, renameProjectEntry, revalidateProjectFileTarget, saveProjectTextFile } from './project-files.js';
 import { ProjectFileWatchSet } from './project-file-watcher.js';
 import { ProjectGitWatchSet, readProjectGitDiff, readProjectGitSnapshot } from './project-git.js';
@@ -1002,6 +1004,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   });
 
   handle('projects:list', () => listProjects());
+  handle('projects:relatedFolders', async payload => {
+    const { id, folders } = z.object({ id: z.string().uuid(), folders: z.array(z.string().min(1).max(32768)).max(10) }).strict().parse(payload);
+    return setRelatedFolders(id, folders);
+  });
+  handle('projects:moveChat', async payload => {
+    const { sessionId, projectId, expectedProjectId } = z.object({ sessionId: z.string().min(8).max(80),
+      projectId: z.string().uuid().nullable(), expectedProjectId: z.string().uuid().nullable() }).strict().parse(payload);
+    const result = await moveChatToProject(sessionId, projectId, expectedProjectId);
+    push('session:changed');
+    return result;
+  });
   handle('ui:language', async payload => {
     // The renderer owns the choice; the main process keeps it for the browser extension.
     const language = z.enum(UI_LANGUAGES).parse(payload);
@@ -1893,6 +1906,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       : startChatModelDiscovery(true, parsed);
   });
   handle('sessions:controls', async (payload) => sessionControlsFor(sessionIdArg.parse(payload).id));
+  handle('sessions:answerUserRequest', async payload => {
+    const { id, requestId, answer } = z.object({ id: z.string().min(8).max(80), requestId: z.string().uuid(), answer: userRequestAnswerSchema }).strict().parse(payload);
+    const result = await answerUserRequest(id, requestId, answer);
+    if (!result) throw new Error('This step changed or is unavailable.');
+    push('session:changed');
+    return result;
+  });
   // #1032: the user keeps this answer from being reloaded; false once the browser claimed it.
   handle('sessions:cancelRecovery', async (payload) => cancelAssistantRecovery(sessionIdArg.parse(payload).id));
   handle('sessions:automation', async (payload) => {

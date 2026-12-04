@@ -97,6 +97,9 @@ function Settings({ bootstrap, refresh, back, appearance, saveAppearance, discon
 function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initialBootstrap: RemoteBootstrap | null }) {
   const [bootstrap, setBootstrap] = useState<RemoteBootstrap | null>(initialBootstrap), [sessions, setSessions] = useState<RemoteSession[]>([]), [nextCursor, setNextCursor] = useState<string | null>(null);
   const [newProject, setNewProject] = useState<string | null>(null);
+  const [projectUndo, setProjectUndo] = useState<{ sessionId: string; from: string | null; to: string | null } | null>(null);
+  const [movingProject, setMovingProject] = useState(false);
+  const [answeringSteps, setAnsweringSteps] = useState<string[]>([]);
   const [selected, setSelected] = useState<string | null>(() => {
     try {
       const saved = sessionStorage.getItem('onecode-remote-chat');
@@ -317,6 +320,29 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     }
   };
   const mutate = async (body: Record<string, unknown>) => { try { setError(''); await action({ id: crypto.randomUUID(), ...body }); } catch (error) { setError((error as Error).message); } };
+  const moveProject = async (sessionId: string, from: string | null, to: string | null, undo = false) => {
+    if (movingProject || from === to) return;
+    setMovingProject(true); setError('');
+    try {
+      const result = await action<{ moved: string[] }>({ action: 'moveChatToProject', id: crypto.randomUUID(), sessionId, projectId: to, expectedProjectId: from });
+      const moved = new Set(result.moved);
+      setSessions(rows => rows.map(row => moved.has(row.id) ? { ...row, projectId: to } : row));
+      setDetail(value => value && moved.has(value.session.id) ? { ...value, session: { ...value.session, projectId: to } } : value);
+      setProjectUndo(undo || !moved.size ? null : { sessionId, from, to });
+    } catch (error) { setError((error as Error).message); }
+    finally { setMovingProject(false); }
+  };
+  const answerStep = async (sessionId: string, requestId: string, answer: 'done' | 'skipped') => {
+    if (answeringSteps.includes(requestId)) return;
+    setAnsweringSteps(ids => [...ids, requestId]); setError('');
+    try {
+      const step = await action<Pick<import('../shared/user-requests.js').UserRequest, 'id' | 'state' | 'answeredAt'>>({ id: crypto.randomUUID(), action: 'answerUserRequest', sessionId, requestId, answer });
+      setDetail(value => value?.session.id === sessionId ? {
+        ...value, userRequests: value.userRequests?.map(item => item.id === requestId ? { ...item, ...step } : item)
+      } : value);
+    } catch (error) { setError((error as Error).message); }
+    finally { setAnsweringSteps(ids => ids.filter(id => id !== requestId)); }
+  };
   function updateDraft(value: string): void {
     setDraft(value);
     if (activePlan?.stages && activePlan.text !== value.trim()) { const next = { ...activePlan, stages: null, text: value.trim() }; plans.current.set(next.key, next); setPlan(next); }
@@ -414,6 +440,13 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
       {nextCursor && <button onClick={async () => { const page = await request<RemoteSessionList>(`sessions?limit=50&cursor=${encodeURIComponent(nextCursor)}`); setSessions(rows => [...rows, ...page.sessions.filter(row => !rows.some(existing => existing.id === row.id))]); setNextCursor(page.nextCursor); }}>Load more</button>}</div><button className="settings-link" aria-current={view === 'settings' ? 'page' : undefined} onClick={() => setView('settings')}><Icon name="settings" /> Settings</button></aside>
     {view === 'settings' ? <Settings bootstrap={bootstrap} appearance={appearance} saveAppearance={saveAppearance} refresh={refreshBootstrap} back={() => setView('chat')} disconnect={() => { void request('disconnect', {}).catch(() => undefined).finally(() => { setRemoteToken(''); switchChat(null); disconnect(); }); }} /> : <main className={view === 'tasks' ? 'mobile-hidden' : ''}><header className="chat-heading"><div className="heading-line"><h1>{selected ? summary?.title || 'Loading task…' : newProject ? `New chat · ${bootstrap.projects?.find(project => project.id === newProject)?.name ?? 'Project unavailable'}` : 'New chat'}</h1>{!selected && !sending && !pending ? <select aria-label="Provider for this chat" disabled={sending || !!pending} value={actualProvider ?? ''} onChange={event => { setProvider(event.target.value as ChatProvider); setModel(''); setEffort(''); setModelSurface(undefined); setModelEdited(true); }}>{bootstrap.providers.map(provider => <option key={provider.id} value={provider.id}>{provider.label}</option>)}</select> : <span className="muted">{catalog?.label}</span>}</div>{selected && <button onClick={() => { setTitle(summary?.title ?? ''); setEditing(value => !value); }}>Edit task</button>}</header>
       {editing && <form className="edit-title" onSubmit={event => { event.preventDefault(); void mutate({ action: 'rename', sessionId: selected, title, expectedTitle: summary?.title ?? '' }); setEditing(false); }}><input aria-label="Task title" value={title} maxLength={120} onChange={event => setTitle(event.target.value)} required /><button>Save title</button></form>}
+      {editing && selected && summary && summary.origin?.kind !== 'worker' && summary.origin?.kind !== 'helper' &&
+        <label className="edit-title">Move to project <select disabled={movingProject} value={summary.projectId ?? ''}
+          onChange={event => { void moveProject(selected, summary.projectId, event.target.value || null); }}>
+          <option value="">No project</option>{bootstrap.projects.map(project => <option value={project.id} key={project.id}>{project.name}</option>)}
+        </select></label>}
+      {projectUndo && projectUndo.sessionId === selected && <div className="status">Chat moved <button type="button" disabled={movingProject}
+        onClick={() => { void moveProject(projectUndo.sessionId, projectUndo.to, projectUndo.from, true); }}>Undo</button></div>}
       <div className="thread" ref={pane} onScroll={() => { const node = pane.current; if (!node) return; following.current = node.scrollHeight - node.scrollTop - node.clientHeight < 60; if (node.scrollTop < 96 && nextBefore !== null && !loadingEarlier) void loadEarlier(); }}>
         <div className="transcript" aria-busy={!!selected && !historyLoaded && !historyError}>{!selected && <div className="welcome"><h2>What are we working on?</h2><p>Start a task on {bootstrap.host}.</p></div>}
           {selected && !historyLoaded && !historyError && <div className="history-loading" role="status">Loading chat history…</div>}
@@ -429,6 +462,18 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
             <button type="button" disabled={!connected} onClick={() => { void mutate({ action: 'sendQueuedNow', sessionId: selected, inputId: input.id, expectedTurnId: unfinishedTurn }); }}>{unfinishedTurn ? 'Steer' : 'Send now'}</button>}
           <button type="button" onClick={() => { void mutate({ action: 'cancel', inputId: input.id }); }}>Cancel</button></div>)}
         <CurrentPlan sessionId={selected} plan={currentDetail?.plan} />
+        {currentDetail?.recoveryEpisode && <details className={`remote-recovery${currentDetail.recoveryEpisode.stopped ? ' stopped' : ''}`}>
+          <summary>{currentDetail.recoveryEpisode.stopped ? 'Recovery stopped' : 'Chat recovery'} · since {new Date(currentDetail.recoveryEpisode.since).toLocaleTimeString()} · {currentDetail.recoveryEpisode.attempts} attempts</summary>
+          <ul>{currentDetail.recoveryEpisode.items.map((item, index) => <li key={`${item.time}-${index}`}>{new Date(item.time).toLocaleTimeString()} · {item.text}</li>)}</ul>
+        </details>}
+        {selected && currentDetail?.userRequests?.filter(step => step.state === 'open').map(step => <section className="remote-user-step" key={step.id}>
+          <strong>Step for you</strong><p>{step.purpose}</p>
+          {step.command && <><pre>{step.command}</pre><button type="button" onClick={() => { void navigator.clipboard.writeText(step.command!).catch(error => setError((error as Error).message)); }}>Copy command</button></>}
+          {step.folder && <p>Folder · {step.folder}</p>}{step.constraints && <p>{step.constraints}</p>}
+          {!!step.expected?.length && <ul>{step.expected.map((text, at) => <li key={at}>{text}</li>)}</ul>}
+          <div className="step-actions"><button type="button" disabled={answeringSteps.includes(step.id)} onClick={() => { void answerStep(selected, step.id, 'done'); }}>Mark as done</button>
+            <button type="button" disabled={answeringSteps.includes(step.id)} onClick={() => { void answerStep(selected, step.id, 'skipped'); }}>Skip</button></div>
+        </section>)}
         {currentDetail?.providerReadiness && currentDetail.providerReadiness.phase !== 'ready' && <p className="status" role="status">{
           currentDetail.providerReadiness.phase === 'history-wait' ? `Waiting for provider history until ${new Date(currentDetail.providerReadiness.retryAt ?? Date.now()).toLocaleTimeString()}…`
             : currentDetail.providerReadiness.phase === 'refused' ? currentDetail.providerReadiness.reason ?? 'Provider tab is unavailable.'

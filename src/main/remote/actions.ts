@@ -14,7 +14,9 @@ import { saveRemotePreferences } from './preferences.js';
 import { attachmentSchema } from '../session/input-attachments.js';
 import { draftTaskPlan, goalBackendFor } from '../goal.js';
 import { runTaskRequest, cancelTaskRequest } from '../task-request.js';
-import { getProject } from '../projects.js';
+import { getProject, moveChatToProject } from '../projects.js';
+import { answerUserRequest } from '../session/store.js';
+import { userRequestAnswerSchema } from '../../shared/user-requests.js';
 
 const sessionId = z.string().regex(/^[0-9a-z-]{8,64}$/);
 const send = z.object({ action: z.literal('send'), id: z.string().uuid(), sessionId: sessionId.nullable(), provider: z.enum(CHAT_PROVIDERS),
@@ -26,6 +28,9 @@ const send = z.object({ action: z.literal('send'), id: z.string().uuid(), sessio
   projectId: z.string().uuid().nullable().optional(),
   plan: z.array(z.string().trim().min(1).max(16000)).min(1).max(12).refine(stages => JSON.stringify(stages).length <= 12000).optional() }).strict();
 export const remoteActionSchema = z.discriminatedUnion('action', [send,
+  z.object({ action: z.literal('answerUserRequest'), id: z.string().uuid(), sessionId, requestId: z.string().uuid(), answer: userRequestAnswerSchema }).strict(),
+  z.object({ action: z.literal('moveChatToProject'), id: z.string().uuid(), sessionId, projectId: z.string().uuid().nullable(),
+    expectedProjectId: z.string().uuid().nullable() }).strict(),
   z.object({ action: z.literal('selectChat'), id: z.string().uuid(), sessionId }).strict(),
   z.object({ action: z.literal('cancelSchedule'), id: z.string().uuid(), scheduleId: z.string().uuid() }).strict(),
   z.object({ action: z.literal('draftPlan'), id: z.string().uuid(), text: z.string().trim().min(1).max(16000) }).strict(),
@@ -40,6 +45,12 @@ export const remoteActionSchema = z.discriminatedUnion('action', [send,
   z.object({ action: z.literal('preferences'), id: z.string().uuid(), expectedRevision: z.string().regex(/^[0-9a-f]{64}$/), changes: z.unknown() }).strict()
 ]);
 export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Promise<unknown> {
+  if (body.action === 'moveChatToProject') return moveChatToProject(body.sessionId, body.projectId, body.expectedProjectId);
+  if (body.action === 'answerUserRequest') {
+    const answer = await answerUserRequest(body.sessionId, body.requestId, body.answer);
+    if (!answer) throw new Error('This step changed or is unavailable.');
+    return { id: answer.id, state: answer.state, answeredAt: answer.answeredAt };
+  }
   if (body.action === 'draftPlan') {
     const backend = goalBackendFor('goal') === 'api' ? 'api' : 'chatgpt';
     return runTaskRequest(body.id, JSON.stringify(['plan', body.text, backend]), signal => draftTaskPlan(body.text, backend, undefined, signal), () => undefined);

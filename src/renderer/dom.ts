@@ -129,12 +129,19 @@ export const $ = <T extends HTMLElement>(id: string): T => document.getElementBy
 
 let toastTimer: number | undefined;
 
-export function toast(message: string): void {
+export function toast(message: string, action?: { label: string; run: () => void }): void {
   document.querySelector('.toast')?.remove();
   const node = el('div', 'toast', message);
+  node.setAttribute('role', 'status');
+  if (action) {
+    const button = el('button', 'btn', action.label) as HTMLButtonElement;
+    button.type = 'button';
+    button.addEventListener('click', () => { node.remove(); action.run(); }, { once: true });
+    node.append(' ', button);
+  }
   document.body.append(node);
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => node.remove(), 3200);
+  toastTimer = window.setTimeout(() => node.remove(), action ? 12_000 : 3200);
 }
 
 /** Unwraps IPC replies, translating known app errors and preserving unknown error text. */

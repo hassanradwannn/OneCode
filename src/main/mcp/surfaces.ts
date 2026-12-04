@@ -93,7 +93,7 @@ const CORE: SurfaceDefinition = {
   required: true,
   // A stable superset lets the user switch providers without reconnecting the MCP app.
   // save_image checks its registered provider export capability and exact live-page owner.
-  tools: ['plugins', 'skills', 'automations', 'artifact', 'read', 'view_image', 'find', 'apply_patch', 'save_image', 'exec_command', 'write_stdin', 'update_plan', 'save_handoff', 'agents', 'session_finish', 'usage', ...BROWSER_TOOLS, ...WINDOWS_COMPUTER_METHODS, 'read_clipboard', 'write_clipboard', 'observe', 'computer', 'exec']
+  tools: ['plugins', 'skills', 'automations', 'artifact', 'read', 'view_image', 'find', 'apply_patch', 'save_image', 'exec_command', 'write_stdin', 'update_plan', 'ask_user_to_run', 'user_request_status', 'save_handoff', 'agents', 'session_finish', 'usage', ...BROWSER_TOOLS, ...WINDOWS_COMPUTER_METHODS, 'read_clipboard', 'write_clipboard', 'observe', 'computer', 'exec']
 };
 
 /** Legacy Desktop endpoint: the same permission-gated native and browser owners
