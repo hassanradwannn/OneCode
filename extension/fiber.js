@@ -41,7 +41,7 @@
   'use strict';
 
   /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 48;
+  const VERSION = 49;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -2625,6 +2625,8 @@
       const responseToQuestionId = message.author?.role === 'assistant' ? publicQuestionOf(id) : null;
       out.push({ id, create_time: num(message.create_time), metadata: { request_id: request },
         ...(['user', 'assistant'].includes(message.author?.role) ? { authoredRole: message.author.role } : {}),
+        visibleProse: message.author?.role === 'assistant' && !hiddenMessage(message) && !analysisMessage(message) &&
+          !thoughtMessage(message) && !requestOf(message) && !resultOf(message) && (!message.recipient || message.recipient === 'all'),
         ...(responseToQuestionId ? { responseToQuestionId } : {}),
         ...(typeof thought === 'string' ? { thought: budgetedText(thought, publicBudget, MAX_RENDERED_TEXT) } : {}),
         ...(preamble ? { preamble: budgetedText(preamble, publicBudget, MAX_RENDERED_TEXT),
@@ -2701,6 +2703,56 @@
     }
     rendered.sort((a, b) => a.order - b.order);
     return { events, notifications: [] };
+  }
+
+  /** The opening exchange can paint public DIL prose before its text reaches the model snapshot. */
+  function shellVisibleProse(shell, section, conversation, currentBranch, metadata, rendered, budget) {
+    if (conversation.conflict) return;
+    const question = shellQuestion(shell);
+    if (!question || shell.messages.filter(message => message.author?.role === 'user').length !== 1 ||
+        (currentBranch && currentBranch.user.messageId !== question)) return;
+    const nativeUser = section.getAttribute('data-turn-key') === question ||
+      [...section.querySelectorAll('[data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids]')].some(node =>
+        node.closest('[data-turn-key]') === section && node.getAttribute('data-chatgpt-search-message-ids')?.trim() === question);
+    if (!nativeUser) return;
+    const skip = `${TOOL},${OWN_SURFACES},[hidden],[aria-hidden="true"],[inert],[contenteditable],[data-user-message-bubble]`;
+    const wrappers = [...section.querySelectorAll('[data-dil-source-message-id][data-markdown-copy="contents"]')];
+    if (wrappers.length > MAX_ROWS) return;
+    const order = shell.entry.turn.messageIds;
+    for (const wrapper of wrappers) {
+      const id = wrapper.getAttribute('data-dil-source-message-id');
+      const projected = rendered.find(message => message.rawMessageId === id);
+      const native = shell.messages.find(message => message.id === id);
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || '') || id === question ||
+          wrappers.filter(node => node.getAttribute('data-dil-source-message-id') === id).length !== 1 ||
+          id === shell.endMessageId || (projected?.rawText && !ONLY_CONTENT_REFERENCES.test(projected.rawText)) ||
+          (native && (native.author?.role !== 'assistant' || channelOf(native) !== 'commentary' || hiddenMessage(native) ||
+            thoughtMessage(native) || requestOf(native) || resultOf(native) || (native.recipient && native.recipient !== 'all'))) ||
+          wrapper.closest('[data-turn-key]') !== section || !wrapper.parentElement?.closest(MARKDOWN) || wrapper.closest(skip)) continue;
+      const source = metadata.find(message => message.id === id);
+      if (source && (!source.visibleProse || source.responseToQuestionId && source.responseToQuestionId !== question)) continue;
+      const responses = [...wrapper.querySelectorAll('[data-dil-response]')];
+      const body = responses[0];
+      if (responses.length !== 1 || body.getAttribute('data-dil-message-id') !== id || body.closest(skip) ||
+          !body.getClientRects().length || /^(hidden|collapse)$/.test(getComputedStyle(body).visibility)) continue;
+      // Text only. A mounted widget, private thought, tool action or reused frame
+      // cannot supply this evidence, and this snapshot cannot make a reply final.
+      const paragraphs = [...body.children];
+      if (!paragraphs.length || paragraphs.length > MAX_ROWS || body.textContent.length > MAX_RENDERED_TEXT ||
+          paragraphs.some(node => !node.matches('p[data-d-component="text"]') || node.closest(skip))) continue;
+      const publicText = paragraphs.map(node => {
+        const copy = node.cloneNode(true);
+        for (const extra of copy.querySelectorAll(`${skip},script,style,template,button,iframe,object,embed,svg`)) extra.remove();
+        return (copy.textContent || '').trim();
+      }).filter(Boolean).join('\n\n');
+      const rawText = budgetedText(publicText, budget, MAX_RENDERED_TEXT);
+      if (!rawText) continue;
+      const ordinal = Array.isArray(order) ? order.indexOf(id) : -1;
+      if (projected) projected.rawText = rawText;
+      else rendered.push({ messageId: id, rawMessageId: id, role: 'assistant', stable: false, rawText, renderedHtml: '',
+          responseToQuestionId: question, order: ordinal < 0 ? 1 : ordinal, createTime: authoredTime(source) });
+    }
+    rendered.sort((left, right) => left.order - right.order);
   }
   /** A reply that is nothing but content references to other messages. */
   const ONLY_CONTENT_REFERENCES = /^\s*(?:::chatgpt-content-reference\{[^}\n]*\}\s*)+$/;
@@ -3151,6 +3203,7 @@
             if (message.responseToQuestionId && message.responseToQuestionId !== question) renderedMessages.splice(index, 1);
             else message.responseToQuestionId = question;
           }
+          if (at === groups.length - 1) shellVisibleProse(shell, section, conversation, currentBranch, metadata, renderedMessages, turnBudget);
         }
         responseBudget.remaining -= before - turnBudget.remaining;
         const generatedImages = generatedImagesOf(group.sections, messages, exactImageNodes, shell?.images);

@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.5.2': {
+    lead: () => t('See the first ChatGPT reply as it appears.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Sync the first reply while ChatGPT is working'), text: () => t('OneCode can capture visible reply text while ChatGPT’s transcript is still loading.') }
+    ]
+  },
   '1.5.1': {
     lead: () => t('Keep Gemini delivery and chat history in sync.'),
     highlights: [
