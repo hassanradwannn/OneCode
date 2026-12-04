@@ -47,7 +47,7 @@ const KEY = /^sk-onecode-session-[A-Za-z0-9_-]{43}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const MAX_GRANTS = 20_000;
 type AdmissionReason = 'proof-unavailable' | 'provider-mismatch' | 'credential-shape' | 'credential-unknown' |
-  'proof-invalid' | 'blocked' | 'receipt-pending' | 'activation-changed';
+  'proof-invalid' | 'blocked' | 'receipt-pending' | 'activation-changed' | 'request-and-credential-missing';
 /** Fixed diagnostic vocabulary only. Never retain a credential, digest or task. */
 export class LocalBindingError extends GeminiBindingError {
   constructor(readonly provider: LocalCapabilityProvider, readonly admissionReason: AdmissionReason) {
@@ -212,7 +212,7 @@ function createLocalBindingOwner(provider: LocalCapabilityProvider) {
     if (provider === 'chatgpt') return [
       `OneCode authorization for this message. Use ${configuredConnectorName('core')}'s exec tool for local work, including files, terminal, plugins, plans and agents. Start every outer exec code with this exact first line:`,
       `// onecode-session: ${key}`,
-      'Then call the requested tool through tools. Nested tools inherit this authorization. For an unfamiliar tool, inspect its inputSchema in ALL_TOOLS.',
+      'Run terminal commands through tools.exec_command inside this authorized Core exec call. Nested tools inherit the authorization. For an unfamiliar tool, inspect its inputSchema in ALL_TOOLS.',
       `When a direct call is needed, including session_finish, use onecode_session_key="${key}" in its current schema. If a cached direct schema omits the field for an ordinary tool, use Core exec.`,
       'If a tool result is filed as Unattributed, keep the result and use this authorization on the next call.',
       'If OneCode refuses a call with CALLER_IDENTITY_REQUIRED and confirms no tool ran, correct that call using the authorization in this message. Use the latest message’s authorization, keep it out of visible replies, and never replay a tool whose execution is uncertain.',

@@ -527,6 +527,11 @@ export async function startMcpServer(getContext: () => ToolContext, kept: Partia
             markIngress('admission');
             const authenticated = await withMcpProvider(provider, () => authenticateLocalExec(provider, message.params?.name, message.params?.arguments));
             if (provider === 'claude' && !authenticated.evidence) throw new LocalBindingError(provider, 'proof-unavailable');
+            // Native ChatGPT occasionally drops the request header and uses a cached direct
+            // terminal tool without any task credential. The call cannot be matched later.
+            // Refuse before starting the command unless unattributed execution was enabled.
+            if (provider === 'chatgpt' && message.params?.name === 'exec_command' && !requestId && !authenticated.evidence &&
+                !getConfig().multiAgent.allowUnattributedCalls) throw new LocalBindingError(provider, 'request-and-credential-missing');
             request.signal.throwIfAborted();
             if (stopping || res.destroyed) throw new Error('Request closed');
             markIngress('admitted');
@@ -548,7 +553,9 @@ export async function startMcpServer(getContext: () => ToolContext, kept: Partia
             // Fixed reasons let the assistant distinguish a stale key from an
             // unobserved native ACK. Never disclose credentials or task identity.
             const reason = error instanceof LocalBindingError ? error.admissionReason : null;
-            const explanation = reason === 'credential-unknown' || reason === 'credential-shape'
+            const explanation = reason === 'request-and-credential-missing'
+              ? 'ChatGPT sent no request ID or OneCode task key. This command did not run. For this task, use OneCode Core exec, start its code with the exact // onecode-session: line from the latest OneCode-authored message, and then call tools.exec_command with the original arguments. If the current direct schema has onecode_session_key, you can use that field instead.'
+              : reason === 'credential-unknown' || reason === 'credential-shape'
               ? 'This call was refused before execution. Copy the exact fresh credential from the latest OneCode-authored message and correct the rejected call. This refusal does not revoke the task grant or change Setup permissions.'
               : reason === 'proof-invalid' || reason === 'activation-changed' || reason === 'provider-mismatch'
               ? 'This task or native turn was superseded or changed. A new OneCode-authored task needs its own credential; an older credential cannot be reused.'
