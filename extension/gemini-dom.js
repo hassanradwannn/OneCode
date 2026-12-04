@@ -657,8 +657,18 @@ var CLF_DOM = (() => {
       const mention = provenMention(box);
       box.focus();
       const selection = document.getSelection(), range = document.createRange();
-      range.selectNodeContents(box);
-      if (mention && next) range.setStartAfter(mention.node);
+      const inlineChipOnly = mention && next && !existing && inlineMentionText(mention.node) &&
+        mention.node.parentElement?.tagName === 'P' && mention.node.parentElement === box.lastChild;
+      if (inlineChipOnly) {
+        // Quill's inline chip is a non-editable embed in a paragraph. Selecting
+        // from the chip to the outer DIV also selects the paragraph boundary.
+        // A real trailing caret keeps the native embed outside the text edit.
+        range.selectNodeContents(mention.node.parentElement);
+        range.collapse(false);
+      } else {
+        range.selectNodeContents(box);
+        if (mention && next) range.setStartAfter(mention.node);
+      }
       selection.removeAllRanges(); selection.addRange(range);
       // One editor-native edit lets Gemini's rich editor update its internal document.
       const inserted = mention && next ? ' ' + next : next;
@@ -905,7 +915,11 @@ var CLF_DOM = (() => {
     // Native Quill briefly expands the same bold token through the inserted
     // task, then restores its exact original text. A verified full edit can
     // remain provisional in this owned transition, but cannot authorize Send.
-    if (!restored && restoreEdit?.applied !== true) return refused('connector-task-restore-refused');
+    if (!restored && restoreEdit?.applied !== true) {
+      console.info('[OneCode connector restore] ' + JSON.stringify({ edit: restoreEdit, tokenPresent: Boolean(provenMention(box)),
+        authoredPresent: Boolean(composerAuthoredText()), sameEditor: composer() === box, sameRoute: location.href === route }));
+      return refused('connector-task-restore-refused');
+    }
     snapshot(true);
     const restoreCurrent = () => selectionCurrent() && compact(blockText(box)) === compact(`@${name} ${restoredText}`);
     const restoredToken = () => {
