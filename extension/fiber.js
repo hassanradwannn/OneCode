@@ -41,7 +41,7 @@
   'use strict';
 
   /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 49;
+  const VERSION = 50;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -2373,9 +2373,9 @@
    * query (144961 / QH.C). Read published React values, never invoke store actions
    * or enumerate cached branches. The mounted owner and exact user id fence this
    * optional source before any message metadata can leave the helper. */
-  function shellLiveMapping(fiber, entry) {
+  function shellLiveMapping(fiber, entry, openingQuestion = null) {
     const user = entry.turn.items.find(item => item?.type === 'user-message');
-    const userId = str(user?.messageId) || str(user?.serverMessageId);
+    const userId = str(user?.messageId) || str(user?.serverMessageId) || openingQuestion;
     if (!userId) return null;
     const snapshots = new Map();
     const inspected = new WeakSet();
@@ -2414,7 +2414,7 @@
   /** The renderer publishes its chosen current_node together with the very same
    * turn object. Follow parent links back to that turn's actual user, never pick
    * a child or import another branch. Untyped early messages contribute ids only. */
-  function shellCurrentPath(snapshot, entry) {
+  function shellCurrentPath(snapshot, entry, openingQuestion = null) {
     if (snapshot?.renderedTurns.at(-1)?.turn !== entry.turn) return [];
     const mapping = snapshot.renderedConversation.mapping, ids = [], seen = new Set();
     let id = snapshot.renderedConversation.current_node;
@@ -2424,7 +2424,7 @@
       seen.add(id); ids.push(id);
       if (message.author?.role === 'user') {
         const user = entry.turn.items.find(item => item?.type === 'user-message');
-        return id === (user?.messageId || user?.serverMessageId) && entry.turn.messageIds.every(value => seen.has(value))
+        return id === (user?.messageId || user?.serverMessageId || openingQuestion) && entry.turn.messageIds.every(value => seen.has(value))
           ? ids.reverse() : [];
       }
       id = node.parent;
@@ -2446,12 +2446,12 @@
    * text routed to `all`/no recipient. Tool requests/results, thoughts, hidden rows and analysis
    * never cross worlds through this recovery path.
    */
-  function shellLivePublicMessages(snapshot, entry) {
-    const ids = shellCurrentPath(snapshot, entry);
+  function shellLivePublicMessages(snapshot, entry, openingQuestion) {
+    const ids = shellCurrentPath(snapshot, entry, openingQuestion);
     if (!ids.length) return [];
     const mapping = snapshot.renderedConversation.mapping;
     const user = entry.turn.items.find(item => item?.type === 'user-message');
-    const userId = str(user?.messageId) || str(user?.serverMessageId);
+    const userId = str(user?.messageId) || str(user?.serverMessageId) || openingQuestion;
     if (!userId || ids[0] !== userId) return [];
     const out = [];
     for (const id of ids) {
@@ -2480,12 +2480,12 @@
         image.status === 'completed' && image.isPreview !== true)) return null;
     if (conversation.conflict || !conversation.conversationId) return null;
     let snapshot;
-    try { snapshot = shellLiveMapping(fiber, shell.entry); } catch { return null; }
+    try { snapshot = shellLiveMapping(fiber, shell.entry, shell.openingQuestion); } catch { return null; }
     if (!snapshot || snapshot === false || snapshot.renderedTurns.at(-1)?.turn !== shell.entry.turn) return null;
     const graph = snapshot.renderedConversation;
     if (graph.conversation_id && graph.conversation_id !== conversation.conversationId) return null;
     const anchor = shell.entry.turn.items.findLast(item => item?.type === 'user-message');
-    const anchorId = str(anchor?.messageId) || str(anchor?.serverMessageId);
+    const anchorId = str(anchor?.messageId) || str(anchor?.serverMessageId) || shell.openingQuestion;
     const mapping = graph.mapping, seen = new Set(), assistantIds = [];
     const typed = new Set(shell.messages.filter(message => message.author?.role === 'assistant').map(message => message.id));
     let id = graph.current_node, user = null, latestAnswer = null, anchored = false;
@@ -2531,7 +2531,7 @@
     const ids = entry.turn.messageIds;
     if (!Array.isArray(ids) || ids.length > MAX_ROWS || new Set(ids).size !== ids.length) return [];
     let live;
-    try { live = shellLiveMapping(fiber, entry); } catch { return []; }
+    try { live = shellLiveMapping(fiber, entry, shell.openingQuestion); } catch { return []; }
     if (live === false) return [];
     // A freshly submitted shell exchange can still carry only its provisional
     // local-chatgpt id while the page route already names the real conversation.
@@ -2607,7 +2607,7 @@
       (!message.recipient || message.recipient === 'all')).map(message => str(message.id)).filter(Boolean);
     // The mounted public item can outlive its entry in messageIds. Its exact id
     // permits metadata joins only; it does not widen cache-derived body exports.
-    const requestMetadataIds = new Set([...ids, ...invocationIds, ...shellCurrentPath(live, entry)]);
+    const requestMetadataIds = new Set([...ids, ...invocationIds, ...shellCurrentPath(live, entry, shell.openingQuestion)]);
     for (const id of new Set([...requestMetadataIds, ...publicSourceIds])) {
       if (typeof id !== 'string' || !id || id.length > MAX_TEXT || !own.call(mapping, id)) continue;
       const node = Object.getOwnPropertyDescriptor(mapping, id)?.value, message = node?.message;
@@ -2844,7 +2844,7 @@
    */
   function shellQuestion(shell) {
     const first = shell?.entry?.turn?.items?.[0];
-    return first?.type === 'user-message' ? str(first.messageId) || str(first.serverMessageId) || null : null;
+    return first?.type === 'user-message' ? str(first.messageId) || str(first.serverMessageId) || null : shell?.openingQuestion || null;
   }
   function shellTurnTrace(shell) {
     const out = [], budget = { remaining: MAX_TRACE_TEXT };
@@ -2920,16 +2920,27 @@
 
   /** Translate only publicly identified items in the mounted exchange. Missing item ids
    * stay missing; a stopped turn does not manufacture replies to its tool calls. */
-  function shellTurnSource(fiber, section, turnId) {
+  function shellTurnSource(fiber, section, turnId, latest) {
     const entry = shellEntryOf(fiber);
     if (!entry || !turnId || !str(entry.id) || entry.turn.items.length > MAX_ROWS) return null;
+    let openingQuestion = null;
     // Newer shells can key the mounted exchange by its native question while
     // the typed entry has its own id. Join those only through an exact user item.
     if (entry.id !== turnId) {
       if (section.getAttribute('data-turn-key') !== turnId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(turnId)) return null;
       const question = entry.turn.items.some(item => item?.type === 'user-message' &&
         (item.messageId || item.serverMessageId) === turnId && (!item.serverMessageId || item.serverMessageId === turnId));
-      if (!question) return null;
+      if (!question) {
+        // The running opening can temporarily contain only a typed reasoning group.
+        // The native shell still keys that same entry by a message id from its own
+        // ordered ids. The isolated recorder checks its already accepted user id
+        // before publishing this trace. No synthetic user or receipt is created.
+        const ids = entry.turn.messageIds;
+        if (!latest || entry.turn.status !== 'in_progress' || entry.turn.items.some(item => item?.type === 'user-message') ||
+            !entry.turn.items.some(item => item?.type === 'chatgpt-reasoning-group') ||
+            !Array.isArray(ids) || ids.length > MAX_ROWS || !ids.includes(turnId) || new Set(ids).size !== ids.length) return null;
+        openingQuestion = turnId;
+      }
     }
     const messages = [], calls = [], slots = [], seen = new Set(), callSources = new Map(), executionIds = [], images = new Map();
     let lastAnswer = null;
@@ -3012,8 +3023,8 @@
     // during a shell transition. For the same id, only fill missing public text and preserve the
     // typed envelope; append the mapping row only when the typed projection omitted it entirely.
     try {
-      const live = shellLiveMapping(fiber, entry);
-      if (live && live !== false) for (const message of shellLivePublicMessages(live, entry)) {
+      const live = shellLiveMapping(fiber, entry, openingQuestion);
+      if (live && live !== false) for (const message of shellLivePublicMessages(live, entry, openingQuestion)) {
         const id = str(message.id), at = messages.findIndex(row => str(row?.id) === id);
         if (at < 0) {
           messages.push(message);
@@ -3039,7 +3050,7 @@
       entry.turn.items.filter(item => item?.type === 'generated-image').every(item =>
         images.has(item) && item.status === 'completed' && item.isPreview !== true)
       ? lastAnswer.chatGptMessageId : null;
-    return { entry, messages, calls, slots, callSources, executionIds, images,
+    return { entry, messages, calls, slots, callSources, executionIds, images, openingQuestion,
       endMessageId: imageAnswer ? imageEnd : turnEndMessageId(messages) };
   }
   /**
@@ -3156,7 +3167,7 @@
         let fiber = fiberOf(section);
         if (isShell) fiber = shellFiberOf(section, fiber);
         if (!fiber) continue;
-        const shell = isShell ? shellTurnSource(fiber, section, group.turnId) : null;
+        const shell = isShell ? shellTurnSource(fiber, section, group.turnId, at === groups.length - 1) : null;
         if (isShell && !shell) continue;
         const viewTurn = group.search ? turnViewOf(fiber) : null;
         const messages = shell ? shell.messages : viewTurn ? messagesFromTurnView(viewTurn) : turnMessagesOf(fiber);
@@ -3247,6 +3258,7 @@
           turnId: group.turnId,
           conversationId: conversation.conversationId,
           conversationConflict: conversation.conflict,
+          ...(shell?.openingQuestion ? { openingQuestionPending: true } : {}),
           ...(shell && !conversation.conversationId ? { requestOwnerRequired: true } : {}),
           endMessageId,
           ...(terminalState && (!currentBranch || endMessageId) ? { terminalState } : {}),
