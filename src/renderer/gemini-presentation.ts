@@ -1,20 +1,11 @@
 import type { SessionEvent } from '../shared/session.js';
-import { userPromptText } from '../shared/user-prompt.js';
+import { geminiConnectorPrompt, userPromptText } from '../shared/user-prompt.js';
 
 const WARMUP = '[[GEMINI_LOCAL_WARMUP]] Initialize this local workspace conversation. Reply READY only. Do not call tools.';
 
 /** Display only: a valid setup frame may follow the native connector mention. */
 export function geminiUserText(value: string): string {
-  const text = value.trimStart(), direct = userPromptText(text);
-  if (direct !== null) return direct;
-  for (const opening of ['[[COS_CONTEXT:', '\\[\\[COS\\_CONTEXT\\:']) {
-    const at = text.indexOf(opening);
-    if (at > 0 && /^@[^\r\n\[\]\\]{1,120}\s*$/.test(text.slice(0, at))) {
-      const authored = userPromptText(text.slice(at));
-      if (authored !== null) return authored;
-    }
-  }
-  return value;
+  return userPromptText(value.trimStart()) ?? geminiConnectorPrompt(value)?.authored ?? value;
 }
 
 /** Hide only the first native setup exchange in the view; retain durable evidence. */

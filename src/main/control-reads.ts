@@ -19,7 +19,7 @@ import { chatProviderForStoredConversation } from '../shared/chat-provider.js';
 import { messageReferences, normalizedToolOutcome, toolCallSummary } from '../shared/session.js';
 import type { SessionEvent, SessionEventKind, SessionSummary, StoredText, SwarmState } from '../shared/session.js';
 import type { LogEntry } from '../shared/types.js';
-import { userPromptText } from '../shared/user-prompt.js';
+import { recordedUserPromptText } from '../shared/user-prompt.js';
 import { swarmState } from './agents.js';
 import { sessionControlsFor } from './bridge.js';
 import type { SessionControlsView } from './bridge.js';
@@ -311,7 +311,7 @@ export function projectEvent(event: SessionEvent, includeNativeMarkup = false, r
     case 'user_message': {
       // What the user wrote, not the text the app delivered: an app-sent message is framed with
       // instructions and skills that can be far longer than the request itself.
-      const authored = event.authoredText ?? userPromptText(event.message.text);
+      const authored = event.authoredText ?? recordedUserPromptText(event.message.text, event.messageId);
       const assets = (event.assets ?? []).filter(asset => asset.mimeType === 'image/webp').slice(0, MAX_INPUT_IMAGES)
         .map(asset => ({ id: asset.id, mimeType: asset.mimeType }));
       return {

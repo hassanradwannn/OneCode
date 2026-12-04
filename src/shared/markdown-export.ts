@@ -1,4 +1,5 @@
 import { continuationMarkerOf, workSequence, type SessionEvent, type StoredText } from './session.js';
+import { recordedUserPromptText } from './user-prompt.js';
 
 /* Copy and Markdown export of what was said in a chat. Selection is pure so the renderer (which
    decides where the actions appear) and main (which reads full texts and writes files) agree on
@@ -10,9 +11,10 @@ type Said = Extract<SessionEvent, { kind: 'user_message' | 'assistant_message' }
 
 /** The text a person wrote, without transport-only control instructions when they were recorded. */
 function spoken(event: Said): StoredText {
-  if (event.kind === 'user_message' && typeof event.authoredText === 'string' && event.authoredText.trim()) {
-    return { text: event.authoredText, truncated: false, chars: event.authoredText.length };
-  }
+  if (event.kind !== 'user_message') return event.message;
+  if (event.authoredText?.trim()) return { text: event.authoredText, truncated: false, chars: event.authoredText.length };
+  const text = recordedUserPromptText(event.message.text, event.messageId);
+  if (text !== null) return { text, truncated: event.message.truncated, chars: text.length };
   return event.message;
 }
 

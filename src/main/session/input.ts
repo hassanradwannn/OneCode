@@ -11,7 +11,7 @@ import { getConfig } from '../config.js';
 import { geminiBindingsEnabled, type GeminiBindingInput, type GeminiInputTurn } from '../gemini/bindings.js';
 import { localBindingInstructions, hasCurrentLocalBinding, usesLocalTaskCapability, validateLocalBinding, validateLocalBindingReceipt, type LocalBindingEvidence, type LocalBindingStatus } from './local-binding.js';
 import { positionOf } from '../../shared/chronology.js';
-import { matchesAppPrompt, userPromptText } from '../../shared/user-prompt.js';
+import { geminiConnectorPrompt, matchesAppPrompt, userPromptText } from '../../shared/user-prompt.js';
 import { randomUUID } from 'node:crypto';
 import { CHAT_PROVIDERS, DEFAULT_CHAT_PROVIDER, isBrowserChatProvider, providerTrustValidationEnabled, chatProviderCapabilities, chatProviderForConversation, isChatProviderConversationId, type ChatProvider } from '../../shared/chat-provider.js';
 import { userTitle } from './title.js';
@@ -1192,6 +1192,35 @@ function materializeStages(current: InputEntry[], entry: InputEntry): InputEntry
   });
   return next;
 }
+
+/** Repair an old opening whose recorded Gemini row exposed the bare connector label. */
+async function recoverGeminiOpeningReceipt(entry: InputEntry, current: InputEntry[]): Promise<InputEntry> {
+  const conversation = entry.conversationId, sessionId = entry.sessionId;
+  if (!unconfirmedAuthorizedInput(entry) || !entry.opening || sessionId !== entry.id ||
+      entry.chatProvider !== 'gemini' || !isChatProviderConversationId(conversation, 'gemini') ||
+      !entry.owner || !entry.claimedBrowser || !entry.requiresAuthorization || entry.offeredAt === undefined ||
+      !entry.deliveryText || (entry.purpose && entry.purpose !== 'user') || entry.companionInputId || companionOf(current, entry) ||
+      entry.images?.length || entry.attachments?.length || entry.toolImages?.length || isChatBlocked(conversation)) return entry;
+  const session = await getSession(sessionId);
+  if (session?.origin?.kind !== 'desktop' || session.conversationId !== conversation ||
+      session.chatIds.length !== 1 || session.chatIds[0] !== conversation) return entry;
+  const [questions, replies] = await Promise.all([
+    readRecentEvents(sessionId, 2, { kinds: ['user_message'] }),
+    readRecentEvents(sessionId, 1, { kinds: ['assistant_message'] })
+  ]);
+  const question = questions[0], answer = replies[0];
+  if (questions.length !== 1 || question?.kind !== 'user_message' || question.source !== 'extension' ||
+      question.inputId || question.historyBeforeQuestionId || question.message.truncated || question.time < entry.sendAuthorizedAt! ||
+      !isProviderNativeQuestionId('gemini', conversation, question.messageId) ||
+      answer?.kind !== 'assistant_message' || answer.source !== 'extension' || !answer.final ||
+      answer.messageId !== question.messageId.replace(':user:', ':assistant:')) return entry;
+  const received = geminiConnectorPrompt(question.message.text);
+  if (!received?.bare || received.authored !== entry.text || !matchesAppPrompt(received.prompt, entry.deliveryText)) return entry;
+  // Keep the terminal state so repairing history cannot restart automation or
+  // promote this expired task's tool binding. publishHistory uses the native ID.
+  return { ...entry, error: undefined, deliveredAt: question.time, deliveredSessionId: sessionId, messageId: question.messageId };
+}
+
 export function listInputs(): Promise<InputEntry[]> {
   return serial(async () => {
     const current = await retireRemovedSessionReceipts(await load(), true);
@@ -1200,7 +1229,7 @@ export function listInputs(): Promise<InputEntry[]> {
       if (entry.purpose !== 'decision' && (entry.state === 'sent' || (entry.state === 'cancelled' && entry.deliveredAt !== undefined)) && !entry.sessionId && entry.conversationId && !entry.deliveredSessionId) {
         const session = await findSessionByConversation(entry.conversationId, { requireUnique: true });
         next.push(session ? { ...entry, deliveredSessionId: session.id } : entry);
-      } else next.push(entry);
+      } else next.push(await recoverGeminiOpeningReceipt(entry, current));
     }
     for (const entry of [...next]) {
       if (entry.state === 'sent') next = materializeStages(next, entry);

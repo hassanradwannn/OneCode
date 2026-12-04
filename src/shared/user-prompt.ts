@@ -56,6 +56,30 @@ export function userPromptText(text: string): string | null {
   return typed === text ? null : readFrame(typed);
 }
 
+/** Gemini can echo the selected connector before the app's length-framed prompt. */
+export function geminiConnectorPrompt(value: string): { prompt: string; authored: string; bare: boolean } | null {
+  const text = value.trimStart();
+  const boundary = /\[\[COS_CONTEXT:|\\\[\\\[COS\\_CONTEXT\\:/.exec(text);
+  if (!boundary || boundary.index <= 0 || boundary.index > 165) return null;
+  const prefix = text.slice(0, boundary.index);
+  const label = prefix.trimEnd(), prompt = text.slice(boundary.index);
+  const authored = userPromptText(prompt);
+  if (authored === null) return null;
+  if (/^@[^\r\n\[\]\\]{1,160}$/.test(label)) return { prompt, authored, bare: false };
+  if (!/\s$/.test(prefix) || !/^OneCode Core(?: [^\r\n\[\]\\]{1,147})?$/.test(label)) return null;
+  // A bare label is trusted for presentation only if the length-checked frame
+  // declares that same connector in its instructions, before any authored text.
+  const decoded = readFrame(prompt) !== null ? prompt : asTyped(prompt);
+  const instructions = decoded.slice(0, decoded.length - authored.length);
+  const declaration = `Current Core connector: ${JSON.stringify(label)}.`;
+  return instructions.split('\n').some(line => line.startsWith(declaration)) ? { prompt, authored, bare: true } : null;
+}
+
+/** User-facing projection of recorded text. Native Gemini labels are scoped to native user IDs. */
+export function recordedUserPromptText(text: string, messageId?: string): string | null {
+  return userPromptText(text) ?? (messageId?.startsWith('gemini:') ? geminiConnectorPrompt(text)?.authored ?? null : null);
+}
+
 export function prependUserPrompt(text: string, instructions: string): string {
   text = text.replace(/\r\n?/g, '\n');
   instructions = instructions.replace(/\r\n?/g, '\n');

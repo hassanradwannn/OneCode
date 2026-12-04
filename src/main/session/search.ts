@@ -23,7 +23,7 @@ const MAX_INDEX_CHARS = 1_000_000;
 const CACHE_CHARS = 24_000_000;
 const SNIPPET_CHARS = 140;
 export const MAX_SEARCH_RESULTS = 50;
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
 
 
 /**

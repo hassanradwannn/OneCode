@@ -1,5 +1,5 @@
 /** Read-only files projected from the canonical local recorder, shared by both providers. */
-import { userPromptText } from '../../shared/user-prompt.js';
+import { recordedUserPromptText } from '../../shared/user-prompt.js';
 import { redactSecretText } from '../redaction.js';
 import { getSession, listSessionPage, readEvents, readHandoff } from './store.js';
 
@@ -43,7 +43,9 @@ export async function readSessionHistoryFile(requested: string): Promise<string 
     const heading = `## ${event.kind === 'user_message' ? 'User' : event.kind === 'assistant_message' ? 'Assistant' : 'Tool'} · ${new Date(event.time).toISOString()} · record ${event.seq}`;
     if (event.kind === 'tool_call') return `${heading}\n\n${event.call.tool} (${event.call.outcome})\n\nArguments:\n${clean(event.call.args.text)}\n\nResult:\n${clean(event.call.result.text)}${event.call.result.truncated ? '\n[Stored inline result truncated.]' : ''}`;
     if (event.kind === 'user_message' || event.kind === 'assistant_message') {
-      const text = event.kind === 'user_message' ? event.authoredText ?? userPromptText(event.message.text) ?? event.message.text : event.message.text;
+      const text = event.kind === 'user_message'
+        ? event.authoredText ?? recordedUserPromptText(event.message.text, event.messageId) ?? event.message.text
+        : event.message.text;
       return `${heading}\n\n${clean(text)}${event.message.truncated ? '\n[Stored inline message truncated.]' : ''}`;
     }
     return '';

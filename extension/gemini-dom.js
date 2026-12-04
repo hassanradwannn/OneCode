@@ -209,10 +209,16 @@ var CLF_DOM = (() => {
     }
     for (const chip of copy.querySelectorAll(MENTION)) chip.remove();
     const result = stripControl(blockText(copy));
-    if (sent && result.startsWith(`@${sent.name}`) && matchesOwnedReadback(result.slice(sent.name.length + 1), sent.expected)) {
-      if (sent === outgoingMention) sent.acceptedId = userId;
-      acceptedMentions.set(userId, { name: sent.name, expected: sent.expected });
-      return stripControl(result.slice(sent.name.length + 1));
+    if (sent) {
+      // The sent inline chip can render as its display label without an @.
+      // Only remove that label from this receipt's new row when the full body matches.
+      const prefixLength = result.startsWith(`@${sent.name}`) ? sent.name.length + 1 :
+        result.startsWith(sent.name) && /\s/.test(result.charAt(sent.name.length)) ? sent.name.length : 0;
+      if (prefixLength && matchesOwnedReadback(result.slice(prefixLength), sent.expected)) {
+        if (sent === outgoingMention) sent.acceptedId = userId;
+        acceptedMentions.set(userId, { name: sent.name, expected: sent.expected });
+        return stripControl(result.slice(prefixLength));
+      }
     }
     return result;
   };

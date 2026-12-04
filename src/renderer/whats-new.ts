@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.5.1': {
+    lead: () => t('Keep Gemini delivery and chat history in sync.'),
+    highlights: [
+      { icon: 'i-check', title: () => t('Confirm Gemini messages after delivery'), text: () => t('OneCode recognizes the connector label in Gemini’s sent message and confirms the matching prompt.') },
+      { icon: 'i-chat', title: () => t('Clean up saved Gemini messages'), text: () => t('Show the text you wrote and clear stale delivery warnings when saved history confirms the message arrived.') }
+    ]
+  },
   '1.5.0': {
     lead: () => t('Keep replies in sync and organize work across providers.'),
     highlights: [
