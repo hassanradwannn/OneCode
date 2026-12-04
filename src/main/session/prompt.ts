@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { readFileStream } from '../codex/filesystem.js';
 import { effectiveCapabilities, getConfig } from '../config.js';
-import { currentCoreInstructions } from '../mcp/instructions.js';
+import { currentCoreInstructions, USER_STEP_INSTRUCTIONS } from '../mcp/instructions.js';
 import { withMcpProvider } from '../mcp/provider-context.js';
 import { geminiBindingsEnabled } from '../gemini/bindings.js';
 import { chatProviderForConversation, DEFAULT_CHAT_PROVIDER, type ChatProvider } from '../../shared/chat-provider.js';
@@ -32,6 +32,12 @@ const FIRST_TURN_TOOLS = 'First-turn tool access: check tools actually exposed n
 
 const promptFolder = (scope: PromptScope) => scope.sessionId ? getSessionProject(scope.sessionId)
   : scope.projectId ? projectWorkspace(scope.projectId) : Promise.resolve(null);
+
+function userStepInstructions(provider: ChatProvider): string {
+  return provider === 'openrouter'
+    ? 'For a step only the person can do, use ask_user_to_run if exposed. Check their answer with user_request_status before continuing dependent work.'
+    : `Current Core connector: ${JSON.stringify(configuredConnectorName('core'))}. ${USER_STEP_INSTRUCTIONS}`;
+}
 
 /** Native invocation and live references only; MCP initialization owns the reusable manual. */
 function geminiOpeningInstructions(): string {
@@ -204,7 +210,7 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   const library = compact ? undefined : await listSkillLibrary(scope.autoSkills !== undefined ? { ...skillScope, managedFromCatalog: true } : skillScope);
   const core = [provider === 'chatgpt' ? scope.routingInstructions : null,
     compact ? (provider === 'claude' ? claudeOpeningInstructions() : provider === 'openrouter' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions()) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
-    ...(compact ? [FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS] : []), related,
+    ...(compact ? [FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record ? userStepInstructions(provider) : null] : []), related,
     provider !== 'chatgpt' ? scope.routingInstructions : null].filter(Boolean).join('\n\n');
   const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills);
   fitSessionPrompt(text, core, null, budget, [], scope.workingDirectory, compact); // Only Core/task overflow is mandatory.
@@ -226,6 +232,7 @@ export async function prepareSkillFollowup(text: string, authored: string, budge
     ...(scope.routingInstructions ? [scope.routingInstructions] : []),
     ...(related ? [related] : []),
     WORKSPACE_OUTPUT_INSTRUCTIONS,
+    ...(getConfig().sessions.record ? [userStepInstructions(provider)] : []),
     ...((provider === 'gemini' || provider === 'claude' || provider === 'openrouter') && effectiveCapabilities(getConfig()).create ? [ARTIFACT_FLOW_REMINDER] : []),
     ...(effectiveCapabilities(getConfig()).read ? compactSkill
       ? [`${provider === 'chatgpt' ? 'Use the installed onecode-chatgpt skill. ' : ''}Live references: /skills/.catalog.json and /sessions/.catalog.json; read only relevant entries.`]

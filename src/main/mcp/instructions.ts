@@ -22,6 +22,8 @@ import type { ToolContext } from './kernel.js';
 import { surfaceDefinition, configuredConnectorName, type SurfaceId } from './surfaces.js';
 import { geminiBindingsEnabled } from '../gemini/bindings.js';
 
+export const USER_STEP_INSTRUCTIONS = 'For a step only the person can do, use the current OneCode Core connector’s ask_user_to_run and check its status with user_request_status. If native tool schemas are cached, use those methods inside Core exec or discover and call them through Core plugins. The separate Plugins connector does not expose these Core methods. The step card is a request to the person, never an execution or a way around a permission decision.';
+
 export const GEMINI_ROUTING_INSTRUCTIONS = 'Call only the native tools actually exposed in this Gemini message, using their exact names and schemas. Do not invent api_tool, list_resources, tool-search helpers or another provider\'s discovery namespace. If this message has no enabled connector tools, the companion must enable the connector and deliver a fresh app-authored turn before local work can run. Every direct native tool call must include conversation_id and session_key from the latest app-supplied binding in this chat. The app can rotate the key for a new authored turn: its latest binding replaces every older one in this conversation. These fields authorize one durable local session; do not invent them, borrow another chat\'s binding or print the key. If missing, revoked or rejected for a different task or attachment, ask the paired companion to reconcile this exact chat. If an accepted task is still waiting for its native turn receipt, wait for that receipt; do not send a duplicate task. In exec JavaScript, tools.<name>(...) children inherit the validated outer binding, so omit these two routing fields from nested tool arguments. A tool result or durable receipt proves execution; prose claiming a command or edit ran does not. A delayed or disconnected mutation may already have completed: never automatically repeat it to repair delivery or attribution.';
 
 export function serverInstructions(
@@ -149,6 +151,7 @@ function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, skills: s
   if (sessionTools) lines.push(
     '',
     '# Task plan',
+    USER_STEP_INSTRUCTIONS,
     'Use update_plan for tasks with several meaningful steps; skip it for simple tasks. Give each step a short user-facing headline and concrete details about the approach, constraints or checks. Send the complete plan on every update, preserving useful details. Keep at most one step in_progress.',
     'Update the plan when a step is completed or the approach changes. Mark steps completed only when their work is done. Do not repeat the full plan in chat: the app shows the headlines with expandable details above queued messages.',
     'The plan does not execute steps or mark queued instructions done. New user instructions extend the work; update the plan accordingly.'

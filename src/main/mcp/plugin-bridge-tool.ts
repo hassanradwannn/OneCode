@@ -52,7 +52,7 @@ const schema = z.object({
 // A cached native connector can predate a permission grant or app update. Keep
 // discovery and dispatch through this stable gateway on the same Core registrar.
 // Lifecycle tools and recursive gateways retain their direct-call contracts.
-const CORE_METHODS = new Set(['skills', 'automations', 'artifact', 'read', 'view_image', 'find', 'apply_patch', 'save_image', 'exec_command', 'write_stdin', 'update_plan', 'usage', ...BROWSER_TOOLS, ...WINDOWS_COMPUTER_METHODS, 'read_clipboard', 'write_clipboard', 'observe', 'computer']);
+const CORE_METHODS = new Set(['skills', 'automations', 'artifact', 'read', 'view_image', 'find', 'apply_patch', 'save_image', 'exec_command', 'write_stdin', 'update_plan', 'ask_user_to_run', 'user_request_status', 'usage', ...BROWSER_TOOLS, ...WINDOWS_COMPUTER_METHODS, 'read_clipboard', 'write_clipboard', 'observe', 'computer']);
 
 /** Discovery alone is bounded; actual tool results keep their existing contracts. */
 export const PLUGIN_DISCOVERY_RESULT_BYTES = 8 * 1024;

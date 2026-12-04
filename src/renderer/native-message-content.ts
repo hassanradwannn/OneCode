@@ -18,6 +18,7 @@ const SLIDER = '[role="slider"], input[type="range"]';
 const MAX_NATIVE_COPY_TEXT = 64_000;
 const COPY_ACTION = /^copy(?:\s|$)/i;
 const UNAVAILABLE_COPY_CONTENT = '[hidden], [aria-hidden="true"], [data-markdown-copy="exclude"], script, style, template';
+const NATIVE_BODY = 'img, math, mjx-container, [data-onecode-native-surface], [data-client-defined-widget], [role="radiogroup"]';
 
 /** The canonical message's observed public UI, before the transcript sanitizer runs. */
 export function nativeMessageMarkup(capture: Capture | null | undefined, messageId: string | undefined): string | null {
@@ -26,12 +27,22 @@ export function nativeMessageMarkup(capture: Capture | null | undefined, message
   const template = document.createElement('template');
   template.innerHTML = capture.text;
   const portable = [...template.content.querySelectorAll('[data-onecode-rich-message]')];
-  if (portable.length === 1 && portable[0]!.parentNode === template.content &&
-      portable[0]!.getAttribute('data-onecode-rich-message') === messageId) return capture.text;
-  const responses = [...template.content.querySelectorAll('[data-dil-response]')];
-  return responses.length && responses.every(response =>
-    response.closest('[data-dil-source-message-id]')?.getAttribute('data-dil-source-message-id') === messageId)
-    ? capture.text : null;
+  const root = portable[0];
+  const exactPortable = portable.length === 1 && root?.parentNode === template.content &&
+    root.getAttribute('data-onecode-rich-message') === messageId;
+  const responses = exactPortable ? [root] : [...template.content.querySelectorAll('[data-dil-response]')];
+  if (!responses.length || !exactPortable && responses.some(response =>
+    response.closest('[data-dil-source-message-id]')?.getAttribute('data-dil-source-message-id') !== messageId)) return null;
+  // ChatGPT can mount the exact response shell before painting any of its answer.
+  // Use canonical Markdown until the capture contains public content or an explicit projection.
+  if (exactPortable && root.getAttribute('data-onecode-native-inventory') === 'dil' &&
+      root.hasAttribute('data-onecode-native-excluded')) return capture.text;
+  for (const response of responses) {
+    if (response.closest(UNAVAILABLE_COPY_CONTENT)) continue;
+    for (const hidden of response.querySelectorAll(UNAVAILABLE_COPY_CONTENT + ', iframe, object, embed, svg')) hidden.remove();
+    if (response.textContent?.trim() || response.querySelector(NATIVE_BODY)) return capture.text;
+  }
+  return null;
 }
 
 function readScorecard(card: Element): Scorecard | null {
