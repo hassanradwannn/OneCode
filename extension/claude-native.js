@@ -2,7 +2,7 @@
  * Does not read requests, cookies, hidden analysis, React callbacks or provider APIs. */
 (() => {
   'use strict';
-  const VERSION = 18;
+  const VERSION = 19;
   if (globalThis.__ONECODE_CLAUDE_NATIVE__?.version >= VERSION) return;
   globalThis.__ONECODE_CLAUDE_NATIVE__?.stop?.();
   const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -101,6 +101,9 @@
     const node = matches[0];
     const bodies = node.querySelectorAll(':scope > div.contents').length;
     if (bodies === 0) { diagnostic('body-unavailable', { bodies }); return null; }
+    const publicOwner = node.closest('[data-cds="UserMessage"][data-turn-key]');
+    const keyedOwner = Boolean(publicOwner?.getAttribute('data-turn-key') === message && shown(publicOwner) &&
+      (publicOwner === node || publicOwner.querySelectorAll('[data-testid="user-message"]').length === 1));
     const props = propsAt(node), samples = [], counts = { turnCandidates: 0, matchingIds: 0, nativeHumanIds: 0, userRoles: 0, arrays: 0, soleItems: 0, eligibleSources: 0 };
     const sources = props.flatMap((props, depth) => {
       const row = own(props, 'row');
@@ -131,11 +134,12 @@
             textKind: own(item, 'kind') === 'text', plainFormat: own(item, 'format') === 'plain',
             textDescriptor: descriptorType(item, 'text'), textType: valueType(body), textChars: typeof body === 'string' ? body.length : null });
         }
-        // During a live reply Claude retains this exact witnessed temporary
-        // wrapper on turn.id while the mounted row and sole item already have
-        // their real UUID. No other prefix, suffix or casing is normalized.
+        // A provisional user identity is accepted only with the same mounted
+        // question UUID. The user wrapper additionally needs Claude's keyed
+        // UserMessage owner. The text item still needs its exact turn/item ID.
         const turnId = own(turn, 'id');
-        if ((turnId !== message && turnId !== `new-human-message-uuid-${message}`) || own(turn, 'role') !== 'user') return [];
+        if (own(turn, 'role') !== 'user' || (turnId !== message && turnId !== `new-human-message-uuid-${message}` &&
+            (!keyedOwner || turnId !== `new-user-message-uuid-${message}`))) return [];
         const items = own(turn, 'items');
         if (!Array.isArray(items) || !items.length || items.length > 21) return [];
         // A question with files may have public media items beside its text.

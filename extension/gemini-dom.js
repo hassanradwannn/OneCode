@@ -785,16 +785,23 @@ var CLF_DOM = (() => {
     const revokedReason = () => composer() !== box ? 'connector-editor-replaced' : location.href !== route ? 'connector-route-changed' :
       edit.revoked ? 'connector-user-edit' : !transitionOwns(box, original) ? 'connector-draft-changed' :
       !current() ? 'connector-lifetime-revoked' : 'connector-preparation-revoked';
-    let awaitingToken = false, selected = false, handedOff = false;
+    const beforeClear = blockText(box);
+    let clearing = true, awaitingToken = false, selected = false, handedOff = false;
     const beforeStrong = new Set();
     const selectionCurrent = () => {
-      // Gemini's observed token has no attributes. It is proof only after our
-      // exact native menu click, while the empty selector contains this token alone.
-      if (awaitingToken && !edit.revoked && composer() === box && location.href === route) {
-        const strong = leadingStrong(box, name);
-        if (strong && !beforeStrong.has(strong) && compact(blockText(box)) === `@${name}`) {
-          nativeMentions.set(box, { name, node: strong, route }); snapshot(true);
-        } else if (confirmedMention(name, box) && !composerAuthoredText()) snapshot(true);
+      if (!edit.revoked && composer() === box && location.href === route) {
+        const raw = blockText(box);
+        // Quill can briefly paint the previous draft before its own clear
+        // commits. Wait for the empty editor without leasing any other text.
+        if (clearing && (!raw || raw === beforeClear)) snapshot(true);
+        if (awaitingToken) {
+          // The native bold token is proof only after our exact menu click
+          // while the selector contains this token alone.
+          const strong = leadingStrong(box, name);
+          if (strong && !beforeStrong.has(strong) && compact(raw) === `@${name}`) {
+            nativeMentions.set(box, { name, node: strong, route }); snapshot(true);
+          } else if (!raw || (confirmedMention(name, box) && !composerAuthoredText())) snapshot(true);
+        }
       }
       return owns() && current();
     };
@@ -827,6 +834,7 @@ var CLF_DOM = (() => {
       }));
       return refused('connector-empty-not-settled');
     }
+    clearing = false;
     // Quill may normalize the document while retaining our clearing selection
     // as DIV/0 -> DIV/1. It is still our unchanged empty draft. Establish and
     // prove the native paragraph caret instead of waiting for that stale range.
@@ -868,7 +876,7 @@ var CLF_DOM = (() => {
       }));
       return refused('connector-menu-unavailable');
     }
-    if (!selectionCurrent() || !choices.isConnected) return refused(revokedReason());
+    if (!selectionCurrent() || compact(blockText(box)) !== '@' || !enabled(choices)) return refused(revokedReason());
     name = choices.getAttribute('aria-label') || compact(text(choices)).replace(/^@/, '');
     all('strong', box).forEach(node => beforeStrong.add(node));
     awaitingToken = true;
@@ -879,17 +887,25 @@ var CLF_DOM = (() => {
     const tokenProof = provenMention(box);
     if (!tokenProof) return refused('connector-token-unconfirmed');
     awaitingToken = false;
+    const originalTokenMarkup = tokenProof.node.outerHTML;
     let restoreEdit = null;
     const restored = ownEdit(() => insertPrompt(restoredText, true, null, result => { restoreEdit = result; }));
     // Native Quill briefly expands the same bold token through the inserted
     // task, then restores its exact original text. A verified full edit can
     // remain provisional in this owned transition, but cannot authorize Send.
-    if (!restored && (restoreEdit?.applied !== true || !tokenProof.node.isConnected || !box.contains(tokenProof.node)))
-      return refused('connector-task-restore-refused');
+    if (!restored && restoreEdit?.applied !== true) return refused('connector-task-restore-refused');
     snapshot(true);
-    const restoreCurrent = () => selectionCurrent() && tokenProof.node.isConnected && box.contains(tokenProof.node) &&
-      compact(blockText(box)) === compact(`@${name} ${restoredText}`);
-    const taskReady = await waitFor(() => provenMention(box)?.node === tokenProof.node &&
+    const restoreCurrent = () => selectionCurrent() && compact(blockText(box)) === compact(`@${name} ${restoredText}`);
+    const restoredToken = () => {
+      if (provenMention(box)?.node === tokenProof.node) return true;
+      // The edit can redraw the already selected token. Carry proof only to the
+      // exact replacement on this editor, with the complete restored task.
+      const replacement = leadingStrong(box, name);
+      if (tokenProof.node.isConnected || !replacement || replacement.outerHTML !== originalTokenMarkup) return false;
+      tokenProof.node = replacement;
+      return provenMention(box)?.node === replacement;
+    };
+    const taskReady = await waitFor(() => restoredToken() &&
       compact(composerAuthoredText()) === compact(restoredText), restoreCurrent, 8000);
     if (!taskReady) return refused(restoreCurrent() ? 'connector-task-restore-unconfirmed' : revokedReason());
     snapshot();

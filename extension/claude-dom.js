@@ -246,7 +246,8 @@ var CLF_DOM = (() => {
     // A long native question can collapse its selected skill chip out of the
     // rendered body. The exact plain source plus our positively selected
     // outgoing skill still proves its prefix; a DOM chip is not required again.
-    const authoredSource = source?.startsWith('/onecode ') ? source.slice('/onecode '.length) : null;
+    const skillPrefix = source?.match(/^\/onecode[ \t\n]+/);
+    const authoredSource = skillPrefix ? source.slice(skillPrefix[0].length) : null;
     if (authoredSource !== null && (accepted && authoredSource === accepted || outgoing && authoredSource === outgoing.expected)) {
       if (outgoing) { acceptedSkillQuestions.set(id, authoredSource); if (acceptedSkillQuestions.size > 512) acceptedSkillQuestions.delete(acceptedSkillQuestions.keys().next().value); }
       return authoredSource;
@@ -282,13 +283,20 @@ var CLF_DOM = (() => {
     // an intact app frame. This never marks a skill selected or authorizes Send.
     return source ?? restoreFramedBody(candidate) ?? (userPromptText(candidate) !== null ? candidate : lossyFrame ? '' : raw);
   }
-  function waitFor(read, current, timeout = 15000) {
+  function waitFor(read, current, timeout = 15000, readyEvent = null) {
     return new Promise(resolve => {
       let done = false, scheduled = null;
-      const finish = value => { if (done) return; done = true; observer.disconnect(); clearTimeout(timer); clearInterval(tick); if (scheduled !== null) clearTimeout(scheduled); resolve(value); };
+      const finish = value => {
+        if (done) return;
+        done = true; observer.disconnect(); clearTimeout(timer); clearInterval(tick);
+        if (scheduled !== null) clearTimeout(scheduled);
+        if (readyEvent) document.removeEventListener(readyEvent, check);
+        resolve(value);
+      };
       const check = () => { if (!current()) return finish(null); try { const value = read(); if (value) finish(value); } catch { finish(null); } };
       const observer = new MutationObserver(() => { if (scheduled === null) scheduled = setTimeout(() => { scheduled = null; check(); }, 0); });
       observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+      if (readyEvent) document.addEventListener(readyEvent, check);
       const timer = setTimeout(() => finish(null), Math.max(1, timeout)), tick = setInterval(check, 200); check();
     });
   }
@@ -868,7 +876,7 @@ var CLF_DOM = (() => {
             (matchesUser ? !matchesUser(candidate, submitted) : clean(candidate.text) !== submitted) ||
             acceptUserReceipt && !acceptUserReceipt(candidate, conversation)) return null;
         return candidate;
-      }, () => !edited && stillCurrent() && (!elected || conversationId() === elected), receiptTimeoutMs || 180000);
+      }, () => !edited && stillCurrent() && (!elected || conversationId() === elected), receiptTimeoutMs || 180000, 'onecode-claude-user-ready');
       if (!accepted) return refuse('send-acceptance-unconfirmed');
       witnessedUserBodies.set(accepted.node, { id: accepted.id, html: accepted.node.innerHTML, text: accepted.text });
       outgoingSkill = null;

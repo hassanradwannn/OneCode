@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.4.20': {
+    lead: () => t('Keep Claude and Gemini messages moving.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Show Claude replies as active'), text: () => t('OneCode can confirm the exact Claude question while its reply is still running, including messages sent with the OneCode skill.') },
+      { icon: 'i-check', title: () => t('Keep the Gemini draft through connector selection'), text: () => t('OneCode waits for Gemini to finish redrawing the selected connector before it sends the original draft.') }
+    ]
+  },
   '1.4.19': {
     lead: () => t('Keep ChatGPT sends and replies in sync.'),
     highlights: [
