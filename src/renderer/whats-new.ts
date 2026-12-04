@@ -16,7 +16,7 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
-  '1.5.4': {
+  '1.5.5': {
     lead: () => t('See the first ChatGPT reply as it appears.'),
     highlights: [
       { icon: 'i-chat', title: () => t('Sync the first reply while ChatGPT is working'), text: () => t('OneCode keeps the opening reply and connector activity with the chat while ChatGPT loads the first turn.') }

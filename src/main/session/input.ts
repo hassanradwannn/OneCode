@@ -2454,6 +2454,10 @@ export async function geminiInputBindingStatus(proof: GeminiBindingInput, conver
   if (!['browser', 'sent'].includes(row.state) || isChatBlocked(conversationId)) return { state: 'invalid', ...accepted };
   const session = await getSession(sessionId);
   if (!owns() || !session) return { state: 'pending' };
+  // Older builds can persist the authorized opening's route before the reserved
+  // session is attached. A first tool can arrive in that gap. Keep the exact
+  // grant pending until attachment and receipt both commit.
+  if (row.opening && row.state === 'browser' && session.conversationId === null) return { state: 'pending' };
   if (session.conversationId !== conversationId) return { state: 'invalid' };
   if (row.state === 'browser' || row.sendAuthorizedAt === undefined || row.deliveredAt === undefined ||
       !row.historyAnchored || !row.historySeq || !row.messageId) return { state: 'pending' };
@@ -2498,8 +2502,11 @@ export function bindBrowserInputProject(id: string, owner: string, conversationI
     if (entry.conversationId && entry.conversationId !== conversationId) return false;
     if (await conversationWasSuperseded(conversationId)) return false;
     const bound = { ...entry, conversationId };
+    // Do not publish a claim that names the native chat while its reserved
+    // session is still being attached. A failed write must keep the old claim.
+    if (entry.opening && !await bindOpening(bound, conversationId)) return false;
     if (!entry.conversationId) await commit(current.map(row => row === entry ? bound : row));
-    if (entry.opening) return bindOpening(bound, conversationId);
+    if (entry.opening) return true;
     // Legacy pre-reservation project inputs keep their exact receipt binding.
     const heldSessionId = entry.sessionId ?? entry.deliveredSessionId;
     const session = heldSessionId ? await getSession(heldSessionId) :
