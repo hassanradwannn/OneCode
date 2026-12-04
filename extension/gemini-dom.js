@@ -8,6 +8,8 @@ var CLF_DOM = (() => {
   const TURN = 'user-query,model-response';
   const BOX = 'rich-textarea [contenteditable="true"][role="textbox"]';
   const MENTION = '[data-mention-id],[data-mention-name],.mention-chip,[contenteditable="false"][data-type="mention"]';
+  const INLINE_MENTION = '.inline-chip[data-chip-raw-text]';
+  const MENTION_TOKENS = `strong,${INLINE_MENTION}`;
   const CONTROL = /\n*\[\[GEMINI_LOCAL_SESSION\]\][\s\S]*?\[\[\/GEMINI_LOCAL_SESSION\]\]\s*$/;
   const WARMUP = '[[GEMINI_LOCAL_WARMUP]] Initialize this local workspace conversation. Reply READY only. Do not call tools.';
   const SKILL_WARMUP = '@onecode-gemini ' + WARMUP;
@@ -16,10 +18,19 @@ var CLF_DOM = (() => {
   const localHelper = new URL(location.href).searchParams.get('cos-helper') === 'planner';
   const clean = value => String(value || '').replace(/\u00a0/g, ' ').trim();
   const text = node => clean(node?.innerText ?? node?.textContent ?? '');
+  const inlineMentionText = node => {
+    if (!node.matches?.(INLINE_MENTION)) return null;
+    const pill = node.querySelector(':scope > span[contenteditable="false"] > .inline-chip-pill[data-at-mention-chip="true"][data-doc-chip-title]');
+    const name = pill?.getAttribute('data-doc-chip-title');
+    const raw = node.getAttribute('data-chip-raw-text');
+    return name && name.length <= 160 && raw === `@${name}` && text(pill.querySelector('.inline-chip-label')) === name ? raw : null;
+  };
   const blockText = node => {
     const read = value => {
       if (value.nodeType === Node.TEXT_NODE) return value.textContent || '';
       if (value.nodeName === 'BR') return '\n';
+      const mention = inlineMentionText(value);
+      if (mention) return mention;
       const children = [...value.childNodes].map(read).join('');
       // Quill represents one empty line as <p><br></p>. Its BR already supplies
       // that line: adding the paragraph terminator again corrupts framed lengths.
@@ -158,16 +169,17 @@ var CLF_DOM = (() => {
       (edit.html === box.innerHTML || (edit.normalizationText !== null && edit.normalizationText === blockText(box))) &&
       compact(edit.expected) === compact(stripControl(expected)));
   };
-  function leadingStrong(node, name) {
-    const matches = all('strong', node).filter(strong => compact(text(strong)) === `@${name}`);
+  function leadingMention(node, name) {
+    const matches = all(MENTION_TOKENS, node).filter(token =>
+      (inlineMentionText(token) ?? (token.matches('strong') ? compact(text(token)) : null)) === `@${name}`);
     if (!matches.length) return null;
-    const strong = matches[0], range = document.createRange();
-    range.selectNodeContents(node); range.setEndBefore(strong);
-    return compact(range.toString()) ? null : strong;
+    const token = matches[0], range = document.createRange();
+    range.selectNodeContents(node); range.setEndBefore(token);
+    return compact(range.toString()) ? null : token;
   }
   function provenMention(node) {
     const own = nativeMentions.get(node);
-    if (own && own.route === location.href && own.node.isConnected && leadingStrong(node, own.name) === own.node) return own;
+    if (own && own.route === location.href && own.node.isConnected && leadingMention(node, own.name) === own.node) return own;
     return null;
   }
   const authored = node => {
@@ -181,12 +193,12 @@ var CLF_DOM = (() => {
     const userId = user ? nativeId(user, 'user') : null;
     const sent = userId && (acceptedMentions.get(userId) || (outgoingMention?.conversationId === conversationId() &&
       (!outgoingMention.acceptedId || outgoingMention.acceptedId === userId) && !outgoingMention.priorIds.has(userId) ? outgoingMention : null));
-    const strong = own?.node || (sent ? leadingStrong(node, sent.name) : null);
-    if (strong) {
-      const index = all('strong', node).indexOf(strong), target = all('strong', copy)[index];
+    const token = own?.node || (sent ? leadingMention(node, sent.name) : null);
+    if (token) {
+      const index = all(MENTION_TOKENS, node).indexOf(token), target = all(MENTION_TOKENS, copy)[index];
       if (target) {
         const candidate = copy.cloneNode(true);
-        all('strong', candidate)[index]?.remove();
+        all(MENTION_TOKENS, candidate)[index]?.remove();
         if (own || matchesOwnedReadback(stripControl(blockText(candidate)), sent.expected)) {
           target.remove();
           if (userId && sent) { if (sent === outgoingMention) sent.acceptedId = userId;
@@ -787,7 +799,7 @@ var CLF_DOM = (() => {
       !current() ? 'connector-lifetime-revoked' : 'connector-preparation-revoked';
     const beforeClear = blockText(box);
     let clearing = true, awaitingToken = false, selected = false, handedOff = false;
-    const beforeStrong = new Set();
+    const beforeTokens = new Set();
     const selectionCurrent = () => {
       if (!edit.revoked && composer() === box && location.href === route) {
         const raw = blockText(box);
@@ -795,11 +807,11 @@ var CLF_DOM = (() => {
         // commits. Wait for the empty editor without leasing any other text.
         if (clearing && (!raw || raw === beforeClear)) snapshot(true);
         if (awaitingToken) {
-          // The native bold token is proof only after our exact menu click
-          // while the selector contains this token alone.
-          const strong = leadingStrong(box, name);
-          if (strong && !beforeStrong.has(strong) && compact(raw) === `@${name}`) {
-            nativeMentions.set(box, { name, node: strong, route }); snapshot(true);
+          // The native token is proof only after our exact menu click while
+          // the selector contains this token alone.
+          const token = leadingMention(box, name);
+          if (token && !beforeTokens.has(token) && compact(raw) === `@${name}`) {
+            nativeMentions.set(box, { name, node: token, route }); snapshot(true);
           } else if (!raw || (confirmedMention(name, box) && !composerAuthoredText())) snapshot(true);
         }
       }
@@ -878,7 +890,7 @@ var CLF_DOM = (() => {
     }
     if (!selectionCurrent() || compact(blockText(box)) !== '@' || !enabled(choices)) return refused(revokedReason());
     name = choices.getAttribute('aria-label') || compact(text(choices)).replace(/^@/, '');
-    all('strong', box).forEach(node => beforeStrong.add(node));
+    all(MENTION_TOKENS, box).forEach(node => beforeTokens.add(node));
     awaitingToken = true;
     choices.scrollIntoView?.({ block: 'nearest' }); ownEdit(() => choices.click());
     selected = Boolean(await waitFor(() => confirmedMention(name, box) && !composerAuthoredText(), selectionCurrent, 5000));
@@ -900,7 +912,7 @@ var CLF_DOM = (() => {
       if (provenMention(box)?.node === tokenProof.node) return true;
       // The edit can redraw the already selected token. Carry proof only to the
       // exact replacement on this editor, with the complete restored task.
-      const replacement = leadingStrong(box, name);
+      const replacement = leadingMention(box, name);
       if (tokenProof.node.isConnected || !replacement || replacement.outerHTML !== originalTokenMarkup) return false;
       tokenProof.node = replacement;
       return provenMention(box)?.node === replacement;
@@ -1415,7 +1427,7 @@ var CLF_DOM = (() => {
       // Quill can redraw the already selected native token while the full
       // prompt stays identical. Transfer its existing proof on this editor only.
       if (mentionProof && !provenMention(box)) {
-        const replacement = leadingStrong(box, mentionProof.name);
+        const replacement = leadingMention(box, mentionProof.name);
         if (mentionProof.node.isConnected || !replacement || replacement.outerHTML !== mentionMarkup || mentionProof.route !== location.href) return false;
         mentionProof.node = replacement;
       }

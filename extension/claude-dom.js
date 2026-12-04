@@ -3,6 +3,7 @@ var CLF_DOM = (() => {
   'use strict';
   const OWN = '[data-clf-root],.clf-stream,.clf-stage,.clf-composer,.clf-boot,[data-clf-user-text],#clf-control,#clf-panel';
   const TURN = '[data-testid="user-message"],[data-testid="assistant-message"]';
+  const SHELL_TURN = 'article[role="article"][data-transcript-row="true"][data-perf-row][data-of]';
   const BOX = '[data-testid="chat-input"][data-cds="Editor"][contenteditable="true"][role="textbox"][aria-label="Write your prompt to Claude"]';
   const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
   const nativeSuffix = new RegExp(`(?:^|_)(${UUID})$`, 'i');
@@ -131,11 +132,17 @@ var CLF_DOM = (() => {
     const root = node?.matches?.(TURN) ? node : node?.closest?.(TURN);
     const conversation = conversationId();
     if (!root || !conversation || root.closest(OWN)) return null;
-    const native = nativeSuffix.exec(root.id || '')?.[1]?.toLowerCase();
-    if (!native) return null;
     const role = root.getAttribute('data-testid') === 'user-message' ? 'user' : 'assistant';
-    if (role === 'assistant' && root.getAttribute('data-turn-key')?.toLowerCase() !== native) return null;
-    return `${conversation}:${role}:${native}`;
+    const native = nativeSuffix.exec(root.id || '')?.[1]?.toLowerCase();
+    if (native && (role === 'user' || root.getAttribute('data-turn-key')?.toLowerCase() === native)) return `${conversation}:${role}:${native}`;
+    // The current shell's inner bubble has no message id. The surrounding
+    // native transcript article owns the id; assistant turn-key can name the question.
+    const article = root.closest(SHELL_TURN), shellId = article?.getAttribute('data-of')?.toLowerCase();
+    const shellRole = role === 'user' ? 'human' : 'assistant';
+    return uuid.test(shellId || '') && article.getAttribute('data-perf-row') === shellRole &&
+      article.parentElement?.matches('.shell-turn[data-testid="transcript-row"]') &&
+      article.closest('[data-testid="transcript-list"][data-turns="true"]') && all(TURN, article).length === 1
+      ? `${conversation}:${role}:${shellId}` : null;
   }
   const messageIdOf = node => turnIdOf(node);
   const turns = () => safe(() => {
@@ -200,7 +207,7 @@ var CLF_DOM = (() => {
     state.pending = true; state.attempts++; state.last = Date.now();
     const diagnostic = stage => { try { node.setAttribute('data-onecode-claude-user-read-diagnostic', JSON.stringify({ stage, attempts: state.attempts })); } catch { /* Fixed read-only counters. */ } };
     diagnostic('reading');
-    const nonce = crypto.randomUUID(), native = nativeSuffix.exec(node.id || '')?.[1]?.toLowerCase();
+    const nonce = crypto.randomUUID(), native = id.slice(id.lastIndexOf(':') + 1);
     let timer;
     const finish = value => {
       clearTimeout(timer); window.removeEventListener('message', receive); state.pending = false;

@@ -2,11 +2,25 @@
  * Does not read requests, cookies, hidden analysis, React callbacks or provider APIs. */
 (() => {
   'use strict';
-  const VERSION = 19;
+  const VERSION = 20;
   if (globalThis.__ONECODE_CLAUDE_NATIVE__?.version >= VERSION) return;
   globalThis.__ONECODE_CLAUDE_NATIVE__?.stop?.();
   const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
   const uuid = new RegExp(`^${UUID}$`, 'i'), suffix = new RegExp(`(?:^|_)(${UUID})$`, 'i');
+  const TURN = '[data-testid="user-message"],[data-testid="assistant-message"]';
+  function shellTurnId(node) {
+    const role = node?.getAttribute('data-testid') === 'user-message' ? 'human' : 'assistant';
+    const article = node?.closest('article[role="article"][data-transcript-row="true"][data-perf-row][data-of]');
+    const id = article?.getAttribute('data-of')?.toLowerCase();
+    return uuid.test(id || '') && article.getAttribute('data-perf-row') === role &&
+      article.parentElement?.matches('.shell-turn[data-testid="transcript-row"]') &&
+      article.closest('[data-testid="transcript-list"][data-turns="true"]') && article.querySelectorAll(TURN).length === 1 ? id : null;
+  }
+  function nativeId(node) {
+    const legacy = suffix.exec(node?.id || '')?.[1]?.toLowerCase();
+    return legacy && (node.getAttribute('data-testid') === 'user-message' || node.getAttribute('data-turn-key')?.toLowerCase() === legacy)
+      ? legacy : shellTurnId(node);
+  }
   const own = (value, key) => {
     if (!value || typeof value !== 'object') return undefined;
     const property = Object.getOwnPropertyDescriptor(value, key); return property && 'value' in property ? property.value : undefined;
@@ -95,14 +109,13 @@
     const chat = new RegExp(`^/chat/(${UUID})/?$`, 'i').exec(location.pathname)?.[1]?.toLowerCase();
     if (location.origin !== 'https://claude.ai' || !chat || !uuid.test(message || '')) { diagnostic('route-unavailable'); return null; }
     const matches = [...document.querySelectorAll('[data-testid="user-message"]')].filter(node => shown(node) &&
-      !node.parentElement?.closest('[data-testid="user-message"],[data-testid="assistant-message"]') &&
-      suffix.exec(node.id || '')?.[1]?.toLowerCase() === message);
+      !node.parentElement?.closest(TURN) && nativeId(node) === message);
     if (matches.length !== 1) { diagnostic('row-unavailable', { matches: matches.length }); return null; }
     const node = matches[0];
     const bodies = node.querySelectorAll(':scope > div.contents').length;
     if (bodies === 0) { diagnostic('body-unavailable', { bodies }); return null; }
     const publicOwner = node.closest('[data-cds="UserMessage"][data-turn-key]');
-    const keyedOwner = Boolean(publicOwner?.getAttribute('data-turn-key') === message && shown(publicOwner) &&
+    const keyedOwner = shellTurnId(node) === message || Boolean(publicOwner?.getAttribute('data-turn-key') === message && shown(publicOwner) &&
       (publicOwner === node || publicOwner.querySelectorAll('[data-testid="user-message"]').length === 1));
     const props = propsAt(node), samples = [], counts = { turnCandidates: 0, matchingIds: 0, nativeHumanIds: 0, userRoles: 0, arrays: 0, soleItems: 0, eligibleSources: 0 };
     const sources = props.flatMap((props, depth) => {
@@ -186,8 +199,8 @@
       const frames = [...node.querySelectorAll('iframe')].filter(shown);
       if (frames.length !== 1 || !frames[0].title.startsWith('visualize: ')) continue;
       const message = node.closest('[data-testid="assistant-message"]');
-      const native = suffix.exec(message?.id || '')?.[1]?.toLowerCase();
-      if (!native || message.getAttribute('data-turn-key')?.toLowerCase() !== native) continue;
+      const native = nativeId(message);
+      if (!native) continue;
       const source = uniqueValue(propsAt(node).flatMap(props => {
         const input = own(props, 'input'), result = own(props, 'toolResult'), owner = own(props, 'message');
         const content = own(input, 'widget_code'), streaming = own(props, 'isStreaming');
@@ -208,8 +221,8 @@
   function projectMermaids(conversation) {
     const diagrams = [];
     for (const row of [...document.querySelectorAll('[data-testid="assistant-message"]')].slice(-32)) {
-      const message = suffix.exec(row.id || '')?.[1]?.toLowerCase();
-      if (!message || row.getAttribute('data-turn-key')?.toLowerCase() !== message || row.getAttribute('data-is-streaming') !== 'false' || !shown(row)) continue;
+      const message = nativeId(row);
+      if (!message || row.getAttribute('data-is-streaming') !== 'false' || !shown(row)) continue;
       const hosts = [...row.querySelectorAll('[data-mermaid="true"][role="img"][aria-label="Mermaid diagram"]')];
       if (hosts.length > 32) continue;
       for (const [index, host] of hosts.entries()) {
@@ -263,8 +276,8 @@
     for (const node of [...document.querySelectorAll('[data-testid="frame-card-open"]')].slice(-32)) {
       const layout = frameCardLayout(node);
       if (!shown(node) || !layout) continue;
-      const message = node.closest('[data-testid="assistant-message"]'), native = suffix.exec(message?.id || '')?.[1]?.toLowerCase();
-      if (!native || message.getAttribute('data-turn-key')?.toLowerCase() !== native) continue;
+      const message = node.closest('[data-testid="assistant-message"]'), native = nativeId(message);
+      if (!native) continue;
       const metadata = uniqueValue(propsAt(node).flatMap(props => {
         const input = own(props, 'input'), result = own(props, 'toolResult'), owner = own(props, 'message');
         const structured = own(result, 'structured_content'), display = own(result, 'display_content');
@@ -400,8 +413,8 @@
     const conversation = match[1].toLowerCase(), cards = projectFrames(conversation), widgets = projectWidgets(conversation), diagrams = projectMermaids(conversation);
     for (const node of [...document.querySelectorAll('[data-testid="file-card-open"][data-cds="CardLink"][role="button"]')].slice(-32)) {
       if (!shown(node) || !node.closest('[data-testid="file-card-block"][data-file-row-card]')) continue;
-      const message = node.closest('[data-testid="assistant-message"]'), native = suffix.exec(message?.id || '')?.[1]?.toLowerCase();
-      if (!native || message.getAttribute('data-turn-key')?.toLowerCase() !== native) continue;
+      const message = node.closest('[data-testid="assistant-message"]'), native = nativeId(message);
+      if (!native) continue;
       const metadata = uniqueValue(propsAt(node).flatMap(props => {
         const file = fileOf(props), owner = own(props, 'conversationUuid'), response = own(props, 'messageUuid');
         return file && typeof owner === 'string' && owner.toLowerCase() === conversation && typeof response === 'string' && response.toLowerCase() === native
