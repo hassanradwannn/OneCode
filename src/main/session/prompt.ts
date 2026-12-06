@@ -19,7 +19,7 @@ import { ARTIFACT_FLOW_REMINDER } from '../mcp/artifact-discovery.js';
 import { WORKSPACE_OUTPUT_INSTRUCTIONS } from '../../shared/workspace-link.js';
 import type { RoutedSkillSelection } from '../../shared/skill-routing.js';
 
-type PromptScope = { chatProvider?: ChatProvider; routingInstructions?: string; sessionId?: string | null; projectId?: string | null; autoSkills?: readonly RoutedSkillSelection[];
+type PromptScope = { chatProvider?: ChatProvider; routingInstructions?: string; sessionId?: string | null; projectId?: string | null; opening?: boolean; autoSkills?: readonly RoutedSkillSelection[];
   /** Verified broker-owned worker checkout; the selected project is only the source of instructions. */
   workingDirectory?: string;
 };
@@ -40,10 +40,10 @@ function userStepInstructions(provider: ChatProvider): string {
 }
 
 /** Native invocation and live references only; MCP initialization owns the reusable manual. */
-function geminiOpeningInstructions(): string {
+function geminiOpeningInstructions(useNativeSkill: boolean): string {
   const config = getConfig();
   return [
-    config.mcp.useGeminiWebSkill === true ? '@onecode-gemini' : 'Use the connected OneCode tools. Their schemas carry usage rules; plugins action=list discovers enabled MCPs. Verify results; do not replay uncertain mutations.',
+    useNativeSkill ? '@onecode-gemini' : 'Use the connected OneCode tools. Their schemas carry usage rules; plugins action=list discovers enabled MCPs. Verify results; do not replay uncertain mutations.',
     ...(effectiveCapabilities(config).create ? [ARTIFACT_FLOW_REMINDER] : []),
     ...(pluginManager.tools().length ? [pluginDiscoveryInstructions(configuredConnectorName('core'), 'gemini')] : []),
     `Platform: ${process.platform}. Approved roots now: ${config.roots.map(root => `/${root.name} (${root.path})`).join(', ') || 'none'}. Folder grants apply immediately; cached lists may be stale.`,
@@ -209,7 +209,7 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   // selections still resolve through the same scoped library and revision checks.
   const library = compact ? undefined : await listSkillLibrary(scope.autoSkills !== undefined ? { ...skillScope, managedFromCatalog: true } : skillScope);
   const core = [provider === 'chatgpt' ? scope.routingInstructions : null,
-    compact ? (provider === 'claude' ? claudeOpeningInstructions() : provider === 'openrouter' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions()) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
+    compact ? (provider === 'claude' ? claudeOpeningInstructions() : provider === 'openrouter' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions(!scope.opening && config.mcp.useGeminiWebSkill === true)) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
     ...(compact ? [FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record ? userStepInstructions(provider) : null] : []), related,
     provider !== 'chatgpt' ? scope.routingInstructions : null].filter(Boolean).join('\n\n');
   const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills);

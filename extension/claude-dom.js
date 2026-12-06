@@ -78,8 +78,18 @@ var CLF_DOM = (() => {
   let activeNativeSkill = null;
   const acceptedSkillQuestions = new Map();
   let outgoingSkill = null;
-  const skillChipSelector = 'span.react-renderer.node-skillChip[data-skill-id="onecode"][contenteditable="false"]';
+  const skillChipSelector = '[data-skill-id="onecode"]';
   const sentSkillGroup = ':scope > p.whitespace-pre-wrap > span[class~="group/chip"]';
+  function nativeSkillToken(box) {
+    const tokens = box ? all('[data-skill-id]', box) : [];
+    const token = tokens.length === 1 ? tokens[0] : null;
+    if (!token?.matches(skillChipSelector) || !shown(token) ||
+        !(token.getAttribute('contenteditable') === 'false' || token.closest('[contenteditable="false"]') &&
+          box.contains(token.closest('[contenteditable="false"]')) || token.querySelector('[data-node-view-wrapper][contenteditable="false"]')) ||
+        !/^\/?onecode$/.test(compact(token.textContent))) return null;
+    const leading = document.createRange(); leading.selectNodeContents(box); leading.setEndBefore(token);
+    return compact(leading.toString()) ? null : token;
+  }
   function skillBody(box, token) {
     const copy = box.cloneNode(true), candidates = all(skillChipSelector, box), index = candidates.indexOf(token);
     if (index < 0) return null; all(skillChipSelector, copy)[index]?.remove(); return blockText(copy);
@@ -88,12 +98,8 @@ var CLF_DOM = (() => {
     const proof = box && (nativeSkillSelections.get(box) || activeNativeSkill);
     if (!proof || proof.revoked || proof.route !== location.href || !proof.current() || composer() !== box ||
         document.querySelector('button[data-testid="user-menu-button"]') !== proof.account) return null;
-    const tokens = all('span.react-renderer.node-skillChip[data-skill-id]', box);
-    const token = tokens.length === 1 ? tokens[0] : null;
-    if (!token?.matches(skillChipSelector) || !shown(token) || compact(token.textContent) !== '/onecode' ||
-        all('[data-node-view-wrapper][contenteditable="false"]', token).length !== 1) return null;
-    const leading = document.createRange(); leading.selectNodeContents(box); leading.setEndBefore(token);
-    if (compact(leading.toString())) return null;
+    const token = nativeSkillToken(box);
+    if (!token) return null;
     if (token !== proof.token || box !== proof.box) {
       // ProseMirror can replace the chip or editor after accepting insertText.
       // Only the original positive selection, unchanged question set and exact
@@ -110,12 +116,10 @@ var CLF_DOM = (() => {
     // A failed upload may retain its native chip after the preparation lease
     // was disposed. Read its intact framed body for a later human Send, without
     // treating that presentation as proof the skill was selected for a new task.
-    const tokens = box ? all(skillChipSelector, box) : [], token = tokens.length === 1 ? tokens[0] : null;
-    if (token && shown(token) && compact(token.textContent) === '/onecode' &&
-        all('[data-node-view-wrapper][contenteditable="false"]', token).length === 1) {
-      const leading = document.createRange(); leading.selectNodeContents(box); leading.setEndBefore(token);
+    const token = nativeSkillToken(box);
+    if (token) {
       const body = skillBody(box, token);
-      if (!compact(leading.toString()) && body !== null && userPromptText(body) !== null) return body;
+      if (body !== null && userPromptText(body) !== null) return body;
     }
     return blockText(box);
   };
@@ -372,15 +376,17 @@ var CLF_DOM = (() => {
       slashMenus: all('[data-cds-portal] [role="menu"][data-positioning="native-anchor"]').filter(shown).length })); } catch { /* Fixed native-state flags only. */ } };
     const unavailable = stage => { noteStage(stage); return { selected: false }; };
     if (name !== 'onecode' || !current()) return unavailable('operation-unavailable');
-    const box = composer(), route = location.href, conversation = conversationId();
+    let box = composer();
+    const route = location.href, conversation = conversationId(), account = document.querySelector('button[data-testid="user-menu-button"]');
     if (!box || !composerWritable()) return unavailable('editor-unavailable');
     if (composerAuthoredText() || hasComposerAttachments() || all(skillChipSelector, box).length) return unavailable('composer-not-empty');
     const questions = nativeQuestionKey();
     let interrupted = false, performing = false, success = false;
     const act = run => { performing = true; try { return run(); } finally { performing = false; } };
     const note = event => { if (event.isTrusted && !performing) interrupted = true; };
-    const owns = () => !interrupted && current() && location.href === route && conversationId() === conversation && composer() === box && box.isConnected &&
-      !hasComposerAttachments() && nativeQuestionKey() === questions;
+    const samePage = () => !interrupted && current() && location.href === route && conversationId() === conversation &&
+      document.querySelector('button[data-testid="user-menu-button"]') === account && !hasComposerAttachments() && nativeQuestionKey() === questions;
+    const owns = () => samePage() && composer() === box && box.isConnected;
     const slashMenu = () => unique(all('[data-cds-portal] [role="menu"][data-positioning="native-anchor"]').filter(menu =>
       menu.style.getPropertyValue('position-anchor') === '--slash-command-menu' || menu.style.positionAnchor === '--slash-command-menu'));
     for (const type of ['pointerdown', 'keydown', 'beforeinput', 'input']) document.addEventListener(type, note, true);
@@ -391,16 +397,19 @@ var CLF_DOM = (() => {
       const menu = await waitFor(slashMenu, searching, 2500); if (!menu) return unavailable('slash-menu-unavailable');
       const row = await waitFor(() => unique(all('[role="menuitem"]', menu).filter(item => item.closest('[role="menu"]') === menu &&
         enabled(item) && leadingName(item) === name)), searching, 2000);
-      if (!row || !searching()) return unavailable('skill-row-unavailable');
+      if (!row || !searching() || slashMenu() !== menu || !enabled(row)) return unavailable('skill-row-unavailable');
       act(() => row.click());
       const token = await waitFor(() => {
-        const candidates = all(skillChipSelector, box).filter(node => shown(node) && compact(node.textContent) === '/onecode' &&
-          all('[data-node-view-wrapper][contenteditable="false"]', node).length === 1);
-        return candidates.length === 1 ? candidates[0] : null;
-      }, owns, 2500);
+        const editor = composer();
+        if (!editor || editor !== box && box.isConnected) return null;
+        const selected = nativeSkillToken(editor);
+        if (!selected || skillBody(editor, selected) !== '') return null;
+        box = editor;
+        return selected;
+      }, samePage, 2500);
       if (!token || !owns()) return unavailable('skill-token-unconfirmed');
       const proof = { name, token, box, route, questions, current, expected: '', revoked: false, editing: false,
-        account: document.querySelector('button[data-testid="user-menu-button"]') };
+        account };
       const editTypes = ['beforeinput', 'input', 'keydown', 'pointerdown'];
       const noteEdit = event => { if (!proof.editing && event.isTrusted && event.target?.closest?.(BOX)) proof.dispose(); };
       proof.dispose = () => {

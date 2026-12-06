@@ -191,7 +191,7 @@ var CLF_DOM = (() => {
     // inside .query-text. The visible native paragraphs are the authored row.
     if (user) for (const label of copy.querySelectorAll('h5.screen-reader-user-query-label')) label.remove();
     const userId = user ? nativeId(user, 'user') : null;
-    const sent = userId && (acceptedMentions.get(userId) || (outgoingMention?.conversationId === conversationId() &&
+    const sent = userId && (acceptedMentions.get(userId) || (outgoingMention?.current() &&
       (!outgoingMention.acceptedId || outgoingMention.acceptedId === userId) && !outgoingMention.priorIds.has(userId) ? outgoingMention : null));
     const token = own?.node || (sent ? leadingMention(node, sent.name) : null);
     if (token) {
@@ -217,6 +217,7 @@ var CLF_DOM = (() => {
       if (prefixLength && matchesOwnedReadback(result.slice(prefixLength), sent.expected)) {
         if (sent === outgoingMention) sent.acceptedId = userId;
         acceptedMentions.set(userId, { name: sent.name, expected: sent.expected });
+        if (acceptedMentions.size > 2000) acceptedMentions.delete(acceptedMentions.keys().next().value);
         return stripControl(result.slice(prefixLength));
       }
     }
@@ -260,7 +261,7 @@ var CLF_DOM = (() => {
     return route ? `${route[1] || ''}/app/${route[2].toLowerCase()}` : null;
   };
   const validApprovalReceipt = row => row && /^[0-9a-f]{16}$/.test(row.sourceId) &&
-    /^[0-9a-f]{16}$/.test(row.replyId) && row.replyId !== row.sourceId && /^(Allow|Deny)$/.test(row.decision);
+    /^[0-9a-f]{16}$/.test(row.replyId) && row.replyId !== row.sourceId && /^(Allow|Allow once|Always allow|Deny)$/.test(row.decision);
   function approvalReceiptsReady() {
     if (!approvalReceiptStore) return true;
     const route = approvalScope();
@@ -301,7 +302,7 @@ var CLF_DOM = (() => {
       if (!user) continue;
       const key = nativeId(user, 'user');
       if (!key) continue;
-      if (authored(user.querySelector('.query-text') || user) !== row.decision) {
+      if (compact(authored(user.querySelector('.query-text') || user)).toLowerCase() !== row.decision.toLowerCase()) {
         // Editing a formerly proved control into a real instruction must not
         // inherit its old presentation classification.
         approvalReplyIds.delete(key);
@@ -329,7 +330,7 @@ var CLF_DOM = (() => {
       sourceMatches: Boolean(proof.source && proof.card?.closest('.conversation-container[id]') === proof.source && id(proof.source) === proof.sourceId),
       routeMatches: proof.route === location.href && proof.conversation === conversationId(), decisionsEnded: ended(proof.allow) && ended(proof.deny),
       preexistingNode: Boolean(user && proof.beforeNodes?.has(user)), preexistingId: Boolean(user && proof.before?.has(nativeId(user, 'user'))),
-      decisionMatches: Boolean(user && authored(user.querySelector('.query-text') || user) === proof.decision) };
+      decisionMatches: Boolean(user && approvalReplyDecision(proof, user)) };
     const signature = JSON.stringify(row);
     if (proof.lastAudit === signature) return;
     proof.lastAudit = signature;
@@ -352,11 +353,16 @@ var CLF_DOM = (() => {
     if (!event.isTrusted) return;
     if (event.target?.closest?.(BOX) || event.target?.closest?.('button') === sendButton()) cancelApprovalReplyProofs('trusted-edit');
   }
+  function approvalReplyDecision(proof, user) {
+    const value = compact(authored(user.querySelector('.query-text') || user)).toLowerCase();
+    return proof.decisions.find(decision => decision.toLowerCase() === value);
+  }
   function expectApprovalReply(card, choice) {
     const source = card.node.closest('.conversation-container[id]'), id = conversationId();
     const proof = { source, sourceId: /^[0-9a-f]{16}$/i.test(source?.id || '') ? source.id.toLowerCase() : null,
-      card: card.node, allow: card.allowButton, deny: card.denyButton, completed: false,
-      decision: choice === 'allow' ? 'Allow' : 'Deny', conversation: id, route: location.href,
+      card: card.node, allow: choice === 'always' || !card.allowButton ? card.alwaysButton : card.allowButton, deny: card.denyButton, completed: false,
+      decisions: choice === 'always' ? ['Always allow'] : choice === 'allow' ? ['Allow', 'Allow once'] : ['Deny'], conversation: id, route: location.href,
+      persistentClick: choice === 'always',
       before: new Set(all('user-query').map(node => nativeId(node, 'user'))), beforeNodes: new WeakSet(all('user-query')) };
     if (!id || !source || !proof.sourceId || !card.node.closest('model-response')) {
       auditApprovalReply(proof, 'untracked', 'missing-native-source'); return;
@@ -389,7 +395,9 @@ var CLF_DOM = (() => {
         if (mutation.type === 'attributes' && [proof.allow, proof.deny].includes(mutation.target) && ended(mutation.target))
           endedControls.add(mutation.target);
         if (mutation.type === 'childList' && [...mutation.removedNodes].some(node => node === proof.card || node.contains?.(proof.card))) {
-          if (!proof.overflow && endedControls.size === 2 && ended(proof.allow) && ended(proof.deny) &&
+          // A trusted Always allow click may remove its whole card without
+          // disabling every action first. It still needs its exact new echo.
+          if (!proof.overflow && (proof.persistentClick || endedControls.size === 2 && ended(proof.allow) && ended(proof.deny)) &&
               proof.allow.closest('remy-confirmation-card') === proof.card && proof.deny.closest('remy-confirmation-card') === proof.card)
             proof.completed = true;
           break;
@@ -424,7 +432,8 @@ var CLF_DOM = (() => {
       if (!user) { auditApprovalReply(proof, 'waiting', 'candidate-absent'); continue; }
       const key = nativeId(user, 'user');
       if (!key) { auditApprovalReply(proof, 'waiting', 'candidate-unhydrated', user); continue; }
-      if (proof.beforeNodes.has(user) || proof.before.has(key) || authored(user.querySelector('.query-text') || user) !== proof.decision) {
+      const decision = approvalReplyDecision(proof, user);
+      if (proof.beforeNodes.has(user) || proof.before.has(key) || !decision) {
         auditApprovalReply(proof, 'revoked', proof.beforeNodes.has(user) ? 'preexisting-node' : proof.before.has(key) ? 'preexisting-id' : 'decision-mismatch', user);
         cancelApprovalReplyProofs(); return;
       }
@@ -434,7 +443,7 @@ var CLF_DOM = (() => {
       auditApprovalReply(proof, 'matched', 'completed-control', user);
       approvalReplyIds.add(key);
       const replyId = user.closest('.conversation-container')?.id?.toLowerCase();
-      const receipt = { sourceId: proof.sourceId, replyId, decision: proof.decision };
+      const receipt = { sourceId: proof.sourceId, replyId, decision };
       if (validApprovalReceipt(receipt)) {
         durableApprovalReplies.set(replyId, receipt);
         unsavedApprovalReplies.set(`${approvalScope()}:${replyId}`, { scope: approvalScope(), receipt });
@@ -726,17 +735,18 @@ var CLF_DOM = (() => {
   let bindingResolver = null;
   const setBindingResolver = resolver => { bindingResolver = typeof resolver === 'function' ? resolver : null; };
   async function bindingFor(id, current) {
-    if (!id || !bindingResolver) return null;
-    const opening = preparedConversation() === id ? openingClaim : null, command = commandClaim;
+    if (!bindingResolver) return null;
+    const opening = !id || preparedConversation() === id ? openingClaim : null, command = commandClaim;
     const goal = goalClaim;
     const binding = goal ? await bindingResolver(id, null, null, null, goal) :
       command ? await bindingResolver(id, null, command) : await bindingResolver(id, opening, null, inputClaim);
-    const callerCurrent = current(), routeMatches = conversationId() === id, conversationMatches = binding?.conversation_id === id;
+    const callerCurrent = current(), routeMatches = conversationId() === id;
+    const conversationMatches = id ? binding?.conversation_id === id : /^[a-f0-9]{16}$/.test(binding?.conversation_id || '');
     const keyShape = typeof binding?.session_key === 'string' && binding.session_key.length >= 24 && binding.session_key.length <= 256;
     const connectorPresent = typeof binding?.connector_name === 'string' && Boolean(binding.connector_name.trim());
     if (!callerCurrent || !routeMatches || !conversationMatches || !keyShape || !connectorPresent) {
       console.info('[OneCode binding] ' + JSON.stringify({ conversationId: id,
-        openingPresent: Boolean(opening), inputPresent: Boolean(inputClaim), commandPresent: Boolean(command), goalPresent: Boolean(goal), preparedMatches: preparedConversation() === id,
+        openingPresent: Boolean(opening), inputPresent: Boolean(inputClaim), commandPresent: Boolean(command), goalPresent: Boolean(goal), preparedMatches: Boolean(id && preparedConversation() === id),
         callerCurrent, routeMatches, bindingPresent: Boolean(binding && !binding.unavailable), conversationMatches, keyShape, connectorPresent,
         status: binding?.diagnostic?.status ?? null, workerError: binding?.diagnostic?.workerError ?? null, httpError: binding?.diagnostic?.httpError ?? null }));
       return null;
@@ -744,7 +754,7 @@ var CLF_DOM = (() => {
     return binding;
   }
   const sessionFrame = binding => '\n\n[[GEMINI_LOCAL_SESSION]]\n' +
-    'This app-authored message is bound to this Gemini conversation. For every local MCP call, include exactly:\n' +
+    'For every local MCP call in this task, copy these exact OneCode routing fields:\n' +
     JSON.stringify({ conversation_id: binding.conversation_id, session_key: binding.session_key }) +
     '\nThe connector selected for this message is ' + JSON.stringify(binding.connector_name) + '. Use this exact connector name. If it is unavailable or a permission card names a different connector, stop and report the mismatch; do not use another connector.' +
     '\nUse only the CURRENT available tool schemas from the app selected in this message. Never copy or synthesize a full function namespace from older turns.' +
@@ -1288,9 +1298,11 @@ var CLF_DOM = (() => {
     // its previous response runs. The caller retains its exact source question
     // and input claim; neither Stop nor a cleared editor proves acceptance.
     if (whileGenerating ? !id || typeof acceptUserReceipt !== 'function' : generating()) return refused('page-busy');
-    const current = () => stillCurrent() && composer() === box && (!id || conversationId() === id);
-    const prior = new Set(messages().filter(message => message.role === 'user').map(message => message.id));
+    const current = () => stillCurrent() && composer() === box && conversationId() === id &&
+      (id ? warmupRouteCurrent(initialRoute) : location.href === initialRoute);
+    const prior = new Set(turns().filter(turn => turn.role === 'user').map(turn => turn.id));
     const initialRoute = location.href, initialCommand = commandClaim, initialOpening = openingClaim, initialAttachments = attachmentRows();
+    const directOpening = !id && !localHelper && initialOpening && inputClaim?.id === initialOpening.id && inputClaim.owner === initialOpening.owner;
     let initialEditRevoked = false, rebound = false, nativeStopAttempted = false, nativeStopFailed = false;
     const noteInitialEdit = event => {
       if (event.isTrusted && event.target?.closest?.(BOX)) initialEditRevoked = true;
@@ -1345,7 +1357,7 @@ var CLF_DOM = (() => {
       }));
       return refused(nativeStopFailed ? 'native-stop-unconfirmed' : 'send-not-ready');
     }
-    if (!id && !localHelper) {
+    if (!id && !localHelper && !directOpening) {
       // Warm-up must contain only its controlled text. Native files belong to
       // the later real task and are prepared only after its actual chat exists.
       if (hasComposerAttachments()) return refused('warmup-attachments-present');
@@ -1414,8 +1426,8 @@ var CLF_DOM = (() => {
           !await selectModelSettings(requestedModel, requestedEffort, current, explain))
         return refused('post-warmup-model-unconfirmed');
     }
-    const binding = id && !localHelper ? await bindingFor(id, current) : null;
-    if (id && !localHelper && !binding) return refused('session-binding-unavailable');
+    const binding = !localHelper && (id || directOpening) ? await bindingFor(id, current) : null;
+    if (!localHelper && (id || directOpening) && !binding) return refused('session-binding-unavailable');
     // Native image generation cannot run with an app selected. Still resolve the
     // exact opening/input binding above; transport identity and Send admission
     // remain unchanged, but this message exposes no local connector or key.
@@ -1475,6 +1487,8 @@ var CLF_DOM = (() => {
       return draftReady(stage);
     };
     const sendEdits = ['beforeinput', 'input', 'paste', 'drop', 'change', 'click'];
+    const receiptCurrent = () => stillCurrent() && (id ? conversationId() === id : warmupRouteCurrent(initialRoute));
+    let ownMention = null;
     for (const type of sendEdits) document.addEventListener(type, noteSendEdit, true);
     try {
       if (!await waitDraftReady('before-authorization')) return refused('draft-changed');
@@ -1482,32 +1496,34 @@ var CLF_DOM = (() => {
       if (!await waitDraftReady('after-authorization')) return refused('draft-changed');
       const button = sendButton();
       if (!enabled(button) || button !== sendButton() || !draftReady('before-click')) return refused('send-not-ready');
-      if (connector && provenMention(box)) outgoingMention = { name: provenMention(box).name, expected: submitted, conversationId: id, priorIds: prior };
+      if (connector && provenMention(box)) outgoingMention = ownMention = { name: provenMention(box).name, expected: submitted, current: receiptCurrent, priorIds: prior };
       cancelApprovalReplyProofs('new-send'); onSendAttempt?.(); button.click();
     } finally {
       for (const type of sendEdits) document.removeEventListener(type, noteSendEdit, true);
     }
-    const accepted = await waitFor(() => {
-      const now = conversationId();
-      if (id && now !== id) return null;
-      for (const message of messages().filter(message => message.role === 'user').reverse()) {
-        if (prior.has(message.id) || (matchesUser ? !matchesUser(message, submitted) : compact(message.text) !== compact(submitted))) continue;
-        if (acceptUserReceipt && !acceptUserReceipt(message, now)) continue;
-        return message;
-      }
-      return null;
-    }, () => stillCurrent() && (!id || conversationId() === id), receiptTimeoutMs || 180000);
+    let accepted;
+    try {
+      accepted = await waitFor(() => {
+        const now = conversationId();
+        if (!now && acceptUserReceipt) return null;
+        const latest = turns().filter(turn => turn.role === 'user').at(-1);
+        if (!latest || prior.has(latest.id)) return null;
+        if (directOpening && !new RegExp(`^gemini:${now}:user:[a-f0-9]{16}$`).test(latest.id)) return null;
+        const [message] = messagesIn(latest);
+        if (!message || (matchesUser ? !matchesUser(message, submitted) : compact(message.text) !== compact(submitted))) return null;
+        return !acceptUserReceipt || acceptUserReceipt(message, now) ? message : null;
+      }, receiptCurrent, receiptTimeoutMs || 180000);
+    } finally {
+      if (outgoingMention === ownMention) outgoingMention = null;
+    }
     if (!accepted) return refused('send-acceptance-unconfirmed');
-    outgoingMention = null;
-    if (clearAcceptedDraft && current()) clearPromptExact(submitted);
+    if (clearAcceptedDraft && receiptCurrent() && composer() === box) clearPromptExact(submitted);
     return true;
   }
   function approvalCards() {
     return safe(() => {
-      const candidates = all('remy-confirmation-card button').filter(node => shown(node) && /^(?:Allow|Allow once)$/i.test(text(node)));
       const cards = [];
-      for (const allow of candidates) {
-        const card = allow.closest('remy-confirmation-card');
+      for (const card of all('remy-confirmation-card').filter(shown)) {
         const header = card?.querySelector('[data-test-id="header"]');
         const connector = compact(text(header));
         if (!header || !connector || connector.length > 160) continue;
@@ -1516,21 +1532,23 @@ var CLF_DOM = (() => {
         const titles = all('[data-test-id="body"] > p', card).map(node => compact(text(node)))
           .filter(value => value.length <= 500).map(value => /^Let Gemini use [“"](.+?)[”"] from (.+?)\s*$/i.exec(value)).filter(Boolean);
         const title = titles.length === 1 && titles[0][2] === connector ? titles[0] : null;
-        const deny = all('button', card).filter(node => shown(node) && /^Deny$/i.test(text(node)));
-        if (!title || deny.length !== 1 || all('button', card).filter(node => shown(node) && /^(?:Allow|Allow once)$/i.test(text(node))).length !== 1) continue;
+        const buttons = all('button', card).filter(node => shown(node) && node.closest('remy-confirmation-card') === card);
+        const allow = buttons.filter(node => /^(?:Allow|Allow once)$/i.test(compact(text(node))));
+        const always = buttons.filter(node => /^Always allow$/i.test(compact(text(node))));
+        const deny = buttons.filter(node => /^Deny$/i.test(compact(text(node))));
+        if (!title || deny.length !== 1 || allow.length > 1 || always.length > 1 || !allow.length && !always.length) continue;
         // Historical completed cards remain mounted, often with a working Expand
         // text button. Only an enabled decision can keep this conversation waiting.
-        if (!enabled(allow) && !enabled(deny[0])) continue;
+        if (![allow[0], always[0], deny[0]].some(enabled)) continue;
         const detail = all('[data-test-id="body"],[data-test-id="collapsed-details"]', card).map(text).join('\n');
         // A native display title such as "write stdin" is not the machine tool
         // "write". Only a complete single-token detail can override the exact
         // permission title; otherwise policy checks that whole title below.
         const machine = /(?:^|\n)[ \t]*Tool:[ \t]*([a-z][a-z0-9_]{0,79})[ \t]*(?=\r?\n|$)/.exec(detail)?.[1] || null;
-        cards.push({ node: card, lines: [title[0]], allow: enabled(allow), tool: title[1], machineTool: machine,
-          connector: title[2], allowButton: allow, denyButton: deny[0] });
+        cards.push({ node: card, lines: [title[0]], allow: enabled(allow[0]), tool: title[1], machineTool: machine,
+          connector: title[2], allowButton: allow[0], alwaysButton: always[0], denyButton: deny[0] });
       }
-      const uniqueCards = cards.filter((card, at) => cards.findIndex(other => other.node === card.node) === at);
-      return uniqueCards;
+      return cards;
     }, []);
   }
   const approvalCard = () => { const cards = approvalCards(); return cards.length === 1 ? cards[0] : null; };
@@ -1546,10 +1564,10 @@ var CLF_DOM = (() => {
   document.addEventListener('click', function noteNativeApprovalDecision(event) {
     if (!event.isTrusted) return;
     const button = event.target?.closest?.('button');
-    const card = approvalCards().find(card => card.allowButton === button || card.denyButton === button);
+    const card = approvalCards().find(card => card.allowButton === button || card.alwaysButton === button || card.denyButton === button);
     if (!card || !enabled(button) || approvalClicks.has(card.node) || approvalDecisionRecorded(card)) return;
     approvalClicks.add(card.node);
-    expectApprovalReply(card, card.allowButton === button ? 'allow' : 'deny');
+    expectApprovalReply(card, card.alwaysButton === button ? 'always' : card.allowButton === button ? 'allow' : 'deny');
   }, true);
   function clickApprovalCard(expected, choice) {
     const card = approvalCards().find(card => card.node === expected.node);
@@ -1586,7 +1604,10 @@ var CLF_DOM = (() => {
       let clicked = false;
       for (const card of cards) {
       if (!card.allow || approvalClicks.has(card.node) || approvalDecisionRecorded(card) || !card.node.isConnected || conversationId() !== id) continue;
-      const binding = await bindingFor(id, () => conversationId() === id && card.node.isConnected);
+      // Reading approval policy cannot create or replace the task's credential.
+      const route = location.href;
+      const binding = await bindingResolver?.(id, null, null, null, null, true);
+      if (binding?.conversation_id !== id || location.href !== route || !card.node.isConnected) continue;
       const ownedNames = Array.isArray(binding?.connector_names) ? binding.connector_names : [binding?.connector_name];
       const matches = ownedNames.filter(name => name === card.connector);
       const configuredName = matches.length === 1 ? matches[0] : null;
@@ -1613,7 +1634,7 @@ var CLF_DOM = (() => {
     return approvalFlight;
   }
   const pendingApprovalIn = root => all('remy-confirmation-card button', root).some(button =>
-    enabled(button) && /^(?:Allow|Allow once|Deny)$/i.test(text(button)));
+    enabled(button) && /^(?:Allow|Allow once|Always allow|Deny)$/i.test(compact(text(button))));
   const approvalWaiting = () => pendingApprovalIn(document);
   const approvalOnlyResponse = node => {
     if (!node?.querySelector('remy-confirmation-card')) return false;
@@ -1960,15 +1981,15 @@ var CLF_DOM = (() => {
     };
     if (!current() || (effort != null && !['low', 'medium', 'high'].includes(effort))) return refuse('request-unavailable');
     const requestedEffort = effort ?? null;
-    if (!model && !requestedEffort) return true;
-    // The fresh native editor can become writable before its model control is
-    // mounted/readable, especially on a cold or slow account load. Allow up to
-    // thirty seconds under the original claim and exact draft lease;
-    // observing that later control grants no authority to replace either one.
-    let picker = await waitFor(() => {
+    if ((!model || model === 'gemini-current') && !requestedEffort) return true;
+    // Share one preparation deadline between mounting the picker, selecting a
+    // mode/effort and reading back its checked row.
+    const deadline = Date.now() + 15000;
+    const waitSelection = (read, owns, limit = 5000) => waitFor(read, owns, Math.max(0, Math.min(limit, deadline - Date.now())));
+    let picker = await waitSelection(() => {
       const candidate = pickerButton();
       return enabled(candidate) && visibleModelSelection()?.model ? candidate : null;
-    }, () => initial.ownsDraft() && !generating(), 30_000);
+    }, () => initial.ownsDraft() && !generating(), 15000);
     if (!picker) return refuse('picker-not-ready');
     let choiceClicked = false, pickerRebound = false, closingConfirmedId = null, confirmedId = null, confirmedChoice = null, provedPicker = null;
     const surface = { current: () => {
@@ -1988,13 +2009,12 @@ var CLF_DOM = (() => {
       return true;
     } };
     if (!surface.current()) return refuse('picker-changed', surface);
-    if (model === 'gemini-current' && !requestedEffort) return true;
     let owned = nativeModelRows().length === 0;
     if (owned) picker.click();
     let captionEffort = null;
     const captionCurrent = choice => modelPickerLaneCurrent(picker, choice, captionEffort);
     const proveSelected = async choice => {
-      if (!await waitFor(() => nativeModelMenu()?.some(row => row.id === choice.id && row.selected), surface.current, 5000)) return false;
+      if (!await waitSelection(() => nativeModelMenu()?.some(row => row.id === choice.id && row.selected), surface.current)) return false;
       if (captionCurrent(choice)) return true;
       // The native caption can combine the model and its thinking level, e.g.
       // "Flash High". Only a checked row in this model's own submenu can prove
@@ -2004,12 +2024,12 @@ var CLF_DOM = (() => {
       if (!thinking || !surface.current()) return false;
       captionEffort = thinking.selected;
       if (!nativeModelRows().length) { picker.click(); owned = true; }
-      return Boolean(await waitFor(() => nativeModelMenu()?.some(row => row.id === choice.id && row.selected) &&
-        captionCurrent(choice), surface.current, 5000));
+      return Boolean(await waitSelection(() => nativeModelMenu()?.some(row => row.id === choice.id && row.selected) &&
+        captionCurrent(choice), surface.current));
     };
     let confirmEffort = async () => !requestedEffort;
     try {
-      const rows = await waitFor(nativeModelMenu, surface.current, 5000);
+      const rows = await waitSelection(nativeModelMenu, surface.current);
       const normalizeIdentity = value => compact(value).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}.]/gu, '');
       const exact = rows?.filter(row => row.id === nativeModeId(model)) || [];
       const labelIdentity = normalizeIdentity(modelLabel || model);
@@ -2025,23 +2045,23 @@ var CLF_DOM = (() => {
         let thinkingOwned = trigger.getAttribute('aria-expanded') !== 'true';
         if (thinkingOwned) trigger.click();
         try {
-          const rows = await waitFor(() => nativeThinkingMenu(trigger), surface.current, 5000);
+          const rows = await waitSelection(() => nativeThinkingMenu(trigger), surface.current);
           const choice = rows?.find(row => row.id === requestedEffort);
           if (!choice || !surface.current()) return false;
           if (!choice.selected) {
             choiceClicked = true; choice.node.click();
-            const changed = await waitFor(() => !nativeThinkingMenu(trigger) || nativeThinkingMenu(trigger)?.some(row => row.id === requestedEffort && row.selected),
-              surface.current, 5000);
-            if (!changed || !await waitFor(() => picker.isConnected && pickerButton() === picker && enabled(picker), surface.current, 5000)) return false;
+            const changed = await waitSelection(() => picker.isConnected && pickerButton() === picker && enabled(picker) &&
+              (!nativeThinkingMenu(trigger) || nativeThinkingMenu(trigger)?.some(row => row.id === requestedEffort && row.selected)), surface.current);
+            if (!changed) return false;
             if (!nativeModelRows().length) { picker.click(); owned = true; }
-            if (!await waitFor(() => nativeModelMenu()?.some(row => row.id === target.id && row.selected) &&
-                modelPickerLaneCurrent(picker, target, requestedEffort), surface.current, 5000)) return false;
+            if (!await waitSelection(() => nativeModelMenu()?.some(row => row.id === target.id && row.selected) &&
+                modelPickerLaneCurrent(picker, target, requestedEffort), surface.current)) return false;
             trigger = nativeThinkingTrigger();
             if (!trigger) return false;
             if (trigger.getAttribute('aria-expanded') !== 'true') { trigger.click(); thinkingOwned = true; }
           }
-          const proven = Boolean(await waitFor(() => nativeThinkingMenu(trigger)?.some(row => row.id === requestedEffort && row.selected) &&
-            nativeModelMenu()?.some(row => row.id === target.id && row.selected) && modelPickerLaneCurrent(picker, target, requestedEffort), surface.current, 5000));
+          const proven = Boolean(await waitSelection(() => nativeThinkingMenu(trigger)?.some(row => row.id === requestedEffort && row.selected) &&
+            nativeModelMenu()?.some(row => row.id === target.id && row.selected) && modelPickerLaneCurrent(picker, target, requestedEffort), surface.current));
           if (proven) { provedPicker = picker; captionEffort = requestedEffort; }
           return proven;
         } finally {
@@ -2060,8 +2080,8 @@ var CLF_DOM = (() => {
       choiceClicked = true; target.node.click();
       // The closed trigger says only Gemini/Flash, while native choices have
       // distinct versions. Reopen and prove the actual selected mode ID.
-      const changed = await waitFor(() => picker.isConnected && pickerButton() === picker &&
-        (nativeModelRows().length === 0 || nativeModelMenu()?.some(row => row.id === target.id && row.selected)), surface.current, 5000);
+      const changed = await waitSelection(() => picker.isConnected && pickerButton() === picker &&
+        (nativeModelRows().length === 0 || nativeModelMenu()?.some(row => row.id === target.id && row.selected)), surface.current);
       if (!changed || !surface.current()) return refuse('choice-did-not-change', surface);
       if (!nativeModelRows().length) { picker.click(); owned = true; }
       const selected = await proveSelected(target);

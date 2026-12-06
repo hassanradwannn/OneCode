@@ -4,7 +4,7 @@ import { toolSchema, toolSchemaJson } from '../mcp/tool-declarations.js';
 import { mcpProvider } from '../mcp/provider-context.js';
 
 const routingProperties = {
-  conversation_id: { type: 'string', pattern: '^[a-f0-9]{16}$', description: 'Gemini conversation id supplied by this app in the current user turn.' },
+  conversation_id: { type: 'string', pattern: '^[a-f0-9]{16}$', description: 'Exact OneCode routing value supplied in the current task. Copy it verbatim.' },
   session_key: { type: 'string', pattern: '^sk-gemini-session-[A-Za-z0-9_-]{43}$', description: 'Local session capability supplied with that conversation id. Never invent, print or reuse another chat\'s key.' }
 };
 

@@ -171,7 +171,7 @@ const MODEL_REQUEST_TIMEOUT_MS = 190_000;
 /** The reason a deadline aborts with, so it is a fact the caller can act on rather than prose. */
 const TIMED_OUT = 'the app took too long to answer';
 /** Bumped only when the request/response shape changes; the app compares it. */
-const BRIDGE_PROTOCOL = 22;
+const BRIDGE_PROTOCOL = 23;
 /** Browser-owned presentation preferences also exposed by the popup. */
 const RENDER_STREAM_KEY = 'renderStreamEnabled';
 const SHOW_TIMES_KEY = 'showStreamTimes';
@@ -4749,18 +4749,23 @@ function rememberGeminiCommandDocument(id, client, source) {
 /** MessageSender URLs can retain /app across Gemini's SPA warm-up. Chrome's
  * current tab plus an injection into the exact authenticated document prove
  * the live top frame. A replacement document cannot answer this target. */
-async function currentGeminiDocument(source, id) {
+async function currentGeminiDocument(source, id, openingId = null) {
   if (!ownsDocument(source)) return false;
+  const matches = value => {
+    if (id) return conversationFromUrl(value) === id && providerForUrl(value) === 'gemini';
+    try { return warmupMarker(value, 'input', openingId) && /^(?:\/u\/\d+)?\/app\/?$/.test(new URL(value).pathname); }
+    catch { return false; }
+  };
   const tab = await chrome.tabs.get(source.tab).catch(() => null);
-  if (!ownsDocument(source) || tab?.pendingUrl || conversationFromUrl(tab?.url) !== id) return false;
+  if (!ownsDocument(source) || tab?.pendingUrl || !matches(tab?.url)) return false;
   const frames = await chrome.scripting.executeScript({
     target: { tabId: source.tab, documentIds: [source.documentId] },
     func: () => location.href
   }).catch(() => []);
   if (!ownsDocument(source) || frames.length !== 1 || frames[0].frameId !== 0 ||
-      frames[0].documentId !== source.documentId || conversationFromUrl(frames[0].result) !== id) return false;
+      frames[0].documentId !== source.documentId || !matches(frames[0].result)) return false;
   const latest = await chrome.tabs.get(source.tab).catch(() => null);
-  return ownsDocument(source) && !latest?.pendingUrl && conversationFromUrl(latest?.url) === id;
+  return ownsDocument(source) && !latest?.pendingUrl && matches(latest?.url);
 }
 
 // Display-only native control receipts. No body text, credentials, permission or
@@ -4790,7 +4795,7 @@ async function geminiApprovalReceipts(message, _sender, source) {
   if (!scope) return { ok: false, error: 'conversation_changed' };
   const valid = row => row?.provider === 'gemini' && typeof row.scope === 'string' &&
     /^(?:\/u\/\d+)?\/app\/[0-9a-f]{16}$/.test(row.scope) && /^[0-9a-f]{16}$/.test(row.sourceId) &&
-    /^[0-9a-f]{16}$/.test(row.replyId) && row.sourceId !== row.replyId && /^(Allow|Deny)$/.test(row.decision);
+    /^[0-9a-f]{16}$/.test(row.replyId) && row.sourceId !== row.replyId && /^(Allow|Allow once|Always allow|Deny)$/.test(row.decision);
   if (message.receipts !== undefined && (!Array.isArray(message.receipts) || message.receipts.length > 2000 ||
       message.receipts.some(row => !valid({ ...row, provider: 'gemini', scope })))) return { ok: false, error: 'invalid_receipt' };
   const operation = geminiApprovalWrites.catch(() => undefined).then(async () => {
@@ -5011,17 +5016,20 @@ const HANDLERS = {
   /** Only Chrome's current Gemini document may request its scoped MCP credential. */
   async gemini_binding(message, sender, source) {
     const id = cleanConversationId(message.conversation_id);
+    const openingId = message.conversation_id === null && message.opening?.id === message.input?.id ? message.opening?.id : null;
+    const policyOnly = message.policy_only === true;
     let senderOrigin = null;
     try { senderOrigin = new URL(sender?.url).origin; } catch { /* Invalid sender cannot bind. */ }
-    if (!ownsDocument(source) || !id || senderOrigin !== 'https://gemini.google.com') return { ok: false, error: 'conversation_mismatch' };
-    if (!await currentGeminiDocument(source, id))
+    if (!ownsDocument(source) || (!id && !openingId) || senderOrigin !== 'https://gemini.google.com') return { ok: false, error: 'conversation_mismatch' };
+    if (!await currentGeminiDocument(source, id, openingId))
       return { ok: false, error: 'conversation_changed' };
     let opening = null;
     let command = null;
     let input = null;
     let goal = null;
     let inputCurrent = () => true;
-    if (((message.opening !== undefined || message.input !== undefined) && message.command !== undefined) ||
+    if ((policyOnly && (!id || message.opening || message.input || message.command || message.goal)) ||
+        ((message.opening !== undefined || message.input !== undefined) && message.command !== undefined) ||
         (message.goal !== undefined && (message.opening !== undefined || message.input !== undefined || message.command !== undefined)))
       return { ok: false, error: 'binding_claim_ambiguous' };
     if (message.goal !== undefined) {
@@ -5058,8 +5066,9 @@ const HANDLERS = {
       command = { id: claim.id, client: claim.client, tab_id: source.tab, document_id: source.documentId };
     }
     const result = await call('/gemini/binding', { method: 'POST', body: JSON.stringify({ conversation_id: id,
-      ...(opening ? { opening } : {}), ...(command ? { command } : {}), ...(input ? { input } : {}), ...(goal ? { goal } : {}) }) });
-    if (!await currentGeminiDocument(source, id))
+      ...(opening ? { opening } : {}), ...(command ? { command } : {}), ...(input ? { input } : {}), ...(goal ? { goal } : {}),
+      ...(policyOnly ? { policy_only: true } : {}) }) });
+    if (!await currentGeminiDocument(source, id, openingId))
       return { ok: false, error: 'conversation_changed' };
     if (!inputCurrent()) return { ok: false, error: 'input_claim_mismatch' };
     return result;
@@ -5202,8 +5211,12 @@ const HANDLERS = {
       return ackDesktopInput(id, owner, conversationId, message.messageId);
     }
     if (message.fail === true && message.detail === 'send-withdrawn-before-click') {
-      if (!conversationId || providerForUrl(tab.url) !== 'gemini' || tab.pendingUrl || !ownsDocument(source))
+      const held = inputOpenings[id];
+      if (providerForUrl(tab.url) !== 'gemini' || tab.pendingUrl || !ownsDocument(source) ||
+          (!conversationId && (held?.inputOwner !== owner || held.inputDocumentId !== source.documentId ||
+            !await currentGeminiDocument(source, null, id))))
         return { ok: false, error: 'stale_send_receipt' };
+      if (!conversationId) return call('/input/fail', { method: 'POST', body: JSON.stringify({ id, owner, conversationId, detail: message.detail }) });
       return ackDesktopInput(id, owner, conversationId, undefined, true);
     }
     if (typeof message.attachmentId === 'string') {
@@ -6420,7 +6433,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 165;
+const PAGE_RECORDER_VERSION = 166;
 
 let deferredRecoveryWork = null;
 

@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 165;
+  const RECORDER_VERSION = 166;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -321,6 +321,7 @@
   let epoch = 0;
   let warmupStartupPending = false;
   let warmupOpeningStartup = null;
+  let geminiOpeningAwaitingAck = false;
 
   /**
    * Messages already reported from this page load — each as an id *and what it said*.
@@ -3207,6 +3208,7 @@
   let observedRoute = null;
   function observe() {
     if (CLF_DOM.provider === 'gemini' && CLF_DOM.warmupRecoveryPending?.()) return;
+    if (geminiOpeningAwaitingAck) return;
     if (warmupOpeningStartup && Date.now() >= warmupOpeningStartup.recovery.expiresAt) {
       warmupOpeningStartup = null; warmupStartupPending = false;
       if (!commandAttempt) commandJournalGate = false;
@@ -13189,9 +13191,10 @@
   }, () => { if (alive) observe(); });
 
   // The adapter asks the authenticated extension worker, never the page or remote host.
-  if (CLF_DOM.provider === 'gemini') CLF_DOM.setBindingResolver(async (id, opening, command, input, goal) => {
+  if (CLF_DOM.provider === 'gemini') CLF_DOM.setBindingResolver(async (id, opening, command, input, goal, policyOnly) => {
     const reply = await ask({ type: 'gemini_binding', conversation_id: id,
-      ...(opening ? { opening } : {}), ...(command ? { command } : {}), ...(input ? { input } : {}), ...(goal ? { goal } : {}) });
+      ...(opening ? { opening } : {}), ...(command ? { command } : {}), ...(input ? { input } : {}), ...(goal ? { goal } : {}),
+      ...(policyOnly ? { policy_only: true } : {}) });
     if (reply?.ok === true) {
       if (warmupOpeningStartup && warmupOpeningStartup.id === opening?.id && warmupOpeningStartup.owner === opening?.owner &&
           sameWarmupRecovery(warmupOpeningStartup.recovery, opening.warmupRecovery)) {
@@ -15624,9 +15627,8 @@
           "Attachment upload was not confirmed. Check the unsent draft and any file error in the provider before trying again."
         ), attachmentFailure || undefined);
       };
-      // Read Gemini's attachment bytes after binding. A recovered warm-up
-      // already has a native route while the opening's durable claim is still
-      // unbound. The attachment endpoint requires those identities to agree.
+      // Read Gemini attachments after binding. The endpoint requires the
+      // same route as the durable claim, including a fresh route-less opening.
       const deferNativeAttachments = CLF_DOM.provider === 'gemini' && Boolean(input.images?.length || input.attachments?.length);
       let nativeAttachmentAttempted = false;
       const prepareAttachments = deferNativeAttachments ? async sendCurrent => {
@@ -15893,7 +15895,7 @@
         for (const row of frame.messages || []) if (row.role === 'user' && row.stable === true) receiptPriorSnapshot.add(row.rawMessageId || row.messageId);
       rememberUserSend();
       sourcePreparedReceipt = userSendReceipt;
-      if (CLF_DOM.provider === 'chatgpt' && sourcePreparedReceipt) sourcePreparedReceipt.deferTurnUntilAck = true;
+      if (sourcePreparedReceipt && (CLF_DOM.provider === 'chatgpt' || CLF_DOM.provider === 'gemini')) sourcePreparedReceipt.deferTurnUntilAck = true;
       const submittedText = sendText(CLF_DOM.composerAuthoredText());
       const nativeAliasAtReceipt = (user, conversation) => {
         const section = sectionOf(user.node) || user.node, frame = fiberTurnForNode(user.node) || fiberTurnForNode(section);
@@ -15908,7 +15910,8 @@
         desktopDecision = decision;
       }
       // The legacy wire field also binds unfiled reserved openings before recorder evidence.
-      if (input.opening || input.projectId) desktopProjectInput = { id: input.id, owner: input.owner };
+      const directGeminiOpening = CLF_DOM.provider === 'gemini' && !target && input.opening && !warmupRecovery && !temporary;
+      if ((input.opening || input.projectId) && !directGeminiOpening) desktopProjectInput = { id: input.id, owner: input.owner };
       // ChatGPT can start returning a reply and calling Core before its page model
       // exposes the submitted question. Its accepted text echo can prove the same
       // authorized click without waiting for the rendered question to hydrate.
@@ -15969,7 +15972,7 @@
             section: sectionOf(user.node) || user.node, nativeFrameReceipt: true, nativeAlias: nativeAliasAtReceipt(user, conversation) } };
           return true;
         }
-        const users = CLF_DOM.messages().filter(row => row.role === 'user');
+        const users = (CLF_DOM.provider === 'gemini' ? CLF_DOM.turns() : CLF_DOM.messages()).filter(row => row.role === 'user');
         if ((!target && users.length !== 1) || users.at(-1)?.id !== user.id || user.id === previousUserId || !matchesSubmittedBootstrap(user, submittedText)) return false;
         // Freeze identity and its exact section while native Send holds the row.
         // A later explicit Steer may retain this node after its user slot unmounts.
@@ -15982,7 +15985,7 @@
       requiresCoreMention() ? currentCoreMention() : null,
       since => acceptedUserSince(since, submittedDigest) || sentRequestSince(since, forEpoch), !!message.directTurn, draft, prepareAttachments,
       input.coreMention === false && !input.recovery && !agent,
-      () => { sendAttempted = true; },
+      () => { sendAttempted = true; if (directGeminiOpening) geminiOpeningAwaitingAck = true; },
       requiresCoreMention(), priorUserIdsForNode, nativeUserReceipts, input.model, input.reasoningEffort,
       CLF_DOM.provider === 'chatgpt' && input.opening && !target && !temporary && !input.images?.length && !input.attachments?.length
         ? async (action, current) => {
@@ -16025,7 +16028,7 @@
           // Proof that the click did not deliver: ChatGPT left this exact text in its composer and
           // showed no new user message. Clearing that exact draft lets the app send it once more;
           // anything less certain stays an unconfirmed send that is never replayed (#821).
-          if (CLF_DOM.provider !== 'claude' && onTarget() && sendText(CLF_DOM.composer()?.textContent) === submittedText &&
+          if (CLF_DOM.provider === 'chatgpt' && onTarget() && sendText(CLF_DOM.composer()?.textContent) === submittedText &&
               CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id === previousUserId) {
             let cleared = false;
             try { cleared = await draft.clear(); } catch { /* An unclearable draft is no proof. */ }
@@ -16063,7 +16066,6 @@
       // Native Send listeners refresh the receipt; pin only that witnessed object.
       const witnessedSendReceipt = userSendReceipt;
       const deliveredConversation = receipt.conversation;
-      let waitedForReceiptIdentity = false;
       sent = true;
       if (decision) {
         decision.messageId = receipt.user.id;
@@ -16089,33 +16091,19 @@
       if (temporary) rememberServedPlanner(message.id, input.owner);
         completeDesktopDecision();
       }
-      if (CLF_DOM.provider === 'gemini' && !temporary) {
-        // A hidden page's ordinary transcript timer can run after Gemini's
-        // first tools. Publish the real accepted question through the normal
-        // recorder now, while this Send still holds its exact native receipt.
-        // This neither mints a separate turn nor assigns an earlier call to it.
-        const ownsAcceptedQuestion = () => sendingTarget() &&
-          CLF_DOM.conversationId() === deliveredConversation &&
-          CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id === receipt.user.id;
-        if (ownsAcceptedQuestion()) {
-          observe();
-          if (resumeIdentityPending && ownsAcceptedQuestion()) {
-            // Keep the existing history/adoption gate. Its answer may be in
-            // flight from warm-up; a receipt never licenses reading history
-            // before that answer. Expiry still ACKs the already witnessed Send.
-            void pullActivity();
-            waitedForReceiptIdentity = true;
-            await waitPageView(() => !resumeIdentityPending, ownsAcceptedQuestion, 5000, 200);
-          }
-          if (!resumeIdentityPending && ownsAcceptedQuestion()) {
-            observe();
-            await flush();
-          }
-        }
-      }
       // The claim remains inert if this ACK is lost; no duplicate send after a reload.
       const acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ack: true });
       const accepted = acknowledged?.data?.ok === true;
+      if (directGeminiOpening) {
+        geminiOpeningAwaitingAck = false;
+        // This page's only exact question was durably acknowledged into its
+        // reserved session. It can start recording without an idle history poll.
+        if (accepted && sendingTarget()) {
+          conversationId = deliveredConversation;
+          resumeIdentityPending = false;
+          void bindConversation(deliveredConversation);
+        }
+      }
       if (accepted) intakeStage('acknowledged');
       if (accepted && CLF_DOM.provider === 'claude' && !temporary && sendingTarget()) {
         // Delivery is already committed. A slow transcript flush cannot hold
@@ -16180,7 +16168,7 @@
           // first makes its own Fiber observation wait on the gate it releases.
           // The ordinary observer still requires the exact native message.
           observe();
-          if (resumeIdentityPending && !waitedForReceiptIdentity && sendingTarget()) {
+          if (resumeIdentityPending && sendingTarget()) {
             void pullActivity();
             await waitPageView(() => !resumeIdentityPending, () => sendingTarget() &&
               CLF_DOM.conversationId() === deliveredConversation, 5000, 200);
@@ -16204,6 +16192,7 @@
       }
       return accepted;
     } finally {
+      geminiOpeningAwaitingAck = false;
       if (claimedSilence && !sendAttempted) {
         await ask({ type: 'desktop_input', id: claimedSilence.id, owner: claimedSilence.owner, fail: true,
           error: 'After-turn pickup was withdrawn before Send.', detail: withdrawReason ?? undefined }).catch(() => undefined);

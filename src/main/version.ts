@@ -12,7 +12,7 @@
  * extension does nothing" into a diagnosable mismatch.
  */
 
-export const APP_VERSION = '1.5.5';
+export const APP_VERSION = '1.5.6';
 
 /**
  * Standalone extension recovery must stay on the app's own release. Using GitHub's moving
@@ -86,4 +86,6 @@ export function extensionDownloadUrl(_version = APP_VERSION): string {
 // same visible model after the provider rotates an opaque execution id.
 // Ordered native history also retains its exact later question so old backfill
 // cannot replace the current task merely by receiving a newer journal sequence.
-export const BRIDGE_PROTOCOL = 22;
+// 23 – a Gemini opening may request a task credential without a native route.
+// Approval policy reads use the same endpoint without issuing a credential.
+export const BRIDGE_PROTOCOL = 23;

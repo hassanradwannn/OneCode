@@ -1,6 +1,6 @@
 import { apiTurnStatus, apiActivity, type ApiActivity } from './api/activity.js';
 import { normalizeProviderUsageLimit } from '../shared/session.js';
-import { ensureGeminiBinding, prepareGeminiCommandBinding, prepareGeminiInputBinding, prepareGeminiGoalBinding, prepareGeminiHandoffBinding, validateGeminiBindingEvidence, GeminiBindingError, type GeminiBindingCommand, type GeminiBindingCredential, type GeminiBindingEvidence } from './gemini/bindings.js';
+import { ensureGeminiBinding, prepareGeminiCommandBinding, prepareGeminiInputBinding, prepareGeminiOpeningBinding, prepareGeminiGoalBinding, prepareGeminiHandoffBinding, validateGeminiBindingEvidence, GeminiBindingError, type GeminiBindingCommand, type GeminiBindingCredential, type GeminiBindingEvidence } from './gemini/bindings.js';
 import { z } from 'zod';
 import { hasCurrentLocalBinding, localBindingInstructions, usesLocalTaskCapability, type LocalBindingStatus, type LocalCapabilityProvider } from './session/local-binding.js';
 import { optionalNativeSkillGuidance, nativeSkillDelivery, type NativeSkillDelivery } from './session/native-skill.js';
@@ -3129,8 +3129,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   }
   if (route === '/gemini/binding' && req.method === 'POST') {
     const body = await readBody(req, 2048) as Record<string, unknown>;
-    if (!body || typeof body.conversation_id !== 'string' || !/^[a-f0-9]{16}$/.test(body.conversation_id) ||
-        Object.keys(body).some(key => !['conversation_id', 'opening', 'command', 'input', 'goal'].includes(key)) ||
+    if (!body || (body.conversation_id !== null && (typeof body.conversation_id !== 'string' || !/^[a-f0-9]{16}$/.test(body.conversation_id))) ||
+        (body.conversation_id === null && (!body.input || body.opening === undefined || body.command !== undefined || body.goal !== undefined)) ||
+        Object.keys(body).some(key => !['conversation_id', 'opening', 'command', 'input', 'goal', 'policy_only'].includes(key)) ||
+        (body.policy_only !== undefined && (body.policy_only !== true || typeof body.conversation_id !== 'string' || Object.keys(body).length !== 2)) ||
         (body.command !== undefined && (body.opening !== undefined || body.input !== undefined || body.goal !== undefined)) ||
         (body.goal !== undefined && (body.opening !== undefined || body.input !== undefined))) return json(res, 400, { error: 'invalid_gemini_binding_request' }, origin);
     try {
@@ -3165,11 +3167,23 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             !/^\d+$/.test(opening.owner.slice(prefix.length))) {
           return json(res, 409, { error: 'gemini_opening_not_owned' }, origin);
         }
-        reservedSession = await bindGeminiOpeningInput(opening.id, opening.owner, body.conversation_id) ?? undefined;
-        if (!reservedSession) return json(res, 409, { error: 'gemini_opening_not_owned' }, origin);
+        if (body.conversation_id !== null) {
+          reservedSession = await bindGeminiOpeningInput(opening.id, opening.owner, body.conversation_id) ?? undefined;
+          if (!reservedSession) return json(res, 409, { error: 'gemini_opening_not_owned' }, origin);
+        }
       }
-      let binding: GeminiBindingCredential;
-      if (body.command !== undefined) {
+      let binding: GeminiBindingCredential | undefined;
+      if (body.policy_only === true) {
+        // Approval UI needs the enabled connector policy, never a new grant.
+        const id = body.conversation_id as string;
+        if (isChatBlocked(id) || await conversationWasSuperseded(id) || !await findSessionByConversation(id, { requireUnique: true }))
+          return json(res, 409, { error: 'GEMINI_SESSION_NOT_ATTACHED' }, origin);
+      } else if (body.conversation_id === null) {
+        const browser = browserOf(req);
+        const claim = browser && input && await prepareGeminiInputClaim(input.id as string, input.owner as string, null, browser);
+        if (!claim) return json(res, 409, { error: 'gemini_input_not_owned' }, origin);
+        binding = await prepareGeminiOpeningBinding(claim.sessionId, claim.input);
+      } else if (body.command !== undefined) {
         const proof = body.command as Record<string, unknown>;
         if (!proof || typeof proof !== 'object' || Array.isArray(proof) ||
             Object.keys(proof).some(key => !['id', 'client', 'tab_id', 'document_id'].includes(key)) ||
@@ -3207,7 +3221,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const titles: Record<string, string> = { plugins: 'External MCP plugins', read: 'Read files and folders', find: 'Find files or text', exec: 'Run JavaScript', agents: 'Multi-agent run', usage: 'Usage and limits' };
       const toolLabels = (list: string[]) => [...new Set(list.flatMap(tool => [tool, tool.replaceAll('_', ' '),
         ...(titles[tool] ? [titles[tool]] : []), ...(toolDeclarationTitle(tool) ? [toolDeclarationTitle(tool)!] : [])]))];
-      return json(res, 200, { ...binding, connector_name: names.core,
+      return json(res, 200, { ...(binding ?? { conversation_id: body.conversation_id }), connector_name: names.core,
         connector_names: surfaces.map(surface => names[surface.id]),
         enabled_tools: toolLabels(tools),
         enabled_tools_by_connector: Object.fromEntries(surfaces.map(surface => [names[surface.id], toolLabels(surface.tools)])),
@@ -3692,6 +3706,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
       if (route === '/input/answer') return json(res, 200, { ok: typeof body.response === 'string' && await completeBrowserDecision(body.id, body.owner, body.response, deliveredConversation) }, origin);
       const browser = browserOf(req);
+      if (entry.opening && entry.chatProvider === 'gemini' && !entry.conversationId &&
+          (!browser || entry.claimedBrowser !== browser || !deliveredConversation ||
+           !isProviderNativeQuestionId('gemini', deliveredConversation, body.messageId)))
+        return json(res, 409, { error: 'gemini_opening_receipt_not_owned' }, origin);
       const acknowledged = await acknowledgeBrowserInput(body.id, body.owner, deliveredConversation,
         typeof body.messageId === 'string' ? body.messageId : undefined,
         deliveredConversation ? () => confirmSelectedChatReadinessFromDelivery(

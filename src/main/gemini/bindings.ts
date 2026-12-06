@@ -33,6 +33,8 @@ export interface GeminiInputTurn { inputId: string; messageId: string; historySe
 interface BindingRow {
   id: string;
   conversationId: string;
+  /** Opaque routing value printed in a fresh task before Gemini assigns its native ID. */
+  openingRoute?: string;
   sessionId: string;
   keyHash: string;
   issuedAt: number;
@@ -94,6 +96,8 @@ function validRow(value: unknown, legacy = false): value is BindingRow {
   const row = value as BindingRow;
   return typeof row.id === 'string' && /^[a-f0-9-]{36}$/.test(row.id) &&
     typeof row.conversationId === 'string' && CONVERSATION.test(row.conversationId) &&
+    (row.openingRoute === undefined || (!legacy && !!row.input && CONVERSATION.test(row.openingRoute) &&
+      (row.inputTurn ? row.role !== 'pending' : row.role === 'pending' && row.conversationId === row.openingRoute))) &&
     typeof row.sessionId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(row.sessionId) &&
     typeof row.keyHash === 'string' && HASH.test(row.keyHash) &&
     Number.isSafeInteger(row.issuedAt) && row.issuedAt > 0 &&
@@ -258,7 +262,7 @@ async function persist(next: Map<string, BindingRow>): Promise<void> {
 }
 
 function conversationRow(conversationId: string, role?: BindingRow['role']): BindingRow | undefined {
-  return [...rows.values()].find(row => row.conversationId === conversationId && row.role === role);
+  return [...rows.values()].find(row => row.conversationId === conversationId && row.role === role && (!row.openingRoute || row.inputTurn));
 }
 function retireCurrent(next: Map<string, BindingRow>, conversationId: string): void {
   for (const row of next.values()) if (row.conversationId === conversationId && row.role === undefined)
@@ -367,6 +371,33 @@ export function prepareGeminiInputBinding(conversationId: string, sessionId: str
   input: GeminiBindingInput): Promise<GeminiBindingCredential> {
   return issue(conversationId, sessionId, false, undefined, input);
 }
+/** Issue into the same hash-only ledger before the authorized task creates a native chat. */
+export async function prepareGeminiOpeningBinding(sessionId: string, input: GeminiBindingInput): Promise<GeminiBindingCredential> {
+  await ensureGeminiBindingsReady();
+  return serialized(async () => {
+    const { geminiOpeningInputRoute } = await import('../session/input.js');
+    if (await geminiOpeningInputRoute(input, sessionId) !== null) fail('GEMINI_INPUT_NOT_OWNED');
+    const next = new Map(rows);
+    for (const row of next.values()) {
+      if (!row.openingRoute || row.inputTurn || !row.input) continue;
+      if (row.input.id === input.id && row.input.owner === input.owner && row.input.offeredAt === input.offeredAt &&
+          row.sessionId === sessionId && !row.revoked) {
+        const cached = issuedKeys.get(row.id);
+        if (cached) return { conversation_id: row.openingRoute, session_key: cached, session_id: sessionId };
+        next.delete(row.id);
+      } else if (await geminiOpeningInputRoute(row.input, row.sessionId) === false) next.delete(row.id);
+    }
+    let openingRoute: string;
+    do { openingRoute = randomBytes(8).toString('hex'); }
+    while ([...rows.values()].some(row => row.openingRoute === openingRoute || row.conversationId === openingRoute));
+    const key = `sk-gemini-session-${randomBytes(32).toString('base64url')}`;
+    const row: BindingRow = { id: randomUUID(), conversationId: openingRoute, openingRoute, sessionId, keyHash: hash(key).toString('hex'),
+      issuedAt: Date.now(), revoked: false, input, role: 'pending' };
+    await persist(next.set(row.id, row));
+    issuedKeys.set(row.id, key);
+    return { conversation_id: openingRoute, session_key: key, session_id: sessionId };
+  });
+}
 export function prepareGeminiGoalBinding(conversationId: string, sessionId: string,
   goal: GeminiBindingGoal): Promise<GeminiBindingCredential> {
   return issue(conversationId, sessionId, false, undefined, undefined, goal);
@@ -399,26 +430,34 @@ const sameInputTurn = (left?: GeminiInputTurn, right?: GeminiInputTurn) =>
 
 async function activateInputBinding(row: BindingRow): Promise<void> {
   if (!(row.input || row.goal) || row.inputTurn) return;
-  const statusFor = async () => row.input
-    ? (await import('../session/input.js')).geminiInputBindingStatus(row.input, row.conversationId, row.sessionId)
-    : (await import('../goal.js')).geminiGoalBindingStatus(row.goal!, row.conversationId, row.sessionId);
+  const statusFor = async () => {
+    if (!row.input) return { conversationId: row.conversationId,
+      status: await (await import('../goal.js')).geminiGoalBindingStatus(row.goal!, row.conversationId, row.sessionId) };
+    const { geminiOpeningInputRoute, geminiInputBindingStatus } = await import('../session/input.js');
+    const conversationId = row.openingRoute ? await geminiOpeningInputRoute(row.input, row.sessionId) : row.conversationId;
+    const status = conversationId ? await geminiInputBindingStatus(row.input, conversationId, row.sessionId) :
+      { state: conversationId === false ? 'invalid' as const : 'pending' as const };
+    return { conversationId, status };
+  };
   const deadline = performance.now() + GEMINI_INPUT_TURN_WAIT_MS;
   for (;;) {
     const current = rows.get(row.id);
     if (current?.id !== row.id || current.revoked) fail('GEMINI_SESSION_NOT_AUTHORIZED');
     if (current.inputTurn) return;
-    const status = await statusFor();
+    const { conversationId, status } = await statusFor();
     if (status.state === 'invalid') fail(row.goal ? 'GEMINI_GOAL_NOT_OWNED' : 'GEMINI_INPUT_NOT_OWNED');
     if (status.state === 'ready') {
       await serialized(async () => {
         const live = rows.get(row.id);
-        if (live?.id !== row.id || live.revoked) fail('GEMINI_SESSION_NOT_AUTHORIZED');
+        if (live?.id !== row.id || live.revoked || live.role === 'receipt') fail('GEMINI_SESSION_NOT_AUTHORIZED');
+        if (live.inputTurn) return;
         const exact = await statusFor();
-        if (exact.state !== 'ready' || !sameInputTurn(exact.turn, status.turn)) fail(row.goal ? 'GEMINI_GOAL_NOT_OWNED' : 'GEMINI_INPUT_NOT_OWNED');
-        await sessionFor(live.conversationId, live.sessionId);
+        if (!conversationId || exact.conversationId !== conversationId || exact.status.state !== 'ready' || !sameInputTurn(exact.status.turn, status.turn))
+          fail(row.goal ? 'GEMINI_GOAL_NOT_OWNED' : 'GEMINI_INPUT_NOT_OWNED');
+        await sessionFor(conversationId, live.sessionId);
         const next = new Map(rows);
-        if (live.role === 'pending') retireCurrent(next, live.conversationId);
-        next.set(live.id, { ...live, role: undefined, inputTurn: { ...exact.turn } });
+        if (live.role === 'pending') retireCurrent(next, conversationId);
+        next.set(live.id, { ...live, conversationId, role: undefined, inputTurn: { ...exact.status.turn } });
         await persist(next);
       });
       return;
@@ -514,7 +553,9 @@ export async function authenticateGeminiBinding(args: unknown): Promise<GeminiBi
   const supplied = hash(key);
   const currentMatches = timingSafeEqual(supplied, current ? Buffer.from(current.keyHash, 'hex') : Buffer.alloc(32));
   const pendingMatches = timingSafeEqual(supplied, pending ? Buffer.from(pending.keyHash, 'hex') : Buffer.alloc(32));
-  const row = currentMatches ? current : pendingMatches ? pending : undefined;
+  const opening = [...rows.values()].find(candidate => candidate.openingRoute === conversationId && candidate.role !== 'receipt');
+  const openingMatches = timingSafeEqual(supplied, opening ? Buffer.from(opening.keyHash, 'hex') : Buffer.alloc(32));
+  const row = currentMatches ? current : pendingMatches ? pending : openingMatches ? opening : undefined;
   if (!row || row.revoked) fail('GEMINI_SESSION_NOT_AUTHORIZED');
   await activateCommandBinding(row);
   await activateInputBinding(row);
@@ -531,7 +572,7 @@ export async function authenticateGeminiBinding(args: unknown): Promise<GeminiBi
     }
   }
   const active = rows.get(row.id);
-  const evidence: GeminiBindingEvidence = { bindingId: row.id, conversationId, sessionId: row.sessionId,
+  const evidence: GeminiBindingEvidence = { bindingId: row.id, conversationId: active?.conversationId ?? conversationId, sessionId: row.sessionId,
     attribution: 'gemini_session_capability', ...(active?.inputTurn ? { inputTurn: { ...active.inputTurn } } : {}), ...(active?.handoff ? { handoff: { ...active.handoff } } : {}) };
   await validateGeminiBindingEvidence(evidence);
   return evidence;
@@ -549,11 +590,12 @@ export async function consumeInheritedGeminiRouting(args: unknown, evidence: Gem
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
   const input = args as Record<string, unknown>;
   if (!Object.hasOwn(input, 'conversation_id') && !Object.hasOwn(input, 'session_key')) return args;
-  if (!evidence || input.conversation_id !== evidence.conversationId || typeof input.session_key !== 'string' || !KEY.test(input.session_key))
+  if (!evidence || typeof input.session_key !== 'string' || !KEY.test(input.session_key))
     fail('GEMINI_NESTED_BINDING_MISMATCH');
   await validateGeminiBindingEvidence(evidence);
   const row = currentRow(evidence);
-  if (!row || !timingSafeEqual(hash(input.session_key), Buffer.from(row.keyHash, 'hex'))) fail('GEMINI_NESTED_BINDING_MISMATCH');
+  if (!row || (input.conversation_id !== evidence.conversationId && (!row.openingRoute || input.conversation_id !== row.openingRoute)) ||
+      !timingSafeEqual(hash(input.session_key), Buffer.from(row.keyHash, 'hex'))) fail('GEMINI_NESTED_BINDING_MISMATCH');
   return stripGeminiRoutingArgs(input);
 }
 

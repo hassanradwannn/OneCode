@@ -2399,12 +2399,14 @@ export function bindGeminiOpeningInput(id: string, owner: string, conversationId
 }
 
 /** The canonical outbox claim is the sole issuer of per-input MCP custody. */
-export function prepareGeminiInputClaim(id: string, owner: string, conversationId: string, browser: string): Promise<{ sessionId: string; input: GeminiBindingInput } | null> {
+export function prepareGeminiInputClaim(id: string, owner: string, conversationId: string | null, browser: string): Promise<{ sessionId: string; input: GeminiBindingInput } | null> {
   return serial(async () => {
     const current = await load(), row = current.find(entry => entry.id === id && entry.owner === owner);
     if (!row?.sessionId || row.claimedBrowser !== browser || row.conversationId !== conversationId ||
         !row.requiresAuthorization || !Number.isFinite(row.offeredAt) || row.purpose === 'decision' ||
-        !['browser', 'sent'].includes(row.state) || companionOf(current, row) || isChatBlocked(conversationId)) return null;
+        !['browser', 'sent'].includes(row.state) || companionOf(current, row)) return null;
+    if (conversationId === null ? !row.opening || row.chatProvider !== 'gemini' || row.state !== 'browser' ||
+        row.sendAuthorizedAt !== undefined || row.warmupRecovery !== undefined : isChatBlocked(conversationId)) return null;
     const session = await getSession(row.sessionId);
     if (session?.conversationId !== conversationId || entries?.find(entry => entry.id === id) !== row) return null;
     return { sessionId: row.sessionId, input: { id, owner, browser, offeredAt: row.offeredAt! } };
@@ -2412,6 +2414,16 @@ export function prepareGeminiInputClaim(id: string, owner: string, conversationI
 }
 
 export type GeminiInputBindingStatus = { state: 'pending' | 'invalid'; accepted?: true } | { state: 'ready'; turn: GeminiInputTurn };
+/** A fresh Gemini task's route comes from its own durable native Send receipt. */
+export async function geminiOpeningInputRoute(proof: GeminiBindingInput, sessionId: string): Promise<string | null | false> {
+  const row = (await load()).find(entry => entry.id === proof.id);
+  if (!row?.opening || row.chatProvider !== 'gemini' || row.sessionId !== sessionId || row.owner !== proof.owner ||
+      row.claimedBrowser !== proof.browser || row.offeredAt !== proof.offeredAt || !row.requiresAuthorization ||
+      row.cancelledByUser || row.warmupRecovery || row.purpose === 'decision') return false;
+  if (row.state === 'browser' || unconfirmedAuthorizedInput(row)) return null;
+  return row.state === 'sent' && row.sendAuthorizedAt !== undefined && row.deliveredAt !== undefined && row.messageId &&
+    row.conversationId && isChatProviderConversationId(row.conversationId, 'gemini') ? row.conversationId : false;
+}
 /** A receipt timeout is not a user revocation. Preserve its original capability
  * as pending until the same paired owner supplies an exact late native ACK.
  * This permits neither execution nor another Send while delivery is unknown. */
@@ -2914,7 +2926,7 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
     // native click. Retire the spent claim without refunding or replaying it.
     if (detail === 'send-withdrawn-before-click') {
       if (entry.recovery || !entry.requiresAuthorization || !entry.claimedBrowser || entry.claimedBrowser !== source?.browser ||
-          !entry.conversationId || entry.conversationId !== source?.conversationId || chatProviderForConversation(entry.conversationId) !== 'gemini') return false;
+          entry.conversationId !== source?.conversationId || entry.chatProvider !== 'gemini' || !entry.conversationId && !entry.opening) return false;
       if (entry.state !== 'browser') return entry.state === 'failed' && entry.error === GEMINI_SEND_WITHDRAWN;
       await commit(current.map(row => sameDelivery(entry, row) ? { ...row, state: 'failed', error: GEMINI_SEND_WITHDRAWN } : row));
       decisionWaiters.get(id)?.reject(new Error('goal_browser_send_failed: ' + GEMINI_SEND_WITHDRAWN));
