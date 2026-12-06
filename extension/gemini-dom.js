@@ -250,6 +250,10 @@ var CLF_DOM = (() => {
   // an exact decision click and its adjacent completed-card exchange prove
   // that a subsequent "Allow"/"Deny" was a control rather than authored text.
   const approvalReplyIds = new Set(), provisionalApprovalReplyIds = new Set(), pendingApprovalReplies = [], approvalAudit = [];
+  const allowOnceLabel = /^(?:Allow|Allow once)$/i;
+  const alwaysAllowLabel = /^Always allow$/i;
+  const denyLabel = /^(?:Deny|Don['’]t allow)$/i;
+  const approvalLabel = value => compact(value).replace(/’/g, "'").toLowerCase();
   // These are receipts of this extension's observed native clicks, never a text
   // heuristic. The worker retains them across page/browser restarts so an old
   // control reply cannot become a new authored question after a refresh.
@@ -261,7 +265,7 @@ var CLF_DOM = (() => {
     return route ? `${route[1] || ''}/app/${route[2].toLowerCase()}` : null;
   };
   const validApprovalReceipt = row => row && /^[0-9a-f]{16}$/.test(row.sourceId) &&
-    /^[0-9a-f]{16}$/.test(row.replyId) && row.replyId !== row.sourceId && /^(Allow|Allow once|Always allow|Deny)$/.test(row.decision);
+    /^[0-9a-f]{16}$/.test(row.replyId) && row.replyId !== row.sourceId && /^(Allow|Allow once|Always allow|Deny|Don't allow)$/.test(row.decision);
   function approvalReceiptsReady() {
     if (!approvalReceiptStore) return true;
     const route = approvalScope();
@@ -302,7 +306,7 @@ var CLF_DOM = (() => {
       if (!user) continue;
       const key = nativeId(user, 'user');
       if (!key) continue;
-      if (compact(authored(user.querySelector('.query-text') || user)).toLowerCase() !== row.decision.toLowerCase()) {
+      if (approvalLabel(authored(user.querySelector('.query-text') || user)) !== approvalLabel(row.decision)) {
         // Editing a formerly proved control into a real instruction must not
         // inherit its old presentation classification.
         approvalReplyIds.delete(key);
@@ -354,14 +358,14 @@ var CLF_DOM = (() => {
     if (event.target?.closest?.(BOX) || event.target?.closest?.('button') === sendButton()) cancelApprovalReplyProofs('trusted-edit');
   }
   function approvalReplyDecision(proof, user) {
-    const value = compact(authored(user.querySelector('.query-text') || user)).toLowerCase();
-    return proof.decisions.find(decision => decision.toLowerCase() === value);
+    const value = approvalLabel(authored(user.querySelector('.query-text') || user));
+    return proof.decisions.find(decision => approvalLabel(decision) === value);
   }
   function expectApprovalReply(card, choice) {
     const source = card.node.closest('.conversation-container[id]'), id = conversationId();
     const proof = { source, sourceId: /^[0-9a-f]{16}$/i.test(source?.id || '') ? source.id.toLowerCase() : null,
       card: card.node, allow: choice === 'always' || !card.allowButton ? card.alwaysButton : card.allowButton, deny: card.denyButton, completed: false,
-      decisions: choice === 'always' ? ['Always allow'] : choice === 'allow' ? ['Allow', 'Allow once'] : ['Deny'], conversation: id, route: location.href,
+      decisions: choice === 'always' ? ['Always allow'] : choice === 'allow' ? ['Allow', 'Allow once'] : ['Deny', "Don't allow"], conversation: id, route: location.href,
       persistentClick: choice === 'always',
       before: new Set(all('user-query').map(node => nativeId(node, 'user'))), beforeNodes: new WeakSet(all('user-query')) };
     if (!id || !source || !proof.sourceId || !card.node.closest('model-response')) {
@@ -437,7 +441,7 @@ var CLF_DOM = (() => {
         auditApprovalReply(proof, 'revoked', proof.beforeNodes.has(user) ? 'preexisting-node' : proof.before.has(key) ? 'preexisting-id' : 'decision-mismatch', user);
         cancelApprovalReplyProofs(); return;
       }
-      if (!proof.completed) {
+      if (!proof.completed && !proof.persistentClick) {
         auditApprovalReply(proof, 'waiting', 'decisions-pending', user); provisionalApprovalReplyIds.add(key); continue;
       }
       auditApprovalReply(proof, 'matched', 'completed-control', user);
@@ -1529,13 +1533,20 @@ var CLF_DOM = (() => {
         if (!header || !connector || connector.length > 160) continue;
         // Native header contains only the connector name. Its permission
         // sentence is a separate direct paragraph in the body; both must agree.
-        const titles = all('[data-test-id="body"] > p', card).map(node => compact(text(node)))
-          .filter(value => value.length <= 500).map(value => /^Let Gemini use [“"](.+?)[”"] from (.+?)\s*$/i.exec(value)).filter(Boolean);
-        const title = titles.length === 1 && titles[0][2] === connector ? titles[0] : null;
+        const body = card.querySelector('[data-test-id="body"]');
+        if (!body) continue;
+        const lines = [...new Set(all('p,summary,button,[role="button"]', body).filter(shown).map(node => compact(text(node))))];
+        const titles = lines.filter(value => value.length <= 500).flatMap(line => {
+          const previous = /^Let Gemini use [“"](.+?)[”"] from (.+?)$/i.exec(line);
+          if (previous) return previous[2] === connector ? [{ line, tool: previous[1] }] : [];
+          const question = /^Let Gemini use [“"]?([^?"“”]+?)[”"]?\?$/i.exec(line);
+          return question ? [{ line, tool: compact(question[1]) }] : [];
+        });
+        const title = titles.length === 1 ? titles[0] : null;
         const buttons = all('button', card).filter(node => shown(node) && node.closest('remy-confirmation-card') === card);
-        const allow = buttons.filter(node => /^(?:Allow|Allow once)$/i.test(compact(text(node))));
-        const always = buttons.filter(node => /^Always allow$/i.test(compact(text(node))));
-        const deny = buttons.filter(node => /^Deny$/i.test(compact(text(node))));
+        const allow = buttons.filter(node => allowOnceLabel.test(compact(text(node))));
+        const always = buttons.filter(node => alwaysAllowLabel.test(compact(text(node))));
+        const deny = buttons.filter(node => denyLabel.test(compact(text(node))));
         if (!title || deny.length !== 1 || allow.length > 1 || always.length > 1 || !allow.length && !always.length) continue;
         // Historical completed cards remain mounted, often with a working Expand
         // text button. Only an enabled decision can keep this conversation waiting.
@@ -1545,8 +1556,8 @@ var CLF_DOM = (() => {
         // "write". Only a complete single-token detail can override the exact
         // permission title; otherwise policy checks that whole title below.
         const machine = /(?:^|\n)[ \t]*Tool:[ \t]*([a-z][a-z0-9_]{0,79})[ \t]*(?=\r?\n|$)/.exec(detail)?.[1] || null;
-        cards.push({ node: card, lines: [title[0]], allow: enabled(allow[0]), tool: title[1], machineTool: machine,
-          connector: title[2], allowButton: allow[0], alwaysButton: always[0], denyButton: deny[0] });
+        cards.push({ node: card, lines: [title.line], allow: enabled(allow[0]), tool: title.tool, machineTool: machine,
+          connector, allowButton: allow[0], alwaysButton: always[0], denyButton: deny[0] });
       }
       return cards;
     }, []);
@@ -1634,7 +1645,7 @@ var CLF_DOM = (() => {
     return approvalFlight;
   }
   const pendingApprovalIn = root => all('remy-confirmation-card button', root).some(button =>
-    enabled(button) && /^(?:Allow|Allow once|Always allow|Deny)$/i.test(compact(text(button))));
+    enabled(button) && [allowOnceLabel, alwaysAllowLabel, denyLabel].some(label => label.test(compact(text(button)))));
   const approvalWaiting = () => pendingApprovalIn(document);
   const approvalOnlyResponse = node => {
     if (!node?.querySelector('remy-confirmation-card')) return false;

@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 166;
+  const RECORDER_VERSION = 167;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -13238,7 +13238,7 @@
   }
 
   /** Select only one of the canonical owner's frozen guidance variants. */
-  async function prepareOptionalNativeSkill(skill, current) {
+  async function prepareOptionalNativeSkill(skill, current, reuseExisting = false) {
     if (CLF_DOM.provider !== 'claude' || !skill || skill.name !== 'onecode' ||
         typeof skill.text !== 'string' || typeof skill.fallbackText !== 'string' || !skill.text || !skill.fallbackText ||
         skill.text.length > 240000 || skill.fallbackText.length > 240000) return null;
@@ -13247,14 +13247,15 @@
     let selected = null;
     // An unavailable native selector is an ordinary full-guidance fallback.
     // A literal slash/name or a config checkbox is never proof a skill loaded.
-    if (!before && !attached && typeof CLF_DOM.prepareNativeSkill === 'function') {
-      try { selected = await CLF_DOM.prepareNativeSkill(skill.name, current); } catch { selected = null; }
+    if ((!before || reuseExisting) && !attached && typeof CLF_DOM.prepareNativeSkill === 'function') {
+      try { selected = reuseExisting ? await CLF_DOM.prepareNativeSkill(skill.name, current, true) : await CLF_DOM.prepareNativeSkill(skill.name, current); }
+      catch { selected = null; }
     }
     if (!current()) return null;
     if (selected?.selected === true && typeof selected.current === 'function' && selected.current())
       return { text: skill.text, selected: true, current: selected.current, dispose: selected.dispose };
     selected?.dispose?.();
-    if (CLF_DOM.composerAuthoredText() !== before || CLF_DOM.hasComposerAttachments() !== attached) return null;
+    if (reuseExisting || CLF_DOM.composerAuthoredText() !== before || CLF_DOM.hasComposerAttachments() !== attached) return null;
     return { text: skill.fallbackText, selected: false, current };
   }
 
@@ -15480,7 +15481,9 @@
       // and existing-chat text unless it matches this claim. Files can only
       // be carried forward with the live attachment proof from staging.
       const canReplaceHomeDraft = () => CLF_DOM.provider !== 'claude' && ownsFreshPage();
-      const protectedDraft = () => CLF_DOM.hasComposerAttachments() || (!canReplaceHomeDraft() && composerHasDraft() &&
+      const reuseClaudeSkill = () => CLF_DOM.provider === 'claude' && input.opening && ownsFreshPage() &&
+        CLF_DOM.canUseExistingNativeSkill?.(input.nativeSkill?.name) === true;
+      const protectedDraft = () => CLF_DOM.hasComposerAttachments() || (!canReplaceHomeDraft() && !reuseClaudeSkill() && composerHasDraft() &&
         sendText(CLF_DOM.composerAuthoredText()) !== sendText(input.text));
       intakeStage('draft');
       if (protectedDraft()) return fail(CLF_DOM.provider === 'claude'
@@ -15573,7 +15576,7 @@
       let insertionFailure = '';
       intakeStage('inserting');
       if (CLF_DOM.provider === 'claude' && input.nativeSkill) {
-        inputNativeSkill = await prepareOptionalNativeSkill(input.nativeSkill, onTarget);
+        inputNativeSkill = await prepareOptionalNativeSkill(input.nativeSkill, onTarget, reuseClaudeSkill());
         if (!inputNativeSkill) return fail('The optional native skill changed the protected draft. Nothing was submitted.');
         input.text = inputNativeSkill.text;
       }

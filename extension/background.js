@@ -4795,7 +4795,7 @@ async function geminiApprovalReceipts(message, _sender, source) {
   if (!scope) return { ok: false, error: 'conversation_changed' };
   const valid = row => row?.provider === 'gemini' && typeof row.scope === 'string' &&
     /^(?:\/u\/\d+)?\/app\/[0-9a-f]{16}$/.test(row.scope) && /^[0-9a-f]{16}$/.test(row.sourceId) &&
-    /^[0-9a-f]{16}$/.test(row.replyId) && row.sourceId !== row.replyId && /^(Allow|Allow once|Always allow|Deny)$/.test(row.decision);
+    /^[0-9a-f]{16}$/.test(row.replyId) && row.sourceId !== row.replyId && /^(Allow|Allow once|Always allow|Deny|Don't allow)$/.test(row.decision);
   if (message.receipts !== undefined && (!Array.isArray(message.receipts) || message.receipts.length > 2000 ||
       message.receipts.some(row => !valid({ ...row, provider: 'gemini', scope })))) return { ok: false, error: 'invalid_receipt' };
   const operation = geminiApprovalWrites.catch(() => undefined).then(async () => {
@@ -6433,7 +6433,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 166;
+const PAGE_RECORDER_VERSION = 167;
 
 let deferredRecoveryWork = null;
 

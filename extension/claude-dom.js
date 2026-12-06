@@ -78,17 +78,22 @@ var CLF_DOM = (() => {
   let activeNativeSkill = null;
   const acceptedSkillQuestions = new Map();
   let outgoingSkill = null;
-  const skillChipSelector = '[data-skill-id="onecode"]';
+  const skillChipSelector = '[data-skill-id],.node-skillChip,[data-type="skillChip"]';
   const sentSkillGroup = ':scope > p.whitespace-pre-wrap > span[class~="group/chip"]';
   function nativeSkillToken(box) {
-    const tokens = box ? all('[data-skill-id]', box) : [];
+    const tokens = box ? all(skillChipSelector, box).filter(node => !node.parentElement?.closest(skillChipSelector)) : [];
     const token = tokens.length === 1 ? tokens[0] : null;
-    if (!token?.matches(skillChipSelector) || !shown(token) ||
+    const id = token?.getAttribute('data-skill-id');
+    if (!token || (id !== null && id !== 'onecode') || !shown(token) ||
         !(token.getAttribute('contenteditable') === 'false' || token.closest('[contenteditable="false"]') &&
           box.contains(token.closest('[contenteditable="false"]')) || token.querySelector('[data-node-view-wrapper][contenteditable="false"]')) ||
         !/^\/?onecode$/.test(compact(token.textContent))) return null;
     const leading = document.createRange(); leading.selectNodeContents(box); leading.setEndBefore(token);
     return compact(leading.toString()) ? null : token;
+  }
+  function canUseExistingNativeSkill(name) {
+    const box = composer(), token = name === 'onecode' ? nativeSkillToken(box) : null;
+    return Boolean(token && !hasComposerAttachments() && skillBody(box, token) === '');
   }
   function skillBody(box, token) {
     const copy = box.cloneNode(true), candidates = all(skillChipSelector, box), index = candidates.indexOf(token);
@@ -370,7 +375,7 @@ var CLF_DOM = (() => {
         return Boolean(box);
       } };
   }
-  async function prepareNativeSkill(name, current = () => true) {
+  async function prepareNativeSkill(name, current = () => true, reuseExisting = false) {
     const noteStage = stage => { try { document.documentElement.setAttribute('data-onecode-claude-skill-diagnostic', JSON.stringify({ stage,
       composers: all(BOX).filter(shown).length, chips: composer() ? all(skillChipSelector, composer()).length : 0,
       slashMenus: all('[data-cds-portal] [role="menu"][data-positioning="native-anchor"]').filter(shown).length })); } catch { /* Fixed native-state flags only. */ } };
@@ -379,7 +384,8 @@ var CLF_DOM = (() => {
     let box = composer();
     const route = location.href, conversation = conversationId(), account = document.querySelector('button[data-testid="user-menu-button"]');
     if (!box || !composerWritable()) return unavailable('editor-unavailable');
-    if (composerAuthoredText() || hasComposerAttachments() || all(skillChipSelector, box).length) return unavailable('composer-not-empty');
+    const existing = reuseExisting && canUseExistingNativeSkill(name) ? nativeSkillToken(box) : null;
+    if (!existing && (composerAuthoredText() || hasComposerAttachments() || all(skillChipSelector, box).length)) return unavailable('composer-not-empty');
     const questions = nativeQuestionKey();
     let interrupted = false, performing = false, success = false;
     const act = run => { performing = true; try { return run(); } finally { performing = false; } };
@@ -392,21 +398,26 @@ var CLF_DOM = (() => {
     for (const type of ['pointerdown', 'keydown', 'beforeinput', 'input']) document.addEventListener(type, note, true);
     try {
       if (all('[role="menu"]').some(shown)) return unavailable('native-menu-open');
-      if (!act(() => insertPrompt('/', true))) return unavailable('slash-insertion-failed');
-      const searching = () => owns() && composerAuthoredText() === '/';
-      const menu = await waitFor(slashMenu, searching, 2500); if (!menu) return unavailable('slash-menu-unavailable');
-      const row = await waitFor(() => unique(all('[role="menuitem"]', menu).filter(item => item.closest('[role="menu"]') === menu &&
-        enabled(item) && leadingName(item) === name)), searching, 2000);
-      if (!row || !searching() || slashMenu() !== menu || !enabled(row)) return unavailable('skill-row-unavailable');
-      act(() => row.click());
-      const token = await waitFor(() => {
-        const editor = composer();
-        if (!editor || editor !== box && box.isConnected) return null;
-        const selected = nativeSkillToken(editor);
-        if (!selected || skillBody(editor, selected) !== '') return null;
-        box = editor;
-        return selected;
-      }, samePage, 2500);
+      let token = existing;
+      if (!token) {
+        if (!act(() => insertPrompt('/', true))) return unavailable('slash-insertion-failed');
+        const searching = () => owns() && composerAuthoredText() === '/';
+        const row = await waitFor(() => {
+          const menu = slashMenu();
+          return menu && unique(all('[role="menuitem"]', menu).filter(item => item.closest('[role="menu"]') === menu &&
+            enabled(item) && leadingName(item) === name));
+        }, searching, 3000);
+        if (!row || !searching() || row.closest('[role="menu"]') !== slashMenu() || !enabled(row)) return unavailable('skill-row-unavailable');
+        act(() => row.click());
+        token = await waitFor(() => {
+          const editor = composer();
+          if (!editor || editor !== box && box.isConnected) return null;
+          const selected = nativeSkillToken(editor);
+          if (!selected || skillBody(editor, selected) !== '') return null;
+          box = editor;
+          return selected;
+        }, samePage, 2500);
+      }
       if (!token || !owns()) return unavailable('skill-token-unconfirmed');
       const proof = { name, token, box, route, questions, current, expected: '', revoked: false, editing: false,
         account };
@@ -960,7 +971,7 @@ var CLF_DOM = (() => {
     composerStack: () => { const box = composerBox(); return box?.parentElement ? { host: box.parentElement, before: box } : null; },
     userPromptText, presentUserPrompts: () => {}, userMessageReaction: () => undefined,
     firstUserMessage: () => turns().find(row => row.role === 'user')?.node || null,
-    insertPrompt, clearPromptExact, captureComposerDraft, prepareNativeSkill, send, sendButton, stopButton, stopGeneration, generating,
+    insertPrompt, clearPromptExact, captureComposerDraft, canUseExistingNativeSkill, prepareNativeSkill, send, sendButton, stopButton, stopGeneration, generating,
     setConnectorNames, connectorNames, setConnectorApps, connectorApps,
     approvalCard, answerApprovalCard: () => false, approvalWaiting, maybeAutoApprove: async () => false,
     hasComposerAttachments, composerAttachmentNames, uploadImages, visibleModelSelection, inspectModelSettings, prepareModelInspection, selectModelSettings,
