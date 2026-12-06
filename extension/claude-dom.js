@@ -180,8 +180,10 @@ var CLF_DOM = (() => {
     const images = turn.role === 'user' ? userImages(turn.node) : [];
     let value;
     if (turn.role === 'user') {
-      const authored = all(':scope > div.contents', turn.node);
-      if (!authored.length && !images.length) return [];
+      const authored = all(turn.node.parentElement?.matches('.cds-user-message-body')
+        ? ':scope > div.contents,:scope > span' : ':scope > div.contents', turn.node);
+      // The current shell can mount the stable UUID before its text wrapper.
+      // Its exact public source reader can still resolve that question.
       value = userAuthoredText(authored.length === 1 ? authored[0] : null, turn.node, turn.id);
     }
     else {
@@ -916,7 +918,8 @@ var CLF_DOM = (() => {
         if (!latest || !nativeUserIdValid(latest.id, conversation) || prior.has(latest.id)) return null;
         if (!candidate || candidate.id !== latest.id || (matchesUser ? !matchesUser(candidate, submitted) : clean(candidate.text) !== submitted)) {
           if (beforeSend && acceptUserReceipt && !expandedQuestions.has(latest.id)) {
-            const more = unique(all('button,[role="button"]', latest.node).filter(node =>
+            const body = latest.node.parentElement?.matches('.cds-user-message-body') ? latest.node.parentElement : latest.node;
+            const more = unique(all('button,[role="button"]', body).filter(node =>
               enabled(node) && /^(?:Show more|Expand message)$/i.test(compact(node.getAttribute('aria-label') || text(node)))));
             if (more) { expandedQuestions.add(latest.id); more.click(); }
           }
