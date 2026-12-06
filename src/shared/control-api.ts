@@ -347,6 +347,7 @@ export interface ControlApiInput {
   offeredAt: number | null;
   deliveredAt: number | null;
   sendAuthorizedAt: number | null;
+  providerStartedAt?: number;
   requiresAuthorization: boolean;
   cancelledByUser: boolean;
   queueOrder: number | null;

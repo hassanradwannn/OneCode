@@ -31,7 +31,7 @@ import { messageReferences } from '../shared/session.js';
 import type { ArtifactKind } from '../shared/artifact.js';
 import { admitNativeArtifactSnapshot, admitNativeOutputIdentity } from '../shared/native-output.js';
 import { turnTrace } from '../shared/turn-trace.js';
-import { publishBrowserDecision, authorizeBrowserInput, authorizeRejectedInputRetry, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, type InputActivity } from './session/input.js';
+import { publishBrowserDecision, authorizeBrowserInput, authorizeRejectedInputRetry, browserInputForReceipt, noteGeminiInputThinking, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, type InputActivity } from './session/input.js';
 import { authorizedPluginRefreshPublications, hasRequestedPluginRefresh, pendingPluginRefreshes, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh } from './plugin-refresh.js';
 import { attachBrowserWake, wakeBrowserWork } from './browser-wake.js';
 import { tunnelRouteSettling } from './tunnel/route-settle.js';
@@ -3681,6 +3681,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     if (route === '/input/progress') {
       const target = conversationId(body.conversationId);
+      if (body.thinking === true) {
+        const browser = browserOf(req);
+        const ok = !!browser && (body.conversationId === null || !!target && isChatProviderConversationId(target, 'gemini')) &&
+          await noteGeminiInputThinking(body.id, body.owner, browser, target);
+        return json(res, 200, { ok }, origin);
+      }
       const temporary = (await listInputs()).some(row => row.id === body.id && row.owner === body.owner && row.lifetime === 'temporary-planner');
       return json(res, 200, { ok: (!!target || temporary) && typeof body.partial === 'string' && await publishBrowserDecision(body.id, body.owner, target, body.partial) }, origin);
     }
@@ -3690,7 +3696,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       return json(res, 200, { ok: await bindBrowserInputProject(body.id, body.owner, target) }, origin);
     }
     if (route === '/input/answer' || route === '/input/ack') {
-      const entry = (await listInputs()).find((row) => row.id === body.id && row.owner === body.owner);
+      const entry = await browserInputForReceipt(body.id, body.owner);
       if (!entry) return json(res, 409, { error: 'input_not_owned' }, origin);
       const deliveredConversation = conversationId(body.conversationId);
       if ((!deliveredConversation && entry.lifetime !== 'temporary-planner') || (entry.conversationId && entry.conversationId !== deliveredConversation) ||
@@ -3714,7 +3720,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         typeof body.messageId === 'string' ? body.messageId : undefined,
         deliveredConversation ? () => confirmSelectedChatReadinessFromDelivery(
           entry.sessionId ?? entry.deliveredSessionId, deliveredConversation, browser) : undefined);
-      if (acknowledged && deliveredConversation) {
+      if (acknowledged && deliveredConversation && entry.purpose === 'decision') {
         await collectRecordedBrowserDecision(deliveredConversation);
       }
       return json(res, 200, { ok: acknowledged }, origin);

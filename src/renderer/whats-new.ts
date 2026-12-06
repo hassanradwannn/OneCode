@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.5.10': {
+    lead: () => t('See when Gemini starts working.'),
+    highlights: [
+      { icon: 'i-chat', title: () => t('Show Gemini thinking'), text: () => t('OneCode shows Gemini’s thinking activity while the native message receipt loads.') },
+      { icon: 'i-check', title: () => t('Open Gemini chats sooner'), text: () => t('New chat delivery can start while the Companion checks other browser tabs.') }
+    ]
+  },
   '1.5.9': {
     lead: () => t('Send Gemini and Claude messages with fewer interruptions.'),
     highlights: [

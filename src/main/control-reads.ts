@@ -490,6 +490,7 @@ export function projectInput(entry: InputEntry, remote = false): ControlApiInput
     offeredAt: entry.offeredAt ?? null,
     deliveredAt: entry.deliveredAt ?? null,
     sendAuthorizedAt: entry.sendAuthorizedAt ?? null,
+    ...(entry.state === 'browser' && entry.providerStartedAt !== undefined ? { providerStartedAt: entry.providerStartedAt } : {}),
     requiresAuthorization: entry.requiresAuthorization === true,
     cancelledByUser: entry.cancelledByUser === true,
     queueOrder: entry.queueOrder ?? null,

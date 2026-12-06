@@ -85,6 +85,17 @@ async function deliver(entry: InputEntry, retry = false, signal?: AbortSignal): 
     return await noteInputStartupError(entry.id, `Message queued. Browser startup failed: ${(error as Error).message}`) ?? entry;
   }
 }
+
+async function prepareBrowserInput(entry: InputEntry, signal: AbortSignal): Promise<void> {
+  const ordinaryGemini = entry.chatProvider === 'gemini' && !entry.recovery && !entry.steerTurnId &&
+    (!entry.purpose || entry.purpose === 'user') && !entry.finishOwner;
+  if (!ordinaryGemini || !['starting-server', 'connecting-tunnel', 'offline', 'connected'].includes(getStatus().state)) return ready(signal);
+  // A normal Gemini message needs the paired browser bridge and its native
+  // composer. It can start while the configured tool tunnel is reconnecting.
+  void connect(() => !signal.aborted).catch(() => undefined);
+  if (!await startBridge()) throw new Error('The browser bridge could not start.');
+  signal.throwIfAborted();
+}
 // Only transient startup work lives here; the outbox owns accepted messages.
 const starting = new Map<string, AbortController>();
 let stopped = false;
@@ -111,7 +122,7 @@ async function startAcceptedInput(entry: InputEntry, controller: AbortController
       // immediately before Send. Native busy Send is the operation being asked
       // for; Stop, tab replacement and local tool termination are separate actions.
     }
-    await ready(controller.signal);
+    await prepareBrowserInput(entry, controller.signal);
     controller.signal.throwIfAborted();
     const current = (await listInputs()).find(row => row.id === entry.id);
     controller.signal.throwIfAborted();
@@ -202,8 +213,8 @@ export async function retryQueuedInputBrowser(id: string): Promise<InputEntry | 
   const controller = new AbortController(); starting.set(id, controller);
   try {
     const repaired = await noteInputStartupError(id, null);
-    if (repaired?.error?.startsWith('Local chat setup failed:')) return repaired;
-    await ready(controller.signal);
+    if (!repaired || repaired.error?.startsWith('Local chat setup failed:')) return repaired;
+    await prepareBrowserInput(repaired, controller.signal);
     const entry = (await listInputs()).find(row => row.id === id);
     controller.signal.throwIfAborted();
     return entry?.state === 'queued' ? await deliver(entry, true, controller.signal) : null;

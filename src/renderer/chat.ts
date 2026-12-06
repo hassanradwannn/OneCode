@@ -6617,13 +6617,14 @@ function apiPendingInputStatus(entry: InputEntry): string | null {
 
 function inputMessageRow(entry: InputEntry, notice: boolean): HTMLElement {
   const row = el('div', 'pending-message');
+  const thinking = entry.state === 'browser' && entry.providerStartedAt !== undefined && !entry.error;
   row.classList.toggle('is-delivered', !entry.error && ['sent', 'tool'].includes(entry.state));
   row.classList.toggle('is-delivery-error', !!entry.error || entry.state === 'failed');
   const held = routeHeld(entry);
   row.classList.toggle('is-route-held', held);
   const waiting = queuedWaitReason(entry);
   const apiStatus = apiPendingInputStatus(entry);
-  row.classList.toggle('has-api-status', !!apiStatus);
+  row.classList.toggle('has-api-status', !!apiStatus || thinking);
   row.classList.toggle('is-waiting', !!waiting && !held);
   row.dataset.inputId = entry.id;
   row.dataset.timelineKey = `input:${entry.id}`;
@@ -6641,9 +6642,10 @@ function inputMessageRow(entry: InputEntry, notice: boolean): HTMLElement {
     row.append(text);
   }
   const receipt = el('span', 'pending-message-status');
-  ui(receipt, 'title', status); ui(receipt, 'aria-label', status);
-  if (apiStatus || entry.error || entry.state === 'failed' || held || waiting) {
-    ui(receipt, 'textContent', status);
+  const receiptStatus = thinking ? () => t("Gemini is thinking…") : status;
+  ui(receipt, 'title', receiptStatus); ui(receipt, 'aria-label', receiptStatus);
+  if (thinking || apiStatus || entry.error || entry.state === 'failed' || held || waiting) {
+    ui(receipt, 'textContent', receiptStatus);
   }
   else receipt.append(icon(['sent', 'tool'].includes(entry.state) ? 'i-check' : 'i-clock'));
   receipt.hidden = !entry.error && ['sent', 'tool'].includes(entry.state) && hasLaterModelActivity(entry.deliveredAt ?? entry.offeredAt ?? entry.createdAt);

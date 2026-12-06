@@ -30,6 +30,7 @@ export function pendingMessageStatus(row: OptimisticMessage): string {
   if (receipt?.delivery === 'sent') return 'Sent ✓';
   if (receipt?.delivery === 'not_sent') return receipt.error || 'Not sent';
   if (row.state === 'unconfirmed' || receipt?.delivery === 'unconfirmed') return receipt?.error || 'Delivery unconfirmed';
+  if (receipt?.state === 'browser' && receipt.providerStartedAt !== undefined) return 'Gemini is thinking…';
   if (receipt?.state === 'queued' && ['after-turn', 'finish'].includes(receipt.mode)) return 'Queued after this turn';
   return receipt?.error || 'Sending…';
 }

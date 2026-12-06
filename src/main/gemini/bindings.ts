@@ -334,6 +334,10 @@ async function issue(conversationId: string, requested: string | undefined, rota
       if (status.state === 'ready') {
         retireCurrent(next, conversationId);
         next.set(pending.id, { ...pending, role: undefined, inputTurn: { ...status.turn } });
+      } else if (status.awaitingLateReceipt && input && pending.input!.id !== input.id) {
+        // An expired Send retains its outbox receipt. A distinct input with a
+        // fresh claim can prepare after the provider's composer is idle.
+        next.set(pending.id, { ...pending, role: 'receipt', revoked: true });
       } else if (status.state === 'invalid' || pending.input!.id === input?.id) {
         // An unaccepted preparation has no admitted work to retain. Reissuing
         // the same pre-Send claim after restart still needs its exact outbox proof.

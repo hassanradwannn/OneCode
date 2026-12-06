@@ -173,6 +173,7 @@ const entrySchema = inputArgs.extend({
   /** Explicit live Steer may not borrow a retained MCP window after native turn end. */
   toolSteer: z.literal(true).optional(),
   sendAuthorizedAt: z.number().optional(),
+  providerStartedAt: z.number().optional(),
   /** One native account-rejection Retry and, only if it restores a draft, one Send. */
   rejectedRetry: z.object({ phase: z.enum(['retry-dispatched', 'send-dispatched']), expiresAt: z.number() }).optional(),
   requiresAuthorization: z.boolean().optional(),
@@ -1621,6 +1622,20 @@ export function authorizeBrowserInput(id: string, owner: string, conversationId:
   });
 }
 
+/** Native Gemini activity is a display receipt for an authorized Send. */
+export function noteGeminiInputThinking(id: string, owner: string, browser: string, conversationId: string | null): Promise<boolean> {
+  return serial(async () => {
+    const current = await load();
+    const row = current.find(entry => entry.id === id && entry.owner === owner);
+    if (!row || row.chatProvider !== 'gemini' || row.claimedBrowser !== browser || row.state !== 'browser' ||
+        row.purpose === 'decision' || row.sendAuthorizedAt === undefined || row.cancelledByUser || companionOf(current, row) ||
+        (row.conversationId ? row.conversationId !== conversationId || isChatBlocked(row.conversationId) : !row.opening)) return false;
+    if (row.providerStartedAt === undefined)
+      await commit(current.map(entry => entry === row ? { ...entry, providerStartedAt: Date.now() } : entry));
+    return true;
+  });
+}
+
 /** A native account-change rejection may return the same fresh task to Home.
  * Spend each action before the browser clicks it; retain the original claim and credential. */
 export function authorizeRejectedInputRetry(id: string, owner: string, browser: string | null, action: 'retry' | 'send'): Promise<boolean> {
@@ -2413,7 +2428,7 @@ export function prepareGeminiInputClaim(id: string, owner: string, conversationI
   });
 }
 
-export type GeminiInputBindingStatus = { state: 'pending' | 'invalid'; accepted?: true } | { state: 'ready'; turn: GeminiInputTurn };
+export type GeminiInputBindingStatus = { state: 'pending' | 'invalid'; accepted?: true; awaitingLateReceipt?: true } | { state: 'ready'; turn: GeminiInputTurn };
 /** A fresh Gemini task's route comes from its own durable native Send receipt. */
 export async function geminiOpeningInputRoute(proof: GeminiBindingInput, sessionId: string): Promise<string | null | false> {
   const row = (await load()).find(entry => entry.id === proof.id);
@@ -2462,7 +2477,7 @@ export async function geminiInputBindingStatus(proof: GeminiBindingInput, conver
   // cancellation. Keep the receipt available as predecessor/supersession evidence while refusing
   // to turn the cancelled task credential into an executable binding.
   if (row.cancelledByUser) return { state: 'invalid', ...accepted };
-  if (unconfirmedAuthorizedInput(row) && !isChatBlocked(conversationId)) return { state: 'pending' };
+  if (unconfirmedAuthorizedInput(row) && !isChatBlocked(conversationId)) return { state: 'pending', awaitingLateReceipt: true };
   if (!['browser', 'sent'].includes(row.state) || isChatBlocked(conversationId)) return { state: 'invalid', ...accepted };
   const session = await getSession(sessionId);
   if (!owns() || !session) return { state: 'pending' };
@@ -2667,6 +2682,11 @@ export function attachRecordedOpeningInput(
     await commit(current.map(row => row === entry ? bound : row));
     return true;
   });
+}
+
+/** Receipt admission reads only the claimed input. The commit rechecks custody. */
+export async function browserInputForReceipt(id: string, owner: string): Promise<Readonly<InputEntry> | undefined> {
+  return serial(async () => (await load()).find(row => row.id === id && row.owner === owner));
 }
 
 /** Called only while the input queue is held. Both live and recovered receipts settle here. */

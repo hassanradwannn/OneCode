@@ -233,6 +233,9 @@ var CLF_DOM = (() => {
   const composerAuthoredText = () => authored(composer());
   const sendButton = () => unique(all('button[aria-label="Send message"],button[aria-label="Send"]'));
   const stopButton = () => unique(all('button[aria-label="Stop response"],button[aria-label="Stop generating"],button[aria-label="Stop"]'));
+  const responseThinking = node => Boolean(shown(node) && (node.getAttribute('aria-busy') === 'true' ||
+    all('[aria-busy="true"]', node).some(shown) ||
+    (!node.querySelector('.response-footer.complete') && all('thinking-overlay > *', node).some(shown))));
   const nativeIds = new WeakMap();
   let nodeSerial = 0;
   function nativeId(node, role) {
@@ -782,13 +785,14 @@ var CLF_DOM = (() => {
     }
     return compact(blockText(box)) === expected;
   }
-  const waitFor = (test, current, timeout = 8000) => new Promise(resolve => {
+  const waitFor = (test, current, timeout = 8000, observeEvidence = null) => new Promise(resolve => {
     let done = false;
-    const end = value => { if (done) return; done = true; observer.disconnect(); clearTimeout(timer); clearInterval(poll); resolve(value); };
+    const end = value => { if (done) return; done = true; release?.(); observer.disconnect(); clearTimeout(timer); clearInterval(poll); resolve(value); };
     const check = () => { if (!current()) return end(null); const result = safe(test, null); if (result) end(result); };
     const observer = new MutationObserver(check);
     observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
     const timer = setTimeout(() => end(null), timeout), poll = setInterval(check, 200);
+    const release = observeEvidence?.(check);
     check();
   });
   const emptyComposerSettled = box => {
@@ -1293,7 +1297,8 @@ var CLF_DOM = (() => {
   /** One native Send, then exact new user-row evidence. Never resend after an ambiguous click. */
   async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, matchesUser = null, clearAcceptedDraft = true,
     beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, whileGenerating = false, initialDraft = null,
-    prepareAttachments = null, nativeMedia = false, onSendAttempt = null, requestedModel = null, requestedEffort = null } = {}) {
+    prepareAttachments = null, nativeMedia = false, onSendAttempt = null, onThinking = null, observeEvidence = null,
+    requestedModel = null, requestedEffort = null } = {}) {
     const refused = reason => {
       console.info('[OneCode Send] ' + JSON.stringify({ reason, callerCurrent: stillCurrent(),
         conversationPresent: Boolean(conversationId()), preparedConversation: Boolean(preparedConversation()),
@@ -1499,9 +1504,12 @@ var CLF_DOM = (() => {
     };
     const sendEdits = ['beforeinput', 'input', 'paste', 'drop', 'change', 'click'];
     const receiptCurrent = () => stillCurrent() && (id ? conversationId() === id : warmupRouteCurrent(initialRoute));
-    let receiptEdited = false;
+    let receiptEdited = false, thinkingReported = false;
+    let previousStop, previousQuestions, previousResponses;
     const noteReceiptEdit = event => {
-      if (event.isTrusted && (event.target?.closest?.(`${BOX},user-query`) || event.target?.closest?.('button') === sendButton())) receiptEdited = true;
+      const target = event.target;
+      if (event.isTrusted && (target?.closest?.(`${BOX},user-query`) ||
+          target?.closest?.('button') === sendButton() || composerBox()?.contains(target))) receiptEdited = true;
     };
     let ownMention = null;
     for (const type of sendEdits) document.addEventListener(type, noteSendEdit, true);
@@ -1512,7 +1520,12 @@ var CLF_DOM = (() => {
       const button = sendButton();
       if (!enabled(button) || button !== sendButton() || !draftReady('before-click')) return refused('send-not-ready');
       if (connector && provenMention(box)) outgoingMention = ownMention = { name: provenMention(box).name, expected: submitted, current: receiptCurrent, priorIds: prior };
-      cancelApprovalReplyProofs('new-send'); onSendAttempt?.(); button.click();
+      cancelApprovalReplyProofs('new-send');
+      previousStop = stopButton();
+      previousQuestions = new WeakSet(all('user-query'));
+      previousResponses = new WeakSet(all('model-response'));
+      onSendAttempt?.();
+      button.click();
     } finally {
       for (const type of sendEdits) document.removeEventListener(type, noteSendEdit, true);
     }
@@ -1521,6 +1534,19 @@ var CLF_DOM = (() => {
     try {
       accepted = await waitFor(() => {
         const now = conversationId();
+        if (onThinking && !thinkingReported && !receiptEdited && inputClaim === initialInput &&
+            previousQuestions && !composerAuthoredText()) {
+          const question = all('user-query').filter(shown).at(-1);
+          if (question && !previousQuestions.has(question) && !prior.has(nativeId(question, 'user'))) {
+            const exchange = question.closest('.conversation-container') || question.parentElement;
+            const response = exchange?.querySelector('model-response');
+            const stop = stopButton();
+            if ((stop && stop !== previousStop) || (response && !previousResponses.has(response) && responseThinking(response))) {
+              thinkingReported = true;
+              onThinking(now);
+            }
+          }
+        }
         if (!now && acceptUserReceipt) return null;
         const latest = turns().filter(turn => turn.role === 'user').at(-1);
         if (!latest || prior.has(latest.id)) return null;
@@ -1541,7 +1567,7 @@ var CLF_DOM = (() => {
         if (!acceptUserReceipt(exact, now)) return null;
         formattedUserReadbacks.set(message.node, { id: message.id, readback: message.text, submitted });
         return exact;
-      }, receiptCurrent, receiptTimeoutMs || 180000);
+      }, receiptCurrent, receiptTimeoutMs || 180000, observeEvidence);
     } finally {
       for (const type of sendEdits) document.removeEventListener(type, noteReceiptEdit, true);
       if (outgoingMention === ownMention) outgoingMention = null;
@@ -1705,7 +1731,7 @@ var CLF_DOM = (() => {
     // disappearance by itself cannot manufacture this receipt.
     return receipt && receipt.questionId === questionId ? { ...receipt, outcome: 'complete' } : null;
   }
-  const generating = () => stopButton() !== null || approvalWaiting() || all('model-response [aria-busy="true"]').some(shown);
+  const generating = () => stopButton() !== null || approvalWaiting() || responseThinking(all('model-response').filter(shown).at(-1));
   const stopGeneration = current => { const stop = stopButton(); if (!current() || !enabled(stop)) return false; stop.click(); return true; };
   const attachmentRows = () => composerBox() ? all('uploader-file-preview', composerBox()).filter(shown) : [];
   function attachmentName(row) {

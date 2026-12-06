@@ -2551,9 +2551,9 @@ async function deliverDesktopInputs(inputs, background, reusableConversations = 
   const elect = async (id, record) => {
     elections[id] = record;
     await persistLive();
-    // Native preparation needs rendering before it can wait for a frame.
-    // Refresh the ordinary policy from this just-persisted election.
-    await refreshRendering();
+    // Native New Chat/reuse needs protection before navigating the old document.
+    // A ready input acquires its own rendering lease in offerDesktopInput.
+    if (record.stage === 'preparing') await refreshRendering();
   };
   const matchesInput = (input, tab) => {
     if (!input || !/^[a-f0-9-]{36}$/i.test(input.id)) return false;
@@ -2780,7 +2780,9 @@ async function deliverDesktopInputs(inputs, background, reusableConversations = 
       await elect(input.id, { tab: tab.id, stage: 'ready', conversationId: target, ...(project ? { project } : {}),
         ...(input.lifetime === 'temporary-planner' ? { helper: 'gemini-normal-history' } : {}) });
       tabs.push(tab);
-      continue;
+      // Registration and load completion also re-offer this election. If the
+      // new document already registered during tab placement, deliver now.
+      if (!tabDocuments[String(tab.id)]) continue;
     }
     offerDesktopInput(tab.id, { type: 'clf-desktop-input', id: input.id, conversationId: target,
       ...(input.warmupRecovery ? { warmupRecovery: input.warmupRecovery } : {}),
@@ -3920,6 +3922,7 @@ async function maintainOnce() {
   // layout or rendering pass can still be servicing workers in other tabs.
   const steerTabs = observedTabs.filter(tab => !tab.pendingUrl && !tab.frozen && !tab.discarded &&
     steeringChats.has(conversationForTab(tab)));
+  const repairConversations = new Set([...repairs.map(entry => entry.conversationId), ...browserRepairFlights.keys()]);
   const earlySteers = offeredInputs.filter(input => isSteer(input) &&
     !browserRepairActions.has(cleanConversationId(input.conversationId)) &&
     steerTabs.some(tab => conversationForTab(tab) === cleanConversationId(input.conversationId)));
@@ -3927,7 +3930,16 @@ async function maintainOnce() {
     phase('input-delivery');
     await deliverDesktopInputs(earlySteers, reply.data.background === true, [], undefined, undefined, steerTabs);
   }
-  const earlyIds = new Set(earlySteers.map(input => input.id));
+  const earlyGemini = offeredInputs.filter(input => input?.chatProvider === 'gemini' && !isSteer(input) &&
+    !input.lifetime && !input.warmupRecovery && !input.recovery && !input.silenceTurnId &&
+    !repairConversations.has(cleanConversationId(input.conversationId)));
+  if (earlyGemini.length) {
+    phase('input-delivery');
+    await deliverDesktopInputs(earlyGemini, reply.data.background === true,
+      Array.isArray(reply.data.reusableConversations) ? reply.data.reusableConversations.filter(id => !repairConversations.has(id)) : [],
+      undefined, refreshRendering);
+  }
+  const earlyIds = new Set([...earlySteers, ...earlyGemini].map(input => input.id));
   // Reuse the app's current work policy. Old history, pins and tab presence do not qualify.
   phase('render-policy');
   await refreshRendering(observedTabs);
@@ -3960,7 +3972,6 @@ async function maintainOnce() {
   await rememberConnectorApps(reply.data.connectorApps);
   inspectRequestedPluginRefresh(reply.data.pluginRefreshRequests, reply.data.background === true, reply.data.browserOnly === true);
   void inspectProjectCreates(reply.data.projectCreateRequests);
-  const repairConversations = new Set([...repairs.map(entry => entry.conversationId), ...browserRepairFlights.keys()]);
   // A repair's read-only page probe must yield to Steer. Once the repair
   // requests the action lease, let it settle before offering that same chat.
   const inputs = offeredInputs.filter(input => {
@@ -4760,6 +4771,7 @@ async function currentGeminiDocument(source, id, openingId = null) {
   if (!ownsDocument(source) || tab?.pendingUrl || !matches(tab?.url)) return false;
   const frames = await chrome.scripting.executeScript({
     target: { tabId: source.tab, documentIds: [source.documentId] },
+    injectImmediately: true,
     func: () => location.href
   }).catch(() => []);
   if (!ownsDocument(source) || frames.length !== 1 || frames[0].frameId !== 0 ||
@@ -5013,6 +5025,15 @@ const HANDLERS = {
     return reply.ok && reply.data?.ok ? { ok: true } : { ok: false, error: 'app_rejected' };
   },
   gemini_approval_receipts: geminiApprovalReceipts,
+  async gemini_input_thinking(message, _sender, source) {
+    const { id, owner } = message, held = inputOpenings[id];
+    const current = () => ownsDocument(source) && held?.tab === source.tab &&
+      inputOpenings[id] === held && held.inputOwner === owner && held.inputDocumentId === source.documentId;
+    if (!current()) return { ok: false };
+    const conversationId = cleanConversationId(message.conversationId);
+    if (!await currentGeminiDocument(source, conversationId, id) || !current()) return { ok: false };
+    return call('/input/progress', { method: 'POST', body: JSON.stringify({ id, owner, conversationId, thinking: true }) });
+  },
   /** Only Chrome's current Gemini document may request its scoped MCP credential. */
   async gemini_binding(message, sender, source) {
     const id = cleanConversationId(message.conversation_id);
@@ -5208,6 +5229,8 @@ const HANDLERS = {
     }
     if (message.ack === true && message.lifetime !== 'temporary-planner') {
       if (message.conversationId !== conversationId || !ownsDocument(source)) return { ok: false, error: 'stale_send_receipt' };
+      if (providerForUrl(tab.url) === 'gemini')
+        return { [DEFERRED_REPLY]: () => ackDesktopInput(id, owner, conversationId, message.messageId) };
       return ackDesktopInput(id, owner, conversationId, message.messageId);
     }
     if (message.fail === true && message.detail === 'send-withdrawn-before-click') {
@@ -5344,6 +5367,16 @@ const HANDLERS = {
       const keepAwake = await inAppGroup(tab).catch(() => false);
       if (keepAwake) await noteKeepAwake(result.tab, result.documentId, true);
       result = { ...result, keepAwake };
+      // An elected Gemini opening can reach document registration while the
+      // maintenance flight is still refreshing other tabs. Offer this one
+      // marked document without waiting for another full browser scan.
+      if (providerForUrl(tab?.url) === 'gemini' && !tab.pendingUrl && !conversationForTab(tab)) {
+        const marker = new URL(tab.url).searchParams.get('cos-input');
+        const elected = marker && inputOpenings[marker];
+        if (elected?.stage === 'ready' && elected.tab === result.tab && !elected.conversationId &&
+            !elected.helper && !elected.warmupRecovery && !elected.inputOwner)
+          offerDesktopInput(result.tab, { type: 'clf-desktop-input', id: marker, conversationId: null });
+      }
     }
     if (result?.ok === true) void maintain(true).catch(() => undefined);
     if (result && result.ok === true) void recoverDeferredRevivals().catch(() => undefined);
@@ -6183,6 +6216,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     'gemini_warmup_initialize',
     'gemini_approval_receipts',
     'gemini_binding',
+    'gemini_input_thinking',
     'stop_redeem',
     'stop_ack',
     'stop_close',
@@ -6433,7 +6467,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 169;
+const PAGE_RECORDER_VERSION = 170;
 
 let deferredRecoveryWork = null;
 
