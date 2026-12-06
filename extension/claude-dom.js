@@ -81,13 +81,16 @@ var CLF_DOM = (() => {
   const skillChipSelector = '[data-skill-id],.node-skillChip,[data-type="skillChip"]';
   const sentSkillGroup = ':scope > p.whitespace-pre-wrap > span[class~="group/chip"]';
   function nativeSkillToken(box) {
-    const tokens = box ? all(skillChipSelector, box).filter(node => !node.parentElement?.closest(skillChipSelector)) : [];
-    const token = tokens.length === 1 ? tokens[0] : null;
-    const id = token?.getAttribute('data-skill-id');
-    if (!token || (id !== null && id !== 'onecode') || !shown(token) ||
-        !(token.getAttribute('contenteditable') === 'false' || token.closest('[contenteditable="false"]') &&
-          box.contains(token.closest('[contenteditable="false"]')) || token.querySelector('[data-node-view-wrapper][contenteditable="false"]')) ||
-        !/^\/?onecode$/.test(compact(token.textContent))) return null;
+    const markers = box ? all(skillChipSelector, box).filter(node => !node.parentElement?.closest(skillChipSelector)) : [];
+    if (markers.length !== 1) return null;
+    const marker = markers[0], id = marker.getAttribute('data-skill-id');
+    if (id !== null && id !== 'onecode') return null;
+    // Claude can put the skill ID several levels inside its non-editable
+    // ProseMirror node. Preserve that whole node when inserting task text.
+    const owner = marker.closest('[contenteditable="false"]');
+    const token = owner && box.contains(owner) ? owner : marker.querySelector('[data-node-view-wrapper][contenteditable="false"]') ? marker : null;
+    const label = unique(all('[aria-haspopup="dialog"]', marker)) || marker;
+    if (!token || !shown(label) || !/^\/?onecode$/.test(compact(label.textContent))) return null;
     const leading = document.createRange(); leading.selectNodeContents(box); leading.setEndBefore(token);
     return compact(leading.toString()) ? null : token;
   }
@@ -96,8 +99,10 @@ var CLF_DOM = (() => {
     return Boolean(token && !hasComposerAttachments() && skillBody(box, token) === '');
   }
   function skillBody(box, token) {
-    const copy = box.cloneNode(true), candidates = all(skillChipSelector, box), index = candidates.indexOf(token);
-    if (index < 0) return null; all(skillChipSelector, copy)[index]?.remove(); return blockText(copy);
+    const copy = box.cloneNode(true), index = all('*', box).indexOf(token);
+    if (index < 0) return null;
+    all('*', copy)[index].remove();
+    return blockText(copy);
   }
   function skillSelection(box = composer()) {
     const proof = box && (nativeSkillSelections.get(box) || activeNativeSkill);
@@ -279,9 +284,14 @@ var CLF_DOM = (() => {
     });
     const restoreFramedBody = candidate => {
       const receipt = nativeUserReceiptRead;
-      if (!receipt || receipt.prior.has(id) || !receipt.current() || userPromptText(receipt.submitted) === null ||
-          candidate.replace(/\s+/g, '') !== receipt.submitted.replace(/\s+/g, '')) return null;
-      return receipt.submitted;
+      if (!receipt || receipt.prior.has(id) || !receipt.current() || userPromptText(receipt.submitted) === null) return null;
+      const body = outgoing ? candidate.replace(/^\/?onecode(?=\s|\[)\s*/, '') : candidate;
+      const exact = body.replace(/\s+/g, '') === receipt.submitted.replace(/\s+/g, '');
+      // The exact one-use app credential also survives native formatting of
+      // a newly sent question. It never identifies historical user content.
+      const scoped = receipt.key && candidate.includes(receipt.key) && nativeUserIdValid(id) &&
+        /^\[\[COS_CONTEXT:\d{1,6}\]\]/.test(body);
+      return exact || scoped ? receipt.submitted : null;
     };
     if (chips.length !== 1) return restoreFramedBody(raw) ?? (lossyFrame ? '' : raw);
     const copy = root.cloneNode(true), allGroups = all(sentSkillGroup, root);
@@ -297,7 +307,7 @@ var CLF_DOM = (() => {
     }
     // Reloaded historical presentation can recognize the same native chip and
     // an intact app frame. This never marks a skill selected or authorizes Send.
-    return source ?? restoreFramedBody(candidate) ?? (userPromptText(candidate) !== null ? candidate : lossyFrame ? '' : raw);
+    return restoreFramedBody(source ?? candidate) ?? source ?? (userPromptText(candidate) !== null ? candidate : lossyFrame ? '' : raw);
   }
   function waitFor(read, current, timeout = 15000, readyEvent = null) {
     return new Promise(resolve => {
@@ -831,6 +841,7 @@ var CLF_DOM = (() => {
     if (generating() && !whileGenerating) return refuse('page-busy');
     if (whileGenerating && (!start || typeof acceptUserReceipt !== 'function')) return refuse('page-busy');
     let edited = false, clicked = false, stopped = false, rawRead = null, queueCommitAttempted = false;
+    const expandedQuestions = new Set();
     const priorQueue = new Set(queuedSendButtons());
     // A pre-existing native queue belongs to its author, not this draft lease.
     if (whileGenerating && priorQueue.size) return refuse('queued-message-present');
@@ -842,6 +853,7 @@ var CLF_DOM = (() => {
       // A person's Send now commits the same queued input. Do not click it again.
       if (button && queued.length === 1 && queued[0] === button) { queueCommitAttempted = true; return; }
       if (event.target?.closest?.(`${BOX},[data-cds-composer-attachments],[data-cds-composer-attachments-row]`) ||
+          clicked && event.target?.closest?.('[data-testid="user-message"]') && /^(?:Edit|Save changes)$/i.test(button?.getAttribute('aria-label') || text(button)) ||
           button && (event.target?.closest?.('[role="menu"]') || button === attachButton() || button === sendButton())) edited = true;
     };
     const lease = () => !edited && stillCurrent() && location.href === route;
@@ -876,7 +888,8 @@ var CLF_DOM = (() => {
       if (!current() || !enabled(button)) return refuse('draft-changed');
       if (whileGenerating && queuedSendButtons().length) return refuse('queued-message-present');
       if (skillSelection(box)) outgoingSkill = { expected: submitted, prior, conversation: start, current: stillCurrent };
-      rawRead = { prior, submitted, current: () => !edited && stillCurrent(), until: Date.now() + (receiptTimeoutMs || 180000) };
+      const key = beforeSend && acceptUserReceipt ? /^\/\/ onecode-session: (sk-onecode-session-[A-Za-z0-9_-]{43})$/m.exec(submitted)?.[1] : null;
+      rawRead = { prior, submitted, key, current: () => !edited && stillCurrent(), until: Date.now() + (receiptTimeoutMs || 180000) };
       nativeUserReceiptRead = rawRead;
       onSendAttempt?.(); clicked = true; button.click();
       let elected = start;
@@ -884,6 +897,7 @@ var CLF_DOM = (() => {
         const conversation = conversationId(); if (!conversation) return null;
         if (!elected) elected = conversation;
         if (conversation !== elected) return null;
+        const latest = turns().findLast(row => row.role === 'user');
         const users = messages().filter(row => row.role === 'user'), candidate = users.at(-1);
         if (whileGenerating) {
           const queued = queuedSendButtons().filter(node => !priorQueue.has(node));
@@ -899,9 +913,16 @@ var CLF_DOM = (() => {
             return null;
           }
         }
-        if (!candidate || !nativeUserIdValid(candidate.id, conversation) || prior.has(candidate.id) ||
-            (matchesUser ? !matchesUser(candidate, submitted) : clean(candidate.text) !== submitted) ||
-            acceptUserReceipt && !acceptUserReceipt(candidate, conversation)) return null;
+        if (!latest || !nativeUserIdValid(latest.id, conversation) || prior.has(latest.id)) return null;
+        if (!candidate || candidate.id !== latest.id || (matchesUser ? !matchesUser(candidate, submitted) : clean(candidate.text) !== submitted)) {
+          if (beforeSend && acceptUserReceipt && !expandedQuestions.has(latest.id)) {
+            const more = unique(all('button,[role="button"]', latest.node).filter(node =>
+              enabled(node) && /^(?:Show more|Expand message)$/i.test(compact(node.getAttribute('aria-label') || text(node)))));
+            if (more) { expandedQuestions.add(latest.id); more.click(); }
+          }
+          return null;
+        }
+        if (acceptUserReceipt && !acceptUserReceipt(candidate, conversation)) return null;
         return candidate;
       }, () => !edited && stillCurrent() && (!elected || conversationId() === elected), receiptTimeoutMs || 180000, 'onecode-claude-user-ready');
       if (!accepted) return refuse('send-acceptance-unconfirmed');

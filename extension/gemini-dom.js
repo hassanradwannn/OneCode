@@ -10,6 +10,7 @@ var CLF_DOM = (() => {
   const MENTION = '[data-mention-id],[data-mention-name],.mention-chip,[contenteditable="false"][data-type="mention"]';
   const INLINE_MENTION = '.inline-chip[data-chip-raw-text]';
   const MENTION_TOKENS = `strong,${INLINE_MENTION}`;
+  const APPROVAL_CARD = 'remy-confirmation-card,remy-confirmation-card-v2';
   const CONTROL = /\n*\[\[GEMINI_LOCAL_SESSION\]\][\s\S]*?\[\[\/GEMINI_LOCAL_SESSION\]\]\s*$/;
   const WARMUP = '[[GEMINI_LOCAL_WARMUP]] Initialize this local workspace conversation. Reply READY only. Do not call tools.';
   const SKILL_WARMUP = '@onecode-gemini ' + WARMUP;
@@ -96,11 +97,15 @@ var CLF_DOM = (() => {
   const conversationFromPath = path => /^(?:\/u\/\d+)?\/app\/([0-9a-f]{16})\/?$/i.exec(path)?.[1]?.toLowerCase() || null;
   const conversationId = () => conversationFromPath(location.pathname);
   const composer = () => unique(all(BOX));
-  const composerBox = () => composer()?.closest('input-area-v2,input-container,chat-input,form') || composer()?.parentElement || null;
+  const composerBox = () => {
+    const box = composer();
+    return box?.closest('input-area-v2,input-container,chat-input,form') || box?.closest('.text-input-field') || box?.parentElement || null;
+  };
   const composerWritable = () => enabled(composer()) && composer()?.getAttribute('contenteditable') === 'true';
   const nativeMentions = new WeakMap();
   const acceptedMentions = new Map();
   let outgoingMention = null;
+  const formattedUserReadbacks = new WeakMap();
   let openingClaim = null;
   let inputClaim = null;
   let commandClaim = null;
@@ -209,6 +214,8 @@ var CLF_DOM = (() => {
     }
     for (const chip of copy.querySelectorAll(MENTION)) chip.remove();
     const result = stripControl(blockText(copy));
+    const formatted = user && formattedUserReadbacks.get(user);
+    if (formatted?.id === userId && formatted.readback === result) return formatted.submitted;
     if (sent) {
       // The sent inline chip can render as its display label without an @.
       // Only remove that label from this receipt's new row when the full body matches.
@@ -402,7 +409,7 @@ var CLF_DOM = (() => {
           // A trusted Always allow click may remove its whole card without
           // disabling every action first. It still needs its exact new echo.
           if (!proof.overflow && (proof.persistentClick || endedControls.size === 2 && ended(proof.allow) && ended(proof.deny)) &&
-              proof.allow.closest('remy-confirmation-card') === proof.card && proof.deny.closest('remy-confirmation-card') === proof.card)
+              proof.allow.closest(APPROVAL_CARD) === proof.card && proof.deny.closest(APPROVAL_CARD) === proof.card)
             proof.completed = true;
           break;
         }
@@ -410,7 +417,7 @@ var CLF_DOM = (() => {
       const sameSource = proof.source.isConnected && proof.source.id.toLowerCase() === proof.sourceId;
       const mounted = proof.card.isConnected && proof.card.closest('.conversation-container[id]') === proof.source;
       const originalControls = proof.allow.isConnected && proof.deny.isConnected &&
-        proof.allow.closest('remy-confirmation-card') === proof.card && proof.deny.closest('remy-confirmation-card') === proof.card;
+        proof.allow.closest(APPROVAL_CARD) === proof.card && proof.deny.closest(APPROVAL_CARD) === proof.card;
       // Gemini disables the exact clicked decisions, then removes that card
       // before mounting its Allow/Deny exchange. Retain only completion actually
       // observed in the original mounted card, never a replacement's state.
@@ -502,7 +509,7 @@ var CLF_DOM = (() => {
     // Native output has its own exact identity/byte pipeline. Its controls, temporary editor
     // lines and signed media sources must never become assistant prose when Code/Preview flips.
     // Ordinary code-block/code/pre content remains part of the authored reply.
-    if (copy) for (const drop of copy.querySelectorAll('action-card,remy-confirmation-card,button,script,style,generated-image,generated-video,immersive-entry-chip')) drop.remove();
+    if (copy) for (const drop of copy.querySelectorAll(`action-card,${APPROVAL_CARD},button,script,style,generated-image,generated-video,immersive-entry-chip`)) drop.remove();
     const images = turn.role === 'user' ? userImages(turn.node) : [];
     return [{ id, role: turn.role, text: turn.role === 'user' ? authored(node) :
       typeof CLF_GEMINI_MARKDOWN !== 'undefined' ? CLF_GEMINI_MARKDOWN.render(copy) : blockText(copy), turnId: id, node: turn.node, interrupted: false,
@@ -717,8 +724,8 @@ var CLF_DOM = (() => {
       (compact(authored(box)) === compact(stripControl(expected)) || transitionOwns(box, expected)) &&
       (!leasedAttachments || ownsAttachments(leasedAttachments));
     return { current: owns, clear: async () => owns() && clearPromptExact(expected), withdraw: () => { if (!owns()) return false; retired = true; return true; },
-      dispose: () => { retired = true; }, attachments: (nodes, names) => {
-        leasedAttachments = { nodes, names, host: composerBox(), previews: nodes.map(attachmentPreview) };
+      dispose: () => { retired = true; }, attachments: (nodes, files) => {
+        leasedAttachments = { nodes, files, host: composerBox(), previews: nodes.map(attachmentPreview) };
       }, rebind: () => {
         if (retired || !current() || compact(composerAuthoredText()) !== compact(stripControl(expected))) return false;
         box = composer(); return true;
@@ -1117,7 +1124,7 @@ var CLF_DOM = (() => {
     const safeState = Boolean(held && !held.edited && held.current() && claim === held.claim &&
       Date.now() < held.deadline && sameRoute && exactWarmup && composerWritable() &&
       (!draft || draft === held.warmup) && !hasComposerAttachments() && !approvalWaiting() &&
-      !all('tool-call,[data-tool-call-id],remy-confirmation-card').some(shown) && (!output || compact(output) === 'READY'));
+      !all(`tool-call,[data-tool-call-id],${APPROVAL_CARD}`).some(shown) && (!output || compact(output) === 'READY'));
     return { safe: safeState, kind: held?.kind || null, id: claim?.id || null,
       owner: claim?.client || claim?.owner || null, questionId: exactWarmup ? held.questionId : null,
       deadline: held?.deadline || null, conversationId: id };
@@ -1129,7 +1136,7 @@ var CLF_DOM = (() => {
       Date.now() < held.deadline && warmupRouteCurrent(held.route) && isAppHomePath(location.pathname) &&
       !conversationId() && composerWritable() && !composerAuthoredText() && !generating() &&
       !hasComposerAttachments() && !approvalWaiting() &&
-      !all('user-query,model-response,tool-call,[data-tool-call-id],remy-confirmation-card').some(shown));
+      !all(`user-query,model-response,tool-call,[data-tool-call-id],${APPROVAL_CARD}`).some(shown));
     return { safe: safeState, kind: held?.kind || null, id: claim?.id || null,
       owner: claim?.client || claim?.owner || null, deadline: held?.deadline || null };
   }
@@ -1156,7 +1163,7 @@ var CLF_DOM = (() => {
         conversationCurrent: !held.nativeConversation || conversationId() === held.nativeConversation,
         warmupExact: users.length === 1 && compact(authored(row.querySelector('.query-text') || row)) === held.warmup,
         readyExact: compact(warmupOutput()) === 'READY', filesPresent: hasComposerAttachments(), approvalPresent: approvalWaiting(),
-        toolsPresent: all('tool-call,[data-tool-call-id],remy-confirmation-card').some(shown),
+        toolsPresent: all(`tool-call,[data-tool-call-id],${APPROVAL_CARD}`).some(shown),
         initializationSpent: Boolean(claim.warmupRecovery?.initialization) })); } catch { /* Diagnostics cannot change preparation. */ }
       return false;
     };
@@ -1169,7 +1176,7 @@ var CLF_DOM = (() => {
         Date.now() < projection.expiresAt && warmupRouteCurrent(route) &&
         (!draft || draft === held.warmup || !held.warmup && [WARMUP, SKILL_WARMUP].includes(draft)) &&
         !hasComposerAttachments() && !approvalWaiting() &&
-        !all('tool-call,[data-tool-call-id],remy-confirmation-card').some(shown) && recoveredWarmupConversationCurrent(held);
+        !all(`tool-call,[data-tool-call-id],${APPROVAL_CARD}`).some(shown) && recoveredWarmupConversationCurrent(held);
     };
     const hydrationRowsCurrent = () => {
       const rows = all('user-query').filter(shown);
@@ -1305,7 +1312,7 @@ var CLF_DOM = (() => {
     const current = () => stillCurrent() && composer() === box && conversationId() === id &&
       (id ? warmupRouteCurrent(initialRoute) : location.href === initialRoute);
     const prior = new Set(turns().filter(turn => turn.role === 'user').map(turn => turn.id));
-    const initialRoute = location.href, initialCommand = commandClaim, initialOpening = openingClaim, initialAttachments = attachmentRows();
+    const initialRoute = location.href, initialCommand = commandClaim, initialOpening = openingClaim, initialInput = inputClaim, initialAttachments = attachmentRows();
     const directOpening = !id && !localHelper && initialOpening && inputClaim?.id === initialOpening.id && inputClaim.owner === initialOpening.owner;
     let initialEditRevoked = false, rebound = false, nativeStopAttempted = false, nativeStopFailed = false;
     const noteInitialEdit = event => {
@@ -1492,6 +1499,10 @@ var CLF_DOM = (() => {
     };
     const sendEdits = ['beforeinput', 'input', 'paste', 'drop', 'change', 'click'];
     const receiptCurrent = () => stillCurrent() && (id ? conversationId() === id : warmupRouteCurrent(initialRoute));
+    let receiptEdited = false;
+    const noteReceiptEdit = event => {
+      if (event.isTrusted && (event.target?.closest?.(`${BOX},user-query`) || event.target?.closest?.('button') === sendButton())) receiptEdited = true;
+    };
     let ownMention = null;
     for (const type of sendEdits) document.addEventListener(type, noteSendEdit, true);
     try {
@@ -1506,6 +1517,7 @@ var CLF_DOM = (() => {
       for (const type of sendEdits) document.removeEventListener(type, noteSendEdit, true);
     }
     let accepted;
+    for (const type of sendEdits) document.addEventListener(type, noteReceiptEdit, true);
     try {
       accepted = await waitFor(() => {
         const now = conversationId();
@@ -1514,10 +1526,24 @@ var CLF_DOM = (() => {
         if (!latest || prior.has(latest.id)) return null;
         if (directOpening && !new RegExp(`^gemini:${now}:user:[a-f0-9]{16}$`).test(latest.id)) return null;
         const [message] = messagesIn(latest);
-        if (!message || (matchesUser ? !matchesUser(message, submitted) : compact(message.text) !== compact(submitted))) return null;
-        return !acceptUserReceipt || acceptUserReceipt(message, now) ? message : null;
+        if (!message) return null;
+        if (matchesUser ? matchesUser(message, submitted) : compact(message.text) === compact(submitted))
+          return !acceptUserReceipt || acceptUserReceipt(message, now) ? message : null;
+        // A native math/Markdown projection can change authored display text.
+        // The full, fresh task frame in a new exact question then proves the
+        // same authorized click. Carry the frozen body only for that readback.
+        if (!binding || nativeMedia || !initialInput || inputClaim !== initialInput || !acceptUserReceipt || receiptEdited ||
+            !new RegExp(`^gemini:${now}:user:[a-f0-9]{16}$`).test(message.id)) return null;
+        const raw = blockText(messageNode(latest));
+        const expectedFrame = compact(sessionFrame(binding));
+        if (!compact(raw).endsWith(expectedFrame) && !compact(unescapeReadback(raw)).endsWith(expectedFrame)) return null;
+        const exact = { ...message, text: submitted };
+        if (!acceptUserReceipt(exact, now)) return null;
+        formattedUserReadbacks.set(message.node, { id: message.id, readback: message.text, submitted });
+        return exact;
       }, receiptCurrent, receiptTimeoutMs || 180000);
     } finally {
+      for (const type of sendEdits) document.removeEventListener(type, noteReceiptEdit, true);
       if (outgoingMention === ownMention) outgoingMention = null;
     }
     if (!accepted) return refused('send-acceptance-unconfirmed');
@@ -1527,15 +1553,18 @@ var CLF_DOM = (() => {
   function approvalCards() {
     return safe(() => {
       const cards = [];
-      for (const card of all('remy-confirmation-card').filter(shown)) {
-        const header = card?.querySelector('[data-test-id="header"]');
+      for (const card of all(APPROVAL_CARD).filter(shown)) {
+        const v2 = card.matches('remy-confirmation-card-v2');
+        const header = card.querySelector(v2 ? '[data-test-id="gem-banner-title-slot"]' : '[data-test-id="header"]');
         const connector = compact(text(header));
         if (!header || !connector || connector.length > 160) continue;
         // Native header contains only the connector name. Its permission
         // sentence is a separate direct paragraph in the body; both must agree.
-        const body = card.querySelector('[data-test-id="body"]');
+        const body = card.querySelector(v2 ? '[data-test-id="gem-banner-description-slot"]' : '[data-test-id="body"]');
         if (!body) continue;
-        const lines = [...new Set(all('p,summary,button,[role="button"]', body).filter(shown).map(node => compact(text(node))))];
+        const headings = all('p,summary,button,[role="button"]', body).filter(shown).map(node => compact(text(node)));
+        const v2Question = v2 && /^Let Gemini use [^?]{1,160}\?/i.exec(compact(text(body)))?.[0];
+        const lines = [...new Set(v2Question ? [...headings, v2Question] : headings)];
         const titles = lines.filter(value => value.length <= 500).flatMap(line => {
           const previous = /^Let Gemini use [“"](.+?)[”"] from (.+?)$/i.exec(line);
           if (previous) return previous[2] === connector ? [{ line, tool: previous[1] }] : [];
@@ -1543,7 +1572,7 @@ var CLF_DOM = (() => {
           return question ? [{ line, tool: compact(question[1]) }] : [];
         });
         const title = titles.length === 1 ? titles[0] : null;
-        const buttons = all('button', card).filter(node => shown(node) && node.closest('remy-confirmation-card') === card);
+        const buttons = all('button', card).filter(node => shown(node) && node.closest(APPROVAL_CARD) === card);
         const allow = buttons.filter(node => allowOnceLabel.test(compact(text(node))));
         const always = buttons.filter(node => alwaysAllowLabel.test(compact(text(node))));
         const deny = buttons.filter(node => denyLabel.test(compact(text(node))));
@@ -1551,7 +1580,7 @@ var CLF_DOM = (() => {
         // Historical completed cards remain mounted, often with a working Expand
         // text button. Only an enabled decision can keep this conversation waiting.
         if (![allow[0], always[0], deny[0]].some(enabled)) continue;
-        const detail = all('[data-test-id="body"],[data-test-id="collapsed-details"]', card).map(text).join('\n');
+        const detail = [...new Set([body, ...all('[data-test-id="body"],[data-test-id="collapsed-details"]', card)])].map(text).join('\n');
         // A native display title such as "write stdin" is not the machine tool
         // "write". Only a complete single-token detail can override the exact
         // permission title; otherwise policy checks that whole title below.
@@ -1644,15 +1673,15 @@ var CLF_DOM = (() => {
     })().finally(() => { approvalFlight = null; });
     return approvalFlight;
   }
-  const pendingApprovalIn = root => all('remy-confirmation-card button', root).some(button =>
+  const pendingApprovalIn = root => all(':is(' + APPROVAL_CARD + ') button', root).some(button =>
     enabled(button) && [allowOnceLabel, alwaysAllowLabel, denyLabel].some(label => label.test(compact(text(button)))));
   const approvalWaiting = () => pendingApprovalIn(document);
   const approvalOnlyResponse = node => {
-    if (!node?.querySelector('remy-confirmation-card')) return false;
+    if (!node?.querySelector(APPROVAL_CARD)) return false;
     const body = messageNode({ node, role: 'assistant' });
     if (!body) return true;
     const copy = body.cloneNode(true);
-    for (const control of copy.querySelectorAll('remy-confirmation-card,action-card,button,script,style')) control.remove();
+    for (const control of copy.querySelectorAll(`${APPROVAL_CARD},action-card,button,script,style`)) control.remove();
     return !compact(text(copy));
   };
   const messageComplete = message => Boolean(message?.node?.querySelector('.response-footer.complete')) &&
@@ -1691,14 +1720,21 @@ var CLF_DOM = (() => {
   }
   const composerAttachmentNames = () => attachmentRows().map(attachmentName).filter(name => name !== null).sort();
   const hasComposerAttachments = () => attachmentRows().length > 0;
-  function attachmentsMatch(rows, names) {
-    if (rows.length !== names.length) return false;
-    const unmatched = names.slice();
-    return rows.every(row => {
+  function attachmentsMatch(rows, files) {
+    if (rows.length !== files.length) return false;
+    const unmatched = files.slice(), renamed = [];
+    for (const row of rows) {
       const name = attachmentName(row);
-      if (!name) return true; // The file chip may be visible before its label.
-      const index = unmatched.indexOf(name);
-      if (index < 0) return false;
+      if (!name) continue; // A native tile can appear before its tooltip hydrates.
+      const index = unmatched.findIndex(file => file.name === name);
+      if (index >= 0) unmatched.splice(index, 1);
+      else renamed.push(row);
+    }
+    // A pasted image's native tooltip can be renamed as its preview hydrates.
+    // Match those new image tiles to the pasted image files, never to documents.
+    return renamed.every(row => {
+      const index = unmatched.findIndex(file => file.type.startsWith('image/'));
+      if (index < 0 || !attachmentPreview(row)) return false;
       unmatched.splice(index, 1);
       return true;
     });
@@ -1707,14 +1743,16 @@ var CLF_DOM = (() => {
     const src = row.querySelector('.file-preview-container img')?.getAttribute('src');
     return src?.startsWith('blob:') ? src : null;
   }
-  function ownsAttachments({ nodes, names, host, previews }) {
+  function ownsAttachments({ nodes, files, host, previews }) {
     if (composerBox() !== host) return false;
     const rows = attachmentRows();
-    if (!attachmentsMatch(rows, names)) return false;
+    if (!attachmentsMatch(rows, files)) return false;
     const remaining = new Set(rows);
     return nodes.every((node, index) => {
       if (remaining.delete(node)) {
-        previews[index] ??= attachmentPreview(node);
+        const preview = attachmentPreview(node);
+        if (preview && previews[index] && preview !== previews[index]) return false;
+        previews[index] ??= preview;
         return true;
       }
       // A regenerated tile must still show this upload's original blob.
@@ -1746,7 +1784,6 @@ var CLF_DOM = (() => {
     const box = composer(), host = composerBox(), route = location.href;
     if (!host || !box || files.length > 20 || !current() || !draft?.current() || hasComposerAttachments()) return refuse('entry-not-owned');
     if (files.some(file => !file.name || file.name.length > 512)) return refuse('filename-unconfirmed');
-    const names = files.map(file => file.name);
     const priorAlerts = new Set(all('[role="alert"]').filter(shown));
     let revoked = false;
     const interrupt = event => {
@@ -1766,10 +1803,10 @@ var CLF_DOM = (() => {
         if (all('[role="alert"]').some(node => shown(node) && !priorAlerts.has(node))) return { error: 'new-alert' };
         const rows = attachmentRows();
         if (rows.length > files.length) return { error: 'extra-preview' };
-        return attachmentsMatch(rows, names) ? { rows } : null;
+        return attachmentsMatch(rows, files) ? { rows } : null;
       }, onTarget, 15000);
       if (!staged?.rows || !onTarget()) return refuse(staged?.error || (onTarget() ? 'paste-not-staged' : 'lease-withdrawn'));
-      draft.attachments(staged.rows, names);
+      draft.attachments(staged.rows, files.map(({ name, type }) => ({ name, type })));
       return draft.current();
     } catch { return refuse('paste-unavailable'); }
     finally { for (const type of editEvents) document.removeEventListener(type, interrupt, true); }

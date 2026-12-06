@@ -16,11 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
-  '1.5.7': {
+  '1.5.8': {
     lead: () => t('Send Gemini and Claude messages with fewer interruptions.'),
     highlights: [
       { icon: 'i-check', title: () => t('Confirm Gemini delivery sooner'), text: () => t('OneCode sends your first chat message directly and confirms delivery while Gemini is working.') },
-      { icon: 'i-chat', title: () => t('Keep approvals with the original task'), text: () => t('Gemini approval clicks stay with the original question, and Claude recognizes the native OneCode skill chip.') }
+      { icon: 'i-chat', title: () => t('Keep approvals with the original task'), text: () => t('Gemini approval clicks stay with the original question, and Claude recognizes the native OneCode skill chip.') },
+      { icon: 'i-check', title: () => t('Send pasted images in Gemini'), text: () => t('The same attached image stays with the draft as Gemini loads its preview.') }
     ]
   },
   '1.5.5': {
