@@ -6758,7 +6758,7 @@ function paintPendingInputs(): void {
   const host = $('inputQueue');
   const previous = new Map([...host.querySelectorAll<HTMLElement>(':scope > .pending-message')].map(row => [row.dataset.inputId, row]));
   const next = rows.filter(entry => !historicalAutomaticInput(entry)).map(entry => {
-    const sig = JSON.stringify([entry.text, entry.state, canSendQueuedNow(entry), entry.error, entry.apiRecovery, entry.dueAt, notice(entry), routeHeld(entry), queuedWaitReason(entry), apiPendingInputStatus(entry), entry.stagesApplied,
+    const sig = JSON.stringify([entry.text, entry.state, entry.providerStartedAt, canSendQueuedNow(entry), entry.error, entry.apiRecovery, entry.dueAt, notice(entry), routeHeld(entry), queuedWaitReason(entry), apiPendingInputStatus(entry), entry.stagesApplied,
       entry.stages, entry.attachments?.map(file => file.id), entry.images?.map(image => [image.name, image.dataUrl.length]),
       hasLaterModelActivity(entry.deliveredAt ?? entry.offeredAt ?? entry.createdAt)]);
     const old = previous.get(entry.id);

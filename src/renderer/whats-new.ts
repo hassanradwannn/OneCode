@@ -16,7 +16,7 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
-  '1.5.10': {
+  '1.5.11': {
     lead: () => t('See when Gemini starts working.'),
     highlights: [
       { icon: 'i-chat', title: () => t('Show Gemini thinking'), text: () => t('OneCode shows Gemini’s thinking activity while the native message receipt loads.') },
