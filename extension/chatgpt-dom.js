@@ -3191,7 +3191,8 @@ var CLF_DOM = (() => {
         if (ownedTiles && tiles.length !== ownedTiles.length) return reject('attachment-count-changed');
         const ready = !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
           (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()));
-        const matched = tiles.length === images.length && matchesUploadBatch(images, tiles, Boolean(draft), uploadStartedAt);
+        const sameTiles = ownedTiles && tiles.every(tile => ownedTiles.includes(tile));
+        const matched = tiles.length === images.length && matchesUploadBatch(images, tiles, Boolean(draft || sameTiles), uploadStartedAt);
         if (!ownedTiles && matched) {
           ownedTiles = tiles;
           ownedPreviews = draft ? tiles.map(composerPreviewSource) : null;
@@ -3208,7 +3209,7 @@ var CLF_DOM = (() => {
           return;
         }
         unmatchedSince = null;
-        if (tiles.some(node => !ownedTiles.includes(node))) {
+        if (!sameTiles && ownedTiles !== tiles) {
           // React can replace image controls when an upload settles. A unique local
           // preview in the same attachment container identifies each original image.
           const previews = tiles.map(composerPreviewSource);
