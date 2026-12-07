@@ -1830,7 +1830,7 @@ var CLF_DOM = (() => {
         const rows = attachmentRows();
         if (rows.length > files.length) return { error: 'extra-preview' };
         return attachmentsMatch(rows, files) ? { rows } : null;
-      }, onTarget, 15000);
+      }, onTarget, 15000 + (files.length - 1) * 1000);
       if (!staged?.rows || !onTarget()) return refuse(staged?.error || (onTarget() ? 'paste-not-staged' : 'lease-withdrawn'));
       draft.attachments(staged.rows, files.map(({ name, type }) => ({ name, type })));
       return draft.current();

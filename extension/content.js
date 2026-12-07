@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 170;
+  const RECORDER_VERSION = 171;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -15609,7 +15609,12 @@
               transferFailure = t('content_delivery_attachment_transfer_failed', 'Attachment transfer failed. The message was not sent.');
               return null;
             }
-            const bytes = Uint8Array.from(atob(chunk), char => char.charCodeAt(0));
+            let bytes;
+            try { bytes = Uint8Array.from(atob(chunk), char => char.charCodeAt(0)); }
+            catch {
+              transferFailure = t('content_delivery_attachment_transfer_failed', 'Attachment transfer failed. The message was not sent.');
+              return null;
+            }
             if (bytes.length !== Math.min(524288, attachment.size - offset)) {
               transferFailure = t('content_delivery_attachment_transfer_incomplete', 'Attachment transfer was incomplete.');
               return null;

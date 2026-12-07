@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.5.12': {
+    lead: () => t('Send batches of screenshots and files more reliably.'),
+    highlights: [
+      { icon: 'i-check', title: () => t('Recognize renamed screenshots'), text: () => t('OneCode can confirm every image when ChatGPT gives same-named screenshots different filenames.') },
+      { icon: 'i-chat', title: () => t('Report upload problems sooner'), text: () => t('OneCode preserves the draft and reports when a completed set of previews differs from the files you attached.') }
+    ]
+  },
   '1.5.11': {
     lead: () => t('See when Gemini starts working.'),
     highlights: [

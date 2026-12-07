@@ -1034,6 +1034,8 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       if (!terminal(prior)) await materializeOpening(prior);
       return { ...prior };
     }
+    if ((input.images?.length ?? 0) + (input.attachments?.length ?? 0) > 20)
+      throw new Error('Attach up to 20 files per message');
     const requestedSession = input.sessionId ? await getSession(input.sessionId) : null;
     if (immediateSteerConversation && (requestedSession?.conversationId !== immediateSteerConversation ||
         chatProviderForConversation(immediateSteerConversation) !== 'chatgpt' || !input.steerTurnId ||

@@ -528,8 +528,11 @@ var CLF_DOM = (() => {
     const remaining = new Set(rows);
     return nodes.every((node, index) => {
       const preview = previews[index], observed = blobPreview(node);
-      let match = remaining.has(node) && (!preview || !observed || observed === preview) ? node :
-        preview && [...remaining].find(row => blobPreview(row) === preview);
+      let match = remaining.has(node) && (!preview || !observed || observed === preview) ? node : null;
+      if (!match && !node.isConnected && preview) {
+        const replacements = [...remaining].filter(row => blobPreview(row) === preview);
+        if (replacements.length === 1) match = replacements[0];
+      }
       // Claude can replace a staged document tile with its rendered file tile.
       // The upload's exact unique name can follow that transition in the owned
       // composer. Trusted edits revoke the lease, and images still need blob proof.
@@ -630,7 +633,7 @@ var CLF_DOM = (() => {
         const rows = attachmentRows();
         if (rows.length > files.length) return { error: 'upload-attachment-mismatch' };
         return attachmentsMatch(rows, names, pastedAt) ? { rows } : null;
-      }, survives);
+      }, survives, 15000 + (files.length - 1) * 1000);
       if (!staged?.rows || !owns()) return refuse(staged?.error || (!survives() ? 'upload-draft-changed' : paste ? 'paste-not-staged' : 'upload-not-staged'));
       // Native Send owns the timing of upload completion. Lease the staged
       // tiles now and let send() use the first enabled provider Send button.

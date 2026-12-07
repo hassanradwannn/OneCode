@@ -850,6 +850,7 @@ var CLF_DOM = (() => {
         !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]');
     };
     return {
+      textCurrent: same,
       attachments(nodes) { if (!same()) return false; files = [...nodes]; return true; },
       current: ownsAttachments,
       async clear() {
@@ -3088,6 +3089,7 @@ var CLF_DOM = (() => {
       if (image.name === 'image.png' && image instanceof File && image.type === 'image/png') group.clipboardPngs++;
       pending.set(image.name, group);
     }
+    const duplicateClipboardPngs = (pending.get('image.png')?.clipboardPngs ?? 0) > 1;
     // Reserve exact filenames first. For repeated originals, each new tile spends one
     // place in the batch, even when the provider gives two tiles the same display name.
     const renamed = [];
@@ -3116,35 +3118,44 @@ var CLF_DOM = (() => {
         clipboard.clipboardPngs--;
         continue;
       }
-      // ChatGPT assigns a UTC upload timestamp to both original PNGs and converted WebPs.
-      const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\)\.(?:png|webp)$/.exec(name);
-      if (!timestamp) return false;
+      // ChatGPT timestamps clipboard images in UTC and adds an eight-digit
+      // suffix to converted WebPs when several clipboard PNGs collide.
+      const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(-\d{8})?\)\.(png|webp)$/.exec(name);
+      if (!timestamp || (timestamp[7] && (!duplicateClipboardPngs || timestamp[8] !== 'webp'))) return false;
       const [, year, month, day, hour, minute, second] = timestamp;
       const renamedAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
-      if (!(renamedAt >= uploadStartedAt && renamedAt <= Math.min(Date.now(), uploadStartedAt + 15000))) return false;
+      if (!(renamedAt >= uploadStartedAt && renamedAt <= Date.now())) return false;
       clipboard.remaining--;
       clipboard.clipboardPngs--;
     }
     return [...pending.values()].every(group => group.remaining === 0);
   }
   async function uploadImages(images, stillCurrent = () => true, draft = null, files = [], { whileGenerating = false, explain } = {}) {
+    const refuse = reason => { explain?.(reason); return false; };
+    const current = () => stillCurrent() && (draft?.textCurrent?.() ?? true);
     if (files.length) images = [...(images || []), ...files];
     if (!images?.length) return true;
-    if (!Array.isArray(images) || images.length > 20 || !stillCurrent() || hasComposerAttachments()) return false;
+    if (!Array.isArray(images) || images.length > 20) return refuse('upload-batch-limit');
+    if (!current() || hasComposerAttachments()) return refuse('upload-draft-unavailable');
     // The current shell uses React-generated ids. Elect by the native upload kind
     // inside this exact composer's form; a second matching input is ambiguous.
     const host = composerBox();
     const candidates = [...(host?.querySelectorAll('input[type="file"]') || [])].filter(node =>
       !node.disabled && (files.length ? !node.accept : node.accept === 'image/*'));
     const input = candidates.length === 1 ? candidates[0] : null;
-    if (!input) return false;
+    if (!input) return refuse(candidates.length > 1 ? 'upload-input-ambiguous' : 'upload-input-unavailable');
     const priorTiles = new Set((composerBox() || composerActions()?.host)?.querySelectorAll('button[aria-label]') || []);
+    const uploadAlerts = () => [...document.querySelectorAll('[role="alert"]')].filter(node => displayed(node) &&
+      !node.closest(OWN_SURFACES)).map(node => [node, (node.textContent || '').trim()]).filter(([, notice]) =>
+      notice.length <= 500 && /\b(?:files?|attachments?|uploads?|images?)\b/i.test(notice) &&
+      /\b(?:limit|too many|failed|unsupported|unable|maximum|exceeds?|can only|can upload up to|couldn't|cannot)\b/i.test(notice));
+    const priorAlerts = new Map(uploadAlerts());
     const transfer = new DataTransfer();
     let uploadStartedAt;
     try {
       for (const image of images) {
         if (image instanceof File) { transfer.items.add(image); continue; }
-        if (typeof image.name !== 'string' || !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(image.dataUrl) || image.dataUrl.length > 512100) return false;
+        if (typeof image.name !== 'string' || !/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/.test(image.dataUrl) || image.dataUrl.length > 512100) return refuse('upload-file-invalid');
         const raw = atob(image.dataUrl.split(',')[1]);
         const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0));
         transfer.items.add(new File([bytes], image.name, { type: 'image/webp' }));
@@ -3152,35 +3163,51 @@ var CLF_DOM = (() => {
       input.files = transfer.files;
       uploadStartedAt = Math.floor(Date.now() / 1000) * 1000;
       input.dispatchEvent(new Event('change', { bubbles: true }));
-    } catch { return false; }
+    } catch { return refuse('native-upload-unavailable'); }
     return new Promise((resolve) => {
       // Image tiles can appear while the upload is still pending. Give them the
       // same bounded wait as files, under the app's 12-minute preparation claim.
       const timeout = 10 * 60_000, deadline = performance.now() + timeout;
       let observer, timer, poll;
       let ownedTiles = null, ownedPreviews = null;
+      let unmatchedSince = null;
       const finish = (ok) => { observer?.disconnect(); clearTimeout(timer); clearInterval(poll); resolve(ok); };
       const reject = reason => { explain?.(reason); finish(false); };
       const expired = () => {
-        reject(stillCurrent() ? 'upload-timeout' : 'upload-owner-changed');
+        reject(current() ? 'upload-timeout' : 'upload-owner-changed');
       };
       const check = () => {
-        if (!stillCurrent()) return reject('upload-owner-changed');
+        if (!current()) return reject('upload-owner-changed');
         if (performance.now() >= deadline) return expired();
         const host = composerBox() || composerActions()?.host;
         if (!host) return;
+        if (uploadAlerts().some(([node, notice]) => priorAlerts.get(node) !== notice)) return reject('native-upload-error');
         // ChatGPT's remove control names the complete filename. Each requested image
         // needs its own new tile; a substring or an old same-name tile is no upload ACK.
         const tiles = [...host.querySelectorAll('button[aria-label]')].filter((button) => !priorTiles.has(button) && composerFileName(button));
         // Every attached file must belong to this input. A newly added user attachment
         // cannot be silently included just because the requested subset finished uploading.
         if (tiles.length > images.length) return reject('unexpected-extra-attachments');
-        if (!ownedTiles && tiles.length === images.length && matchesUploadBatch(images, tiles, Boolean(draft), uploadStartedAt)) {
+        if (ownedTiles && tiles.length !== ownedTiles.length) return reject('attachment-count-changed');
+        const ready = !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
+          (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()));
+        const matched = tiles.length === images.length && matchesUploadBatch(images, tiles, Boolean(draft), uploadStartedAt);
+        if (!ownedTiles && matched) {
           ownedTiles = tiles;
           ownedPreviews = draft ? tiles.map(composerPreviewSource) : null;
         }
-        if (!ownedTiles) return;
-        if (tiles.length !== ownedTiles.length) return reject('attachment-count-changed');
+        if (!ownedTiles || !matched) {
+          // A ready composer can redraw filenames. Give the complete native
+          // batch time to settle, then report a mismatch instead of waiting
+          // for the long upload deadline when all its tiles already exist.
+          if (!ready || tiles.length !== images.length) unmatchedSince = null;
+          else {
+            unmatchedSince ??= performance.now();
+            if (performance.now() - unmatchedSince >= 5000) reject('upload-attachment-mismatch');
+          }
+          return;
+        }
+        unmatchedSince = null;
         if (tiles.some(node => !ownedTiles.includes(node))) {
           // React can replace image controls when an upload settles. A unique local
           // preview in the same attachment container identifies each original image.
@@ -3191,8 +3218,11 @@ var CLF_DOM = (() => {
             return reject('attachment-controls-changed');
           }
           ownedTiles = tiles;
+          ownedPreviews = previews;
+        } else if (ownedPreviews) {
+          ownedTiles.forEach((tile, index) => { ownedPreviews[index] ??= composerPreviewSource(tile); });
         }
-        if (!host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') && (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()))) {
+        if (ready) {
           if (draft?.attachments(ownedTiles) === false) return reject('composer-draft-changed');
           finish(true);
         }
