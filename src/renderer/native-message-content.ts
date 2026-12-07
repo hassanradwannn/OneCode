@@ -18,6 +18,7 @@ const number = (value: string | null | undefined) => value && /^\d{1,4}$/.test(v
 const SLIDER = '[role="slider"], input[type="range"]';
 const MAX_NATIVE_COPY_TEXT = 64_000;
 const COPY_ACTION = /^copy(?:\s|$)/i;
+const COPY_PROMPT = /^copy prompt$/i;
 const UNAVAILABLE_COPY_CONTENT = '[hidden], [aria-hidden="true"], [data-markdown-copy="exclude"], script, style, template';
 const NATIVE_BODY = 'img, math, mjx-container, [data-onecode-native-surface], [data-client-defined-widget], [role="radiogroup"]';
 
@@ -180,6 +181,10 @@ function copyButton(title: string, value: () => string, copy: NativeMessageActio
   return button;
 }
 
+function hasDirectText(node: Element): boolean {
+  return [...node.childNodes].some(child => child.nodeType === Node.TEXT_NODE && child.textContent?.trim());
+}
+
 /** A native copy card owns one visible text value and a dedicated Copy action. */
 function copyValueCardView(button: Element, title: string, options: NativeMessageActions) {
   if (!COPY_ACTION.test(title) || !label(button) || !button.matches('[data-d-component="button"]') ||
@@ -189,7 +194,7 @@ function copyValueCardView(button: Element, title: string, options: NativeMessag
       !card?.matches('[data-d-component="box"]') || card.lastElementChild !== row ||
       (card.children.length !== 2 && card.children.length !== 3)) return null;
   // Never replace a box that also carries content outside its structured fields.
-  if ([...card.childNodes, ...row.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) return null;
+  if (hasDirectText(card) || hasDirectText(row)) return null;
   const heading = card.children.length === 3 ? card.firstElementChild : null;
   const body = row.previousElementSibling;
   const field = 'p[data-d-component="text"]';
@@ -245,7 +250,7 @@ export function openImagePreview(src: string, title: string, closeLabel = 'Close
   close.focus();
 }
 
-/** Text for a visible, self-contained native prompt card whose handler is unavailable. */
+/** Plain text for a self-contained native prompt card without an explicit clipboard value. */
 function visiblePromptText(body: Element): string {
   const walk = (node: Node): string => {
     if (node.nodeType === 3) return node.textContent ?? '';
@@ -262,6 +267,61 @@ function visiblePromptText(body: Element): string {
     return element.matches('p, div, pre, ul, ol, h1, h2, h3, h4, blockquote') ? text + '\n\n' : text;
   };
   return walk(body).trim().replace(/\n{3,}/g, '\n\n');
+}
+
+/** Only a dedicated Copy prompt control can supply text from its own card. */
+function copyPromptCardView(button: Element, title: string, options: NativeMessageActions) {
+  if (!COPY_PROMPT.test(title) || !button.closest('[data-dil-response]')) return null;
+  const row = button.parentElement;
+  const actionSlot = row?.matches('[data-d-component="row"]') ? row : button;
+  const card = actionSlot.parentElement;
+  if (!card?.matches('[data-d-component="box"], [data-d-component="card"]') ||
+      (card.children.length !== 2 && card.children.length !== 3) || card.querySelectorAll('button').length !== 1 ||
+      hasDirectText(card) || actionSlot !== button && hasDirectText(actionSlot)) return null;
+
+  const header = actionSlot !== button && card.firstElementChild === actionSlot && actionSlot.children.length === 2 &&
+    actionSlot.lastElementChild === button && card.children[1]?.matches('p');
+  const footer = card.lastElementChild === actionSlot && (actionSlot === button || actionSlot.children.length === 1);
+  if (!header && !footer) return null;
+  const heading = header ? actionSlot.firstElementChild : card.children.length === 3 ? card.firstElementChild : null;
+  if (footer && heading && !heading.matches('p[data-d-component="text"]')) return null;
+  const detail = header ? card.children[1] : null;
+  // Older and compact captures can omit the provider's scroll attributes.
+  const source = header ? card.children[2] ?? null : actionSlot.previousElementSibling;
+  if (source && (!source.matches('p, pre, blockquote, ul, ol, [data-d-component="box"]') ||
+      source.matches(UNAVAILABLE_COPY_CONTENT))) return null;
+
+  const content = document.createElement('div');
+  content.className = 'native-copy-prompt-body';
+  if (source) content.append(source.cloneNode(true));
+  for (const hidden of content.querySelectorAll(UNAVAILABLE_COPY_CONTENT + ', [data-code-block-controls]')) hidden.remove();
+  sanitizeHtmlTree(content, { allowedTags: MESSAGE_TAGS, dropTags: MESSAGE_DROP_TAGS, preserveDirection: true,
+    safeHref: value => safeExternalLink(value) || safeProviderFileLink(value) ? value : null });
+  const payload = button.getAttribute('data-copy-text');
+  const text = payload?.trim() && payload.length <= MAX_NATIVE_COPY_TEXT ? payload : visiblePromptText(content);
+  if (!text || text.length > MAX_NATIVE_COPY_TEXT) return null;
+
+  const view = panel();
+  view.classList.add('native-copy-prompt');
+  const actions = document.createElement(header ? 'header' : 'footer');
+  if (heading && !heading.matches(UNAVAILABLE_COPY_CONTENT)) {
+    const caption = document.createElement('strong');
+    caption.textContent = label(heading);
+    (header ? actions : view).append(caption);
+  }
+  actions.append(copyButton(title, () => text, options.copy));
+  if (header) view.append(actions);
+  if (detail && !detail.matches(UNAVAILABLE_COPY_CONTENT)) {
+    const description = document.createElement('p');
+    description.textContent = label(detail);
+    view.append(description);
+  }
+  if (source) {
+    content.tabIndex = 0;
+    view.append(content);
+  }
+  if (footer) view.append(actions);
+  return { card, view };
 }
 
 function scorecardView(card: Scorecard, options: NativeMessageActions, index: number): HTMLElement {
@@ -540,55 +600,25 @@ export function stageNativeMessageContent(fragment: DocumentFragment, options: N
   for (const button of fragment.querySelectorAll(nativeCapture ? 'button[data-copy-text], [data-dil-response] button' : 'button[data-copy-text]')) {
     if (!fragment.contains(button) || !visible(button) || button.closest('[data-code-block-controls], [data-markdown-copy="exclude"]')) continue;
     const title = label(button) || 'Copy';
-    const copyCard = nativeCapture ? copyValueCardView(button, title, options) : null;
+    const copyCard = nativeCapture ? copyPromptCardView(button, title, options) ?? copyValueCardView(button, title, options) : null;
     if (copyCard) {
       stage(copyCard.card, copyCard.view);
       continue;
     }
     const payload = button.getAttribute('data-copy-text');
-    const row = button.parentElement, card = row?.parentElement;
-    const promptCard = /^copy prompt$/i.test(title) && button.closest('[data-dil-response]') &&
-      row?.matches('[data-d-component="row"]') && row.children.length === 2 && row.lastElementChild === button &&
-      card?.matches('[data-d-component="box"]') && card.firstElementChild === row && card.children[1]?.tagName === 'P';
-    const promptBody = promptCard && card?.children.length === 3 && card.children[2]?.matches('[data-d-component="box"][data-d-scrollable]') &&
-      visible(card.children[2]) ? card.children[2] : null;
-    const bodyText = promptBody ? visiblePromptText(promptBody) : '';
-    const copyText = payload?.trim() && payload.length <= MAX_NATIVE_COPY_TEXT ? payload
-      : bodyText && bodyText.length <= MAX_NATIVE_COPY_TEXT ? bodyText : null;
+    const copyText = payload?.trim() && payload.length <= MAX_NATIVE_COPY_TEXT ? payload : null;
     let view: HTMLElement;
     if (copyText) {
       view = copyButton(title, () => copyText, options.copy);
     } else if (button.closest('[data-dil-response]') && label(button) &&
-        (button.matches('[data-d-component="button"]') && /^copy\s/i.test(title) || /^copy prompt$/i.test(title))) {
-      const openLabel = /^copy prompt$/i.test(title) ? 'Open original prompt in provider' : 'Open original in provider';
+        (button.matches('[data-d-component="button"]') && /^copy\s/i.test(title) || COPY_PROMPT.test(title))) {
+      const openLabel = COPY_PROMPT.test(title) ? 'Open original prompt in provider' : 'Open original in provider';
       view = options.openOriginal ? action(openLabel, options.openOriginal) : document.createElement('span');
       if (!options.openOriginal) view.textContent = 'Available in the original provider chat';
       view.title = title;
       view.className = 'native-content-original';
     } else continue;
-    if (promptCard && row && card && (card.children.length === 2 || promptBody && copyText)) {
-      const box = panel(), heading = document.createElement('strong'), detail = document.createElement('p');
-      box.classList.add('native-copy-prompt');
-      heading.textContent = label(row.firstElementChild);
-      detail.textContent = label(card.children[1]);
-      const header = document.createElement('header'); header.append(heading, view);
-      box.append(header, detail);
-      if (promptBody) {
-        const content = document.createElement('div');
-        const body = promptBody.ownerDocument.createDocumentFragment();
-        content.className = 'native-copy-prompt-body';
-        body.append(...[...promptBody.childNodes].map(node => node.cloneNode(true)));
-        for (const hidden of body.querySelectorAll('[hidden], [aria-hidden="true"], [data-markdown-copy="exclude"]')) hidden.remove();
-        sanitizeHtmlTree(body, { allowedTags: MESSAGE_TAGS, dropTags: MESSAGE_DROP_TAGS, preserveDirection: true,
-          safeHref: value => safeExternalLink(value) || safeProviderFileLink(value) ? value : null });
-        content.append(body);
-        content.tabIndex = 0;
-        box.append(content);
-      }
-      stage(card, box);
-    } else {
-      stage(button, view);
-    }
+    stage(button, view);
   }
   return () => {
     for (const { slot, view, load } of cards) { slot.replaceWith(view); load?.(); }

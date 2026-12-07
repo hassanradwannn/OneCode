@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.0': {
+    lead: () => t('Copy ChatGPT prompts directly in OneCode.'),
+    highlights: [
+      { icon: 'i-file', title: () => t('Copy from a prompt card'), text: () => t('Copy prompt copies the text inside the card and confirms when it is on your clipboard.') }
+    ]
+  },
   '1.5.14': {
     lead: () => t('Manage project folders in Related folders.'),
     highlights: [
