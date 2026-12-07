@@ -59,8 +59,18 @@ export interface QueuedInputNowIntent {
 export const INPUT_RECEIPT_WAIT_MS = 120_000;
 
 type InputNotice = { recovery?: unknown; finishOwner?: { userRequested?: boolean }; purpose?: string; scheduleId?: string;
-  state: string; error?: string | null; createdAt: number; failedAt?: number; noticeDismissedAt?: number };
+  state: string; error?: string | null; createdAt: number; failedAt?: number; noticeDismissedAt?: number;
+  sendAuthorizedAt?: number; deliveredAt?: number };
 export const AUTOMATIC_INPUT_NOTICE_MS = 30 * 60_000;
+const SUPERSEDED_CONTINUE_NOTICES = new Set([
+  'Automatic Continue cancelled: new activity.',
+  'Automatic Continue cancelled: the source received new work.',
+  'Automatic Continue cancelled: the complete answer arrived.',
+  'Automatic Continue cancelled: another user message arrived.',
+  'Automatic Continue cancelled: another turn started.',
+  'Automatic Continue cancelled: the recorded turn changed.',
+  'Automatic Continue was not needed: the page shows a finished answer.'
+]);
 export function automaticInput(row: Pick<InputNotice, 'recovery' | 'finishOwner' | 'purpose' | 'scheduleId'>): boolean {
   return !!row.recovery || (!!row.finishOwner && !row.finishOwner.userRequested) || row.purpose === 'rotation' || !!row.scheduleId;
 }
@@ -68,6 +78,10 @@ export function automaticInput(row: Pick<InputNotice, 'recovery' | 'finishOwner'
  * ACKs and task proof. Presentation expiry can never refund a Send. */
 export function inputNoticeVisible(row: InputNotice, now = Date.now()): boolean {
   if (row.noticeDismissedAt !== undefined) return false;
+  // Include saved rows from older versions. The exact unsent outbox receipt
+  // stays durable even though routine recovery cancellations are not messages.
+  if (row.recovery && row.state === 'cancelled' && row.sendAuthorizedAt === undefined && row.deliveredAt === undefined &&
+      row.error && SUPERSEDED_CONTINUE_NOTICES.has(row.error)) return false;
   return !automaticInput(row) || !['failed', 'cancelled'].includes(row.state) || !row.error ||
     now - (row.failedAt ?? row.createdAt) < AUTOMATIC_INPUT_NOTICE_MS;
 }

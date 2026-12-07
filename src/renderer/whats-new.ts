@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.1': {
+    lead: () => t('Automatic Continue waits for the previous turn to end.'),
+    highlights: [
+      { icon: 'i-pulse', title: () => t('See what recovery is waiting for'), text: () => t('Continue stays queued while OneCode checks whether the provider ended the previous turn.') },
+      { icon: 'i-chat', title: () => t('Keep routine cancellations out of the chat'), text: () => t('Unsent Continue drafts disappear when the original work resumes. Delivery failures stay visible.') }
+    ]
+  },
   '1.6.0': {
     lead: () => t('Copy ChatGPT prompts directly in OneCode.'),
     highlights: [

@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 172;
+  const RECORDER_VERSION = 173;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -15299,6 +15299,7 @@
     if (message.recovery) {
       let veto = '';
       if (!await recoveryPageUnfinished(onTarget, why => { veto = why; })) {
+        intakeStage(veto || 'recovery-source-unavailable');
         // Never claimed, so no release report follows. A visible native final will not go away,
         // and unsaid it kept the app reloading this chat for hours (2026-10-02): say it once here.
         if (veto === 'page-final' && onTarget()) await ask({ type: 'desktop_input', id: message.id, conversationId: target, recoveryVeto: 'page-final' });
@@ -15344,7 +15345,12 @@
           await flush();
           if (!safe()) return false;
           const stopped = await ask({ type: 'desktop_input', id: input.id, owner: input.owner, conversationId: target, recoveryAction: 'stopped' });
-          if (stopped?.data?.ok !== true || !safe()) return false;
+          if (stopped?.data?.ok !== true) {
+            await ask({ type: 'desktop_input', id: input.id, owner: input.owner, fail: true,
+              error: 'After-turn pickup was withdrawn before Send.', detail: 'terminal-unconfirmed' });
+            return false;
+          }
+          if (!safe()) return false;
           await ask({ type: 'desktop_input', id: input.id, owner: input.owner, conversationId: target,
             refreshAction: 'dispatch', questionId: input.recovery.questionId });
           return false; // The replacement document owns preparation of this same input.
@@ -15419,6 +15425,15 @@
         return false; // No claim, insertion or Send: queued input survives recovery.
       }
       if (!composer || !onTarget() || (!warmupRecovery && !message.directTurn && ((!silencePickup && waitingOnGeneration()) || CLF_DOM.generating())) || !CLF_DOM.composerVisible()) return false;
+      if (message.recovery?.checkTerminal && !await recoveryTerminalEvidence(message.recovery.questionId, onTarget)) {
+        // A reloaded page can have a writable editor while the previous answer
+        // still runs. Keep this check outside the durable claim and draft path.
+        if (onTarget() && !CLF_DOM.generating()) {
+          intakeStage('terminal-unconfirmed');
+          await ask({ type: 'desktop_input', id: message.id, conversationId: target, recoveryVeto: 'terminal-unconfirmed' });
+        }
+        return false;
+      }
       intakeStage('claim');
       const reply = await ask({ type: 'desktop_input', id: message.id, conversationId: target, requiresAuthorization: true,
         ...(message.steerNow ? { offeredTurnId: message.directTurn?.id ?? null } : {}),
@@ -15440,13 +15455,16 @@
       if (input.recovery && ['ready', 'resumed'].includes(input.recovery.phase) && !input.nativeRecovery) {
         // The source was already idle. Native terminal evidence still owns the
         // checkpoint; an absent Stop icon cannot authorize the refresh.
-        if (!await recoveryTerminalEvidence(input.recovery.questionId, onTarget)) return false;
+        if (!await recoveryTerminalEvidence(input.recovery.questionId, onTarget)) {
+          noteWithdraw('terminal-unconfirmed');
+          return false;
+        }
         if (generating) finishGeneration(currentAssistantTurn(), { outcome: 'interrupted',
           detail: 'The exact native response settled before continuation recovery.' }, false);
         await flush();
         if (!onTarget()) return false;
         const settled = await ask({ type: 'desktop_input', id: input.id, owner: input.owner, conversationId: target, recoveryAction: 'settled' });
-        if (settled?.data?.ok !== true) return false;
+        if (settled?.data?.ok !== true) { noteWithdraw('terminal-unconfirmed'); return false; }
         claimedSilence = null;
         await ask({ type: 'desktop_input', id: input.id, owner: input.owner, conversationId: target,
           refreshAction: 'dispatch', questionId: input.recovery.questionId });
@@ -15927,13 +15945,15 @@
         ? await submittedUserDigest(submittedText).catch(() => null) : null;
       let receipt = null;
       let nativeSendRefusal = null;
+      const answerResumed = () => CLF_DOM.provider === 'chatgpt' && !!target && !message.directTurn &&
+        !input.recovery && !chatGPTAttachments && CLF_DOM.generating();
       // This text was inserted by the app, and the newer shell stores inserted text
       // Markdown-escaped — hard breaks as `\<newline>`. Measured 2026-09-26 on a chat started
       // from the app: its first row read back `[[COS_CONTEXT:19956]]\ You are…`, the raw
       // comparison never matched, and that first turn got no ACK, no turn start and no turn end
       // for Goal or Loop to act on. The bootstrap comparison is exact either way (raw, then one
       // unescape); a person's own sends keep the raw comparison in matchesUserSendReceipt.
-      const nativeSend = () => sendSubmittedText(sendingTarget, false, async sendCurrent => {
+      const nativeSend = () => sendSubmittedText(() => sendingTarget() && (sendAttempted || !answerResumed()), false, async sendCurrent => {
         // Preserve the outbox's revocable claim until the actual native Send is ready.
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
         authorizing = true;
@@ -16021,6 +16041,16 @@
         throw error;
       })) &&
           !(!CLF_DOM.warmupRecoveryPending?.() && !authorizing && !sendAttempted && !receipt && !draft.current() && draftCurrent() && await nativeSend())) {
+        if (!authorizing && !sendAttempted && !receipt && sendingTarget() && answerResumed()) {
+          // An unchanged app draft would itself veto the next recovery. Withdraw
+          // only this lease, then release the same unsent input back to the queue.
+          const cleared = await draft.clear() || (sendingTarget() && draft.withdraw());
+          draft.dispose();
+          draft = null;
+          claimedSilence = null;
+          return cleared ? fail(t('content_delivery_answer_resumed', 'Waiting because the answer resumed.'), 'answer-resumed')
+            : fail(t('content_delivery_draft_preserved', 'The composer changed; your draft was preserved'));
+        }
         if (CLF_DOM.provider === 'gemini' && CLF_DOM.warmupRecoveryPending?.()) return false;
         if (CLF_DOM.provider === 'gemini' && !input.recovery && authorizing && !sendAttempted && !receipt) {
           preserveAttachmentDraft = true;

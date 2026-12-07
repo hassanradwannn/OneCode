@@ -38,7 +38,7 @@ import { tunnelRouteSettling } from './tunnel/route-settle.js';
 import { armProjectCreate, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
 import { CHAT_PROVIDERS, DEFAULT_CHAT_PROVIDER, isBrowserChatProvider, chatProviderCapabilities, chatProviderConversationUrl, chatProviderForConversation, chatProviderHomeUrl, isChatProviderConversationId, type ChatProvider } from '../shared/chat-provider.js';
 import { wakeBrowserUrl } from './browser-startup.js';
-import { hasPendingBrowserSteer, noteBrowserInputRouting, recordedBrowserSteer } from './session/input.js';
+import { deferUnsettledRecoveryInput, hasPendingBrowserSteer, noteBrowserInputRouting, recordedBrowserSteer } from './session/input.js';
 let browserWake: ReturnType<typeof attachBrowserWake> | null = null;
 import { browserWindowBounds, currentBrowserWorkArea } from './browser-window-layout.js';
 export { setBrowserWorkArea } from './browser-window-layout.js';
@@ -3753,6 +3753,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const ended = !!target && await endRecoveryInput(body.id, target);
       if (ended) changed();
       return json(res, 200, { ok: ended }, origin);
+    }
+    if (body.recoveryVeto === 'terminal-unconfirmed') {
+      const deferred = !!target && await deferUnsettledRecoveryInput(body.id, target);
+      if (deferred) changed();
+      return json(res, 200, { ok: deferred }, origin);
     }
     if (typeof body.silenceBusyTurnId === 'string') {
       const deferred = !!target && await deferSilenceInput(body.id, target, body.silenceBusyTurnId);
@@ -8786,6 +8791,8 @@ async function sessionRecoveryCountdowns(sessionId: string, conversationId: stri
   const providerLimit = providerHistoryBackoff(conversationId);
   if (providerLimit) return [{ kind: 'provider-limit', deadline: providerLimit }];
   if (recovery?.silenceBoundary && recoveryInputAllowed(sessionId, conversationId)) {
+    if (recovery.state === 'queued' && recovery.recovery?.retryAt && !recovery.nativeRecovery)
+      return [{ kind: 'continue-terminal', deadline: recovery.recovery.retryAt, next: 'continue' }];
     const wait = recovery.silenceBoundary.listenUntil ?? 0;
     const pickup = pickupWatch.get(conversationId);
     result.push(wait > Date.now() || !pickup ? {
@@ -9620,6 +9627,13 @@ async function noteRecoveryObservations(
   const sameFailedRepair = thinkingFailed && activity.terminal && ended.turnId &&
     repaired?.reason === 'silence' && repaired.sessionId === sessionId &&
     (repaired.silenceGrant?.turnId ?? repaired.progress?.turnId) === ended.turnId ? repaired : null;
+  // A replacement document can close the local lifecycle before it records the
+  // actual answer. That boundary must not refund the original silence reload.
+  const completedWithoutFinalAfterReload = sessionId && recorded?.conversationId === conversationId &&
+    !recorded.activeTurnId && activity.terminal && ended?.outcome === 'completed' && ended.turnId &&
+    activity.endedTurnId === ended.turnId && repaired?.reason === 'silence' && repaired.state === 'done' &&
+    repaired.sessionId === sessionId && (repaired.silenceGrant?.turnId ?? repaired.progress?.turnId) === ended.turnId &&
+    !await readCompletedFinal(sessionId, conversationId, ended.turnId) && repairsInFlight.get(conversationId) === repaired;
   const selected = recorded?.selectedModel;
   const provenModel = selected?.conversationId === conversationId
     ? isProModel(selected.model, selected.reasoningEffort) ? 'pro' as const : 'other' as const
@@ -9648,7 +9662,8 @@ async function noteRecoveryObservations(
       await revokeSilenceInputs(sessionId);
       await revokeSilenceLoop(conversationId);
     }
-    if (!sameFailedRepair && (!activity.terminal || !observations.some(item => item.kind === 'turn_end' && item.outcome === 'stalled')))
+    if (!sameFailedRepair && !completedWithoutFinalAfterReload &&
+        (!activity.terminal || !observations.some(item => item.kind === 'turn_end' && item.outcome === 'stalled')))
       noteRecoveryActivity(conversationId);
     notePickupActivity(conversationId);
     // A current-turn interim can push an existing deadline; historical transcript/page rows

@@ -13,6 +13,7 @@ export function renderRecoveryCountdowns(host: HTMLElement, countdowns: readonly
     host.replaceChildren(...countdowns.map(countdown => {
       const row = el('div', 'recovery-notice');
       const label = el('span', 'queue-label', () => {
+        if (countdown.kind === 'continue-terminal') return t('Automatic Continue · waiting for the previous turn to end');
         if (countdown.next) {
           const reason = countdown.kind === 'pickup-stopped' ? t('Recovery stopped') : countdown.kind === 'pickup' ? t('Waiting for delivery') : countdown.kind === 'post-reload'
             ? countdown.generating ? t('Reloaded · turn still marked generating') : t('Reloaded') :
@@ -40,6 +41,8 @@ export function renderRecoveryCountdowns(host: HTMLElement, countdowns: readonly
         ? t('The browser did not collect the pending step after {0} automatic reload attempts. Its original queued input or Goal obligation remains saved. OneCode will not reload this chat for this step again; open the chat to continue manually.', [String(countdown.attempts ?? 3)])
         : countdown.kind === 'native-busy' || countdown.generating
         ? t('Delivery was deferred because the turn is still marked generating. This is the remaining extra wait, not a new reload timer. Fresh work or a final answer cancels recovery.')
+        : countdown.kind === 'continue-terminal'
+        ? t('Continue stays queued until the provider confirms the previous turn ended. New activity cancels this attempt.')
         : countdown.next === 'continue'
         ? providerText('New activity, a final answer or your Stop cancels automatic Continue. Stop is used only if Gemini is still generating.')
         : countdown.kind === 'unattributed-wait'
@@ -74,6 +77,8 @@ export function renderRecoveryCountdowns(host: HTMLElement, countdowns: readonly
       ? t('Stopped after {0} attempts', [String(countdown.attempts ?? 3)])
       : countdown.kind === 'pickup'
       ? seconds ? t('Reload in {0}', [time]) : t('Reload pending…')
+      : countdown.kind === 'continue-terminal'
+      ? seconds ? t('Check in {0}', [time]) : t('Checking for activity…')
       : countdown.next === 'continue'
       ? seconds ? t('Continue in {0}', [time]) : t('Preparing Continue…')
       : countdown.kind === 'tab-recovery'

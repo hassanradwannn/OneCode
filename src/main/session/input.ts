@@ -144,6 +144,8 @@ const entrySchema = inputArgs.extend({
     stopOwner: z.string().optional(), closedOnce: z.literal(true).optional(),
     /** First release of an unbroken run of pages withdrawing this Continue before Send (#820). */
     withdrawnSince: z.number().optional(),
+    /** The next browser probe can wait without changing the reload pickup schedule. */
+    retryAt: z.number().optional(),
     /** A page refused this Continue before claiming it, so it ended unsent; see endRecoveryInput. */
     ended: z.literal('page-final').optional() }).optional(),
   /** Exact native turn this browser correction may join. New explicit Steer freezes its source question too. */
@@ -230,6 +232,8 @@ const UNCERTAIN_SEND_MS = 15 * 60_000;
 const FRESH_OPENING_PREPARATION_MS = 6 * 60_000;
 /** A browser navigation has no Send authority. Bound a lost dispatch receipt rather than deadlocking the outbox forever. */
 const NATIVE_REFRESH_CONFIRM_MS = 6 * 60_000;
+const RECOVERY_TERMINAL_RETRY_MS = 5_000;
+const RECOVERY_TERMINAL_WAIT = 'Automatic Continue is waiting for the provider to confirm the previous turn ended.';
 const UNCLAIMED_PICKUP_RETRY_MIN_MS = 2 * 60_000;
 const UNCLAIMED_PICKUP_RETRY_MAX_AGE_MS = 30 * 60_000;
 /**
@@ -507,8 +511,8 @@ export function deliveryProof(row: Readonly<InputEntry>): DeliveryProof {
   if (terminal(row)) return neverAuthorized(row) || row.error === GEMINI_SEND_WITHDRAWN ? 'not_sent' : 'unconfirmed';
   return row.state === 'queued' || (row.state === 'browser' && neverAuthorized(row)) ? 'pending' : 'unconfirmed';
 }
-const preparable = (row: InputEntry): boolean => row.state === 'queued' ||
-  (row.state === 'browser' && row.requiresAuthorization === true && row.sendAuthorizedAt === undefined);
+const preparable = (row: InputEntry): boolean => (row.recovery?.retryAt ?? 0) <= Date.now() &&
+  (row.state === 'queued' || (row.state === 'browser' && row.requiresAuthorization === true && row.sendAuthorizedAt === undefined));
 const needsHistory = (row: InputEntry): boolean => row.purpose !== 'decision' && !row.historyRecorded &&
   ((row.state === 'tool' && Number.isFinite(row.offeredAt)) || ((row.state === 'sent' || row.state === 'cancelled') && !!row.messageId));
 const pendingStages = (row: InputEntry): boolean => row.state === 'sent' && !!row.stages?.length && !row.stagesApplied;
@@ -2001,6 +2005,9 @@ export function advanceRecoveryInput(id: string, owner: string, conversationId: 
             ...(action === 'stop' ? { stopOwner: owner } : {}) },
           ...(action === 'stopped' || action === 'settled' ? { nativeRecovery: { turnId: row.silenceBoundary!.turnId,
             questionId: row.recovery.questionId, phase: 'ready-to-refresh' as const } } : {}) };
+    // A native observation and its journal can arrive in either order. Don't
+    // leave an input in a refresh phase that cannot spend its navigation.
+    if ((action === 'stopped' || action === 'settled') && !await inputRefreshCurrent(next)) return false;
     await commit(current.map(entry => entry === row ? next : entry));
     // Recording can accept resumed work while this write is pending. A written
     // Stop claim is spent even when its permission was revoked before publication.
@@ -2173,9 +2180,11 @@ export async function recordedBrowserSteer(session: SessionSummary, browser: str
     ? { sourceTurnId: activeTurnId, sourceQuestionId: source.questionId, questionId: nativeQuestion.messageId } : null;
 }
 
-export function pendingBrowserInputs(): Promise<Array<{ id: string; conversationId: string | null; chatProvider?: ChatProvider; modelSurface?: import('../../shared/chat-models.js').NativeModelSurface; steerTurnId?: string; steerNow?: true; warmupRecovery?: ReturnType<typeof warmupRecoveryView>; recovery?: { questionId: string; stop: boolean; phase?: NonNullable<InputEntry['recovery']>['phase'] }; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string }>> {
+type BrowserRecoveryOffer = { questionId: string; stop: boolean; phase?: NonNullable<InputEntry['recovery']>['phase']; checkTerminal?: true };
+
+export function pendingBrowserInputs(): Promise<Array<{ id: string; conversationId: string | null; chatProvider?: ChatProvider; modelSurface?: import('../../shared/chat-models.js').NativeModelSurface; steerTurnId?: string; steerNow?: true; warmupRecovery?: ReturnType<typeof warmupRecoveryView>; recovery?: BrowserRecoveryOffer; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string }>> {
   return serial(async () => {
-    const result: Array<{ id: string; conversationId: string | null; chatProvider?: ChatProvider; modelSurface?: import('../../shared/chat-models.js').NativeModelSurface; steerTurnId?: string; steerNow?: true; warmupRecovery?: ReturnType<typeof warmupRecoveryView>; recovery?: { questionId: string; stop: boolean; phase?: NonNullable<InputEntry['recovery']>['phase'] }; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string }> = [];
+    const result: Array<{ id: string; conversationId: string | null; chatProvider?: ChatProvider; modelSurface?: import('../../shared/chat-models.js').NativeModelSurface; steerTurnId?: string; steerNow?: true; warmupRecovery?: ReturnType<typeof warmupRecoveryView>; recovery?: BrowserRecoveryOffer; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string }> = [];
     const current = await load();
     const updates = new Map<string, InputEntry>();
     for (let entry of browserOrder(current)) {
@@ -2207,6 +2216,7 @@ export function pendingBrowserInputs(): Promise<Array<{ id: string; conversation
           ...(entry.modelSurface && entry.mode !== 'finish' ? { modelSurface: entry.modelSurface } : {}),
           ...(entry.recovery ? { recovery: { questionId: entry.recovery.questionId,
             ...(entry.recovery.phase === 'stopping' ? { phase: entry.recovery.phase } : {}),
+            ...(!entry.nativeRecovery && ['ready', 'resumed'].includes(entry.recovery.phase) ? { checkTerminal: true as const } : {}),
             stop: entry.silenceBoundary?.nativeBusy === true && entry.recovery.phase === 'ready' } } : {}),
           ...(silenceTurnId ? { silenceTurnId } : {}),
           ...(entry.directTurn ? { directTurn: entry.directTurn } : {}),
@@ -2937,6 +2947,20 @@ export function endRecoveryInput(id: string, conversationId: string): Promise<bo
   });
 }
 
+/** No draft or browser claim was needed to learn the source has no terminal proof yet. */
+export function deferUnsettledRecoveryInput(id: string, conversationId: string): Promise<boolean> {
+  return serial(async () => {
+    const current = await load();
+    const row = current.find(entry => entry.id === id && entry.conversationId === conversationId &&
+      entry.state === 'queued' && !entry.nativeRecovery && entry.sendAuthorizedAt === undefined && preparable(entry));
+    if (!row?.recovery || !['ready', 'resumed'].includes(row.recovery.phase) || !await recoveryCurrent(row)) return false;
+    const retryAt = Date.now() + RECOVERY_TERMINAL_RETRY_MS;
+    await commit(current.map(entry => entry === row
+      ? { ...row, error: RECOVERY_TERMINAL_WAIT, recovery: { ...row.recovery!, retryAt } } : entry));
+    return true;
+  });
+}
+
 export function failBrowserInput(id: string, owner: string, error: string, detail?: string,
   source?: { browser: string | null; conversationId: string | null }): Promise<boolean> {
   return serial(async () => {
@@ -2958,7 +2982,7 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
     if (entry.state !== 'browser') return false;
     // These codes are emitted only by the pre-Send owner. A spent authorization
     // can never use this path to refund its Send authority.
-    const waitingReason = detail === 'turn-progressed' || detail?.startsWith('turn-progressed-') ||
+    const waitingReason = detail === 'answer-resumed' || detail === 'turn-progressed' || detail?.startsWith('turn-progressed-') ||
       (entry.sendNowAt !== undefined && ['turn-changed', 'new-user-message'].includes(detail ?? '')) ? 'answer-resumed'
       : detail === 'editor-unavailable' ? 'editor-unavailable'
       : detail === 'page-closed' || detail === 'left-chat' ? 'document-rebind' : null;
@@ -3007,8 +3031,11 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
       }
       const now = Date.now();
       const since = entry.recovery.withdrawnSince ?? now;
+      const terminalUnconfirmed = detail === 'terminal-unconfirmed';
+      const released = releaseRecoveryClaim(entry, terminalUnconfirmed ? RECOVERY_TERMINAL_WAIT : error);
       await commit(current.map(row => row === entry
-        ? { ...releaseRecoveryClaim(row, error), recovery: { ...releaseRecoveryClaim(row, error).recovery!, withdrawnSince: since } } : row));
+        ? { ...released, recovery: { ...released.recovery!, withdrawnSince: since,
+            retryAt: terminalUnconfirmed ? now + RECOVERY_TERMINAL_RETRY_MS : undefined } } : row));
       return true;
     }
     // The document reports this only while its native Send has never been attempted.

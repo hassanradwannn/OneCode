@@ -173,7 +173,7 @@ export interface ControlApiJob {
 export interface ControlApiRecovery {
   /**
    * `unattributed`, `unattributed-wait`, `assistant-error`, `tab-recovery`, `thinking-failed`,
-   * `native-busy`, `silence`, `post-reload` or `pickup`.
+   * `native-busy`, `silence`, `post-reload`, `continue-terminal` or `pickup`.
    */
   kind: string;
   /** Milliseconds since the epoch. When the app has not fixed an end for a wait, this is the moment of the read. */
