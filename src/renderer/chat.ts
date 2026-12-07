@@ -5,6 +5,7 @@ import { neutralProgressCopy } from '../shared/provider-copy.js';
 import { hasProviderDirective, resolvedCapture, withoutProviderDirectives } from '../shared/content-reference.js';
 import { initChatSearch, type ChatSearch } from './chat-search.js';
 import { initChatFind } from './chat-find.js';
+import { showRelatedFolders } from './related-folders.js';
 import { createWorkspaceTerminal } from './workspace-terminal.js';
 import { createWorkspaceDocks } from './workspace-docks.js';
 import { createArtifactPanel } from './artifact-panel.js';
@@ -243,43 +244,15 @@ function projectMenuItems(id: string): RowMenuItem[] {
 }
 
 async function editRelatedFolders(id: string): Promise<void> {
-  const project = projects.find(row => row.id === id && !row.ungrouped);
-  const state = project && await run(api.getState());
-  if (!project || !state || document.getElementById('relatedFoldersDialog')) return;
-  const dialog = document.createElement('dialog');
-  dialog.id = 'relatedFoldersDialog'; dialog.className = 'plugin-dialog related-folders-dialog';
-  dialog.setAttribute('aria-labelledby', 'relatedFoldersTitle');
-  const title = el('h2', '', () => t('Related folders')); title.id = 'relatedFoldersTitle';
-  const form = document.createElement('form');
-  const choices = new Map(state.config.roots.filter(root => root.kind !== 'file' && root.path !== project.path)
-    .map(root => [root.path, `/${root.name}`]));
-  for (const saved of project.relatedFolders ?? []) if (!choices.has(saved)) choices.set(saved, t('Unavailable folder') + ' · ' + saved);
-  const list = el('div', 'related-folders-list');
-  for (const [folder, label] of choices) {
-    const input = document.createElement('input'); input.type = 'checkbox'; input.name = 'folder'; input.value = folder;
-    input.checked = project.relatedFolders?.includes(folder) === true;
-    const row = el('label', 'related-folder-choice'); row.append(input, el('span', '', label)); list.append(row);
-  }
-  if (!choices.size) list.append(el('p', '', () => t('There are no other approved folders.')));
-  const cancel = el('button', 'btn', () => t('Cancel')) as HTMLButtonElement;
-  const save = el('button', 'btn', () => t('Save')) as HTMLButtonElement;
-  cancel.type = 'button'; save.type = 'submit';
-  cancel.addEventListener('click', () => dialog.close());
-  const actions = el('div', 'related-folders-actions'); actions.append(cancel, save);
-  form.append(el('p', '', () => t('Adds project context. Your approved folders govern access.')), list, actions);
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (save.disabled) return;
-    save.disabled = true;
-    try {
-      const updated = await run(api.setRelatedFolders(id, new FormData(form).getAll('folder').map(String)));
-      if (!updated) return;
-      projects = projects.map(row => row.id === id ? updated : row);
-      dialog.close();
-    } finally { save.disabled = false; }
+  if (document.getElementById('relatedFoldersDialog')) return;
+  const data = await run(api.relatedFolderChoices(id));
+  if (!data) return;
+  showRelatedFolders({
+    ...data,
+    pick: () => api.pickRelatedFolder(id),
+    save: folders => api.setRelatedFolders(id, folders),
+    saved: updated => { projects = projects.map(row => row.id === id ? updated : row); }
   });
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
-  dialog.append(title, form); document.body.append(dialog); dialog.showModal();
 }
 
 async function moveSidebarChat(id: string, projectId: string | null, expected: string | null, offerUndo = true): Promise<void> {

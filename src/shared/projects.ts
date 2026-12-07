@@ -2,6 +2,12 @@ export const PROJECT_COLORS = ['blue', 'green', 'amber', 'purple', 'rose', 'teal
 export type ProjectColor = typeof PROJECT_COLORS[number];
 export const MAX_RELATED_FOLDERS = 10;
 
+export interface RelatedFolderChoice {
+  path: string;
+  /** Current approved virtual path. Null keeps an unavailable saved selection removable. */
+  virtual: string | null;
+}
+
 /** Explicit local folder selection. The project grants no filesystem permission. */
 export interface LocalProject {
   id: string;

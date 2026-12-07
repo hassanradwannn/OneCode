@@ -4,11 +4,12 @@ import { z } from 'zod';
 import { rawPromises as fs } from './rawfs.js';
 import { readDurable, writeDurableNow } from './durable.js';
 import { getConfig } from './config.js';
-import { nativePathIdentity, resolvePath } from './sandbox.js';
+import { isContained, nativePathIdentity, resolvePath, toVirtualPath } from './sandbox.js';
 import { bindSessionProject, findSessionByConversation, getSession, indexedSessions, moveSessionProject } from './session/store.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import type { SessionSummary } from '../shared/session.js';
-import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type LocalProject, type ProjectColor } from '../shared/projects.js';
+import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type LocalProject, type ProjectColor, type RelatedFolderChoice } from '../shared/projects.js';
+import type { Root } from '../shared/types.js';
 
 const at = z.number().finite().nonnegative();
 const requestId = z.string().uuid();
@@ -42,6 +43,37 @@ export async function getProject(id: string): Promise<LocalProject | null> {
   return (await listProjects()).find(project => project.id === id) ?? null;
 }
 
+/** Context can name an existing directory anywhere within an approved root. */
+export async function resolveRelatedFolder(folder: string, roots: readonly Root[] = getConfig().roots): Promise<RelatedFolderChoice | null> {
+  if (!path.isAbsolute(folder)) return null;
+  for (const root of roots) {
+    if (root.kind === 'file' || !isContained(root.path, folder)) continue;
+    try {
+      const resolved = await resolvePath(roots, toVirtualPath(root, root.path, folder));
+      if (samePath(resolved.real, folder) && (await fs.stat(resolved.real)).isDirectory())
+        return { path: resolved.real, virtual: resolved.virtual };
+    } catch { /* An unavailable root cannot supply context. */ }
+  }
+  return null;
+}
+
+export async function relatedFolderChoices(id: string): Promise<{ project: LocalProject; choices: RelatedFolderChoice[] }> {
+  const project = await getProject(id);
+  if (!project || project.ungrouped) throw new Error('Project not found');
+  const roots = getConfig().roots;
+  const choices: RelatedFolderChoice[] = roots.filter(root => root.kind !== 'file' && !samePath(root.path, project.path))
+    .map(root => ({ path: root.path, virtual: `/${root.name}` }));
+  const selected = new Set<string>();
+  for (const folder of project.relatedFolders ?? []) {
+    if (samePath(folder, project.path)) continue;
+    const index = choices.findIndex(choice => samePath(choice.path, folder));
+    const choice = await resolveRelatedFolder(folder, roots) ?? { path: folder, virtual: null };
+    if (index === -1) choices.push(choice); else choices[index] = choice;
+    selected.add(choice.path);
+  }
+  return { project: { ...project, relatedFolders: [...selected] }, choices };
+}
+
 export function setRelatedFolders(projectId: string, folders: readonly string[]): Promise<LocalProject> {
   const operation = mutations.then(async () => {
     z.array(z.string().min(1).max(32768)).max(MAX_RELATED_FOLDERS).parse(folders);
@@ -51,7 +83,7 @@ export function setRelatedFolders(projectId: string, folders: readonly string[])
     const roots = getConfig().roots;
     const selected: string[] = [];
     for (const folder of folders) {
-      const approved = roots.find(root => root.kind !== 'file' && samePath(root.path, folder));
+      const approved = await resolveRelatedFolder(folder, roots);
       const canonical = approved?.path ?? project.relatedFolders?.find(saved => saved === folder);
       if (!canonical) throw new Error('Choose a related folder from your approved folders');
       if (!samePath(canonical, project.path) && !selected.some(other => samePath(other, canonical))) selected.push(canonical);
@@ -70,14 +102,7 @@ export async function relatedFolderContext(projectId: string | null | undefined)
   const project = await getProject(projectId);
   if (!project?.relatedFolders?.length) return null;
   const roots = getConfig().roots;
-  const visible = await Promise.all(project.relatedFolders.map(async folder => {
-    const root = roots.find(entry => entry.kind !== 'file' && samePath(entry.path, folder));
-    if (!root) return null;
-    try {
-      const resolved = await resolvePath(roots, `/${root.name}`);
-      return samePath(resolved.real, folder) && (await fs.stat(resolved.real)).isDirectory() ? resolved.virtual : null;
-    } catch { return null; }
-  }));
+  const visible = await Promise.all(project.relatedFolders.map(async folder => (await resolveRelatedFolder(folder, roots))?.virtual));
   const paths = visible.filter(Boolean);
   return paths.length ? `Related project folders for context: ${JSON.stringify(paths)}. Use the project's working folder. Current folder approvals govern access.` : null;
 }

@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.5.14': {
+    lead: () => t('Manage project folders in Related folders.'),
+    highlights: [
+      { icon: 'i-folder', title: () => t('Add folders from the project dialog'), text: () => t('Pick an approved subfolder or approve a new location without leaving the dialog.') },
+      { icon: 'i-check', title: () => t('Review your selected folders'), text: () => t('See each folder path and how many folders are selected before saving.') }
+    ]
+  },
   '1.5.13': {
     lead: () => t('Use ChatGPT checklists in OneCode.'),
     highlights: [

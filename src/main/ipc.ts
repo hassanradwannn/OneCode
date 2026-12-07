@@ -95,7 +95,7 @@ import { DEFAULT_HANDOFF_LENGTH, HANDOFF_LENGTHS, MAX_HANDOFF_PROMPT_CHARS } fro
 import { applySettings, connect, disconnect, getStatus, onStatusChange, rememberRunningSurfaceTokens, repairTailscaleConnection } from './connection.js';
 import { effectiveCapabilities, getConfig, updateConfig, MAX_MCP_INSTRUCTIONS_CHARS, browserBridgePortSchema, settingsRecovered } from './config.js';
 import { UI_LANGUAGES } from '../shared/ui-language.js';
-import { PROJECT_COLORS } from '../shared/projects.js';
+import { MAX_RELATED_FOLDERS, PROJECT_COLORS } from '../shared/projects.js';
 import { bridgePortSelection } from './bridge-ports.js';
 import { clearAllGoalSwitches, draftTaskPlan, listGoalModels, MODEL_PAGE_SIZE, retireGoalDrafts, goalBackendFor, goalSwitchFor, setGoalSwitchNow, setGoalReplyActiveNow, setGoalObjectiveNow } from './goal.js';
 import { forgetExposedSurface } from './mcp/server.js';
@@ -111,8 +111,8 @@ import { listOfferedWorkerWorktrees, disposeOfferedWorkerWorktree, WorkerWorktre
 import type { WorkerWorktreeCleanupOffer } from '../shared/session.js';
 import { unifiedExecManager } from './codex/manager.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
-import { RESERVED_ROOT_NAMES, SandboxError, resolvePath } from './sandbox.js';
-import { addProject, expireArmedProjectCreates, getSessionProject, listProjects, moveChatToProject, onProjectLinkChange, projectWorkspace, removeProject, retryProjectCreate, setProjectColor, setRelatedFolders } from './projects.js';
+import { RESERVED_ROOT_NAMES, SandboxError, nativePathIdentity, resolvePath, validateNewRoot } from './sandbox.js';
+import { addProject, expireArmedProjectCreates, getProject, getSessionProject, listProjects, moveChatToProject, onProjectLinkChange, projectWorkspace, relatedFolderChoices, removeProject, resolveRelatedFolder, retryProjectCreate, setProjectColor, setRelatedFolders } from './projects.js';
 import { answerUserRequest } from './session/store.js';
 import { userRequestAnswerSchema } from '../shared/user-requests.js';
 import { createProjectEntry, listProjectDirectory, previewProjectFile, projectFileTarget, renameProjectEntry, revalidateProjectFileTarget, saveProjectTextFile } from './project-files.js';
@@ -1004,8 +1004,30 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   });
 
   handle('projects:list', () => listProjects());
+  handle('projects:relatedFolderChoices', payload => relatedFolderChoices(z.string().uuid().parse(payload)));
+  handle('projects:pickRelatedFolder', async payload => {
+    const id = z.string().uuid().parse(payload);
+    const window = getWindow();
+    if (!window) throw new Error('No window');
+    const result = await dialog.showOpenDialog(window, {
+      title: 'Choose and approve a related folder',
+      buttonLabel: 'Approve and add',
+      properties: ['openDirectory']
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const folder = await validateNewRoot(result.filePaths[0], []);
+    const project = await getProject(id);
+    if (!project || project.ungrouped) throw new Error('Project not found');
+    if (nativePathIdentity(project.path) === nativePathIdentity(folder)) throw new Error('This is already the project folder.');
+    const approved = await resolveRelatedFolder(folder);
+    if (approved) return approved;
+    await approveRoot(folder);
+    const added = await resolveRelatedFolder(folder);
+    if (!added) throw new Error('The approved folder is no longer available.');
+    return added;
+  });
   handle('projects:relatedFolders', async payload => {
-    const { id, folders } = z.object({ id: z.string().uuid(), folders: z.array(z.string().min(1).max(32768)).max(10) }).strict().parse(payload);
+    const { id, folders } = z.object({ id: z.string().uuid(), folders: z.array(z.string().min(1).max(32768)).max(MAX_RELATED_FOLDERS) }).strict().parse(payload);
     return setRelatedFolders(id, folders);
   });
   handle('projects:moveChat', async payload => {

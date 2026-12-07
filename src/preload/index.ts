@@ -16,7 +16,7 @@ import type { InputAttachment } from '../shared/input.js';
 import type { OpenRouterUsage, UsageOverview } from '../shared/usage.js';
 import type { ProviderUsage } from '../shared/provider-usage.js';
 import type { InputArgs, InputEntry } from '../main/session/input.js';
-import type { LocalProject, ProjectColor } from '../shared/projects.js';
+import type { LocalProject, ProjectColor, RelatedFolderChoice } from '../shared/projects.js';
 import type { ProjectDirectoryListing, ProjectFileMutationResult, ProjectFilePreview, ProjectFileSaveResult, ProjectFilesChanged } from '../shared/project-files.js';
 import type { ProjectGitChanged, ProjectGitDiff, ProjectGitSnapshot } from '../shared/project-git.js';
 import type { ArtifactExportResult, ArtifactOpenRequest, ArtifactPatchOperation, ArtifactSnapshot, ArtifactSummary } from '../shared/artifact.js';
@@ -307,6 +307,8 @@ const api = {
   listSessions: (options?: { cursor?: SessionListCursor; limit?: number; projectId?: string }) =>
     call<SessionList>('sessions:list', options ?? {}),
   listProjects: () => call<LocalProject[]>('projects:list'),
+  relatedFolderChoices: (id: string) => call<{ project: LocalProject; choices: RelatedFolderChoice[] }>('projects:relatedFolderChoices', id),
+  pickRelatedFolder: (id: string) => call<RelatedFolderChoice | null>('projects:pickRelatedFolder', id),
   setRelatedFolders: (id: string, folders: string[]) => call<LocalProject>('projects:relatedFolders', { id, folders }),
   moveChatToProject: (sessionId: string, projectId: string | null, expectedProjectId: string | null) =>
     call<{ from: string | null; moved: string[] }>('projects:moveChat', { sessionId, projectId, expectedProjectId }),
