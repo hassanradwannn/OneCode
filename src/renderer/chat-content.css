@@ -348,3 +348,32 @@
 .composer-image-preview-dialog > img { display: block; width: 100%; max-height: calc(92vh - 82px); object-fit: contain; border-radius: 12px; }
 .composer-image-preview-close { position: absolute; top: 8px; right: 8px; z-index: 1; width: 34px; height: 34px; border: 0; border-radius: 50%; background: color-mix(in srgb, var(--page, Canvas) 86%, transparent); color: var(--ink, CanvasText); font-size: 24px; cursor: pointer; }
 .composer-image-preview-name { margin-top: 10px; text-align: center; font-size: calc(12px * var(--text-scale, 1)); color: var(--muted, currentColor); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg.rich .native-action-checklist {
+  display: grid;
+  gap: .55rem;
+}
+.msg.rich .native-action-checklist > label {
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: flex-start;
+  gap: .65rem;
+  cursor: pointer;
+}
+.msg.rich .native-action-checklist > label > input {
+  width: auto;
+  min-width: auto;
+  margin: .18em 0 0;
+  accent-color: var(--ink, currentColor);
+}
+.msg.rich .native-action-checklist small {
+  display: block;
+  font-size: .85em;
+  opacity: .8;
+}
+.msg.rich .native-action-checklist small[hidden] {
+  display: none;
+}
+.msg.rich .native-action-checklist > button {
+  justify-self: start;
+  text-align: start;
+}

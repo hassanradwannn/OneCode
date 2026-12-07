@@ -41,7 +41,7 @@
   'use strict';
 
   /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 50;
+  const VERSION = 51;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -1143,8 +1143,16 @@
     const nativeProgress = /^(\d{1,2}) of (\d{1,2}) completed$/i;
     const checklistOf = card => {
       if (card.closest(`${references},[data-client-defined-widget="code_block"]`)) return null;
-      const buttons = [...card.querySelectorAll(interactive)].filter(node => !node.closest('[hidden],[aria-hidden="true"]'));
+      const controls = [...card.querySelectorAll(interactive)].filter(node => !node.closest('[hidden],[aria-hidden="true"]'));
+      const buttons = controls.filter(node => node.matches(localCheckbox));
+      const actions = controls.filter(node => !node.matches(localCheckbox));
+      const action = actions[0] ?? null;
       if (!buttons.length || buttons.length > 64 || card.querySelector('form')) return null;
+      // A checklist can gain its native submission button after the options
+      // mount. Keep the same surface when that direct footer becomes visible.
+      if (actions.length > 1 || action && (action !== card.lastElementChild ||
+          !action.matches('button[type="button"][data-d-component="button"]') ||
+          action.closest(`[inert],${references}`) || !action.textContent.trim() || action.textContent.trim().length > 240)) return null;
       const ids = new Set(), states = new Map();
       for (const button of buttons) {
         if (!button.matches(localCheckbox) || button.closest('[data-d-component="card"]') !== card ||
@@ -1165,7 +1173,7 @@
         const match = nativeProgress.exec(node.textContent.trim());
         return match && Number(match[2]) === buttons.length && Number(match[1]) === checkedCount;
       });
-      return { states, counter: counters.length === 1 ? counters[0] : null };
+      return { states, action, counter: counters.length === 1 ? counters[0] : null };
     };
     const visual = node => {
       if (!node || node.closest('[data-client-defined-widget="code_block"]')) return false;
@@ -1224,10 +1232,12 @@
       const styles = new WeakMap(), classes = new Map();
       const controlStates = new WeakMap();
       const counter = checklist ? copies[originals.indexOf(checklist.counter)] : null;
+      const localOnly = checklist?.action ? copies[originals.indexOf(checklist.action)] : null;
       for (let at = 0; at < copies.length; at++) {
         styles.set(copies[at], safeStyle(originals[at]));
         if (checklist?.states.has(originals[at])) controlStates.set(copies[at], checklist.states.get(originals[at]));
       }
+      localOnly?.remove();
       for (const node of [...copy.querySelectorAll(drop)]) node.remove();
       const elements = [copy, ...copy.querySelectorAll('*')];
       for (const node of elements) {
@@ -1318,7 +1328,7 @@
           kind: 'web', entrypoint: 'index.html', files: [{ path: 'index.html', text, mimeType: 'text/html', language: 'html' }],
           order: message.order, createTime: message.createTime });
         const at = sourceNodes.indexOf(node);
-        if (at >= 0) slots.push({ node: transcriptNodes[at], surface: nativeSurface });
+        if (at >= 0) slots.push({ node: transcriptNodes[at], surface: nativeSurface, checklist });
       };
       for (const response of responses) {
         const priorCandidates = [...response.querySelectorAll('[data-d-component]')].filter(priorVisual);
@@ -1345,7 +1355,12 @@
       // Retain an exact DOM slot and fallback until its immutable preview is ready.
       // Compact provider chrome rather than flattening a long reply into innerText.
       if (slots.length || surface && complete) {
-        for (const slot of slots) slot.node.setAttribute('data-onecode-native-surface', slot.surface);
+        for (const slot of slots) {
+          slot.node.setAttribute('data-onecode-native-surface', slot.surface);
+          if (!slot.checklist?.action) continue;
+          for (const [button, checked] of slot.checklist.states)
+            transcriptNodes[sourceNodes.indexOf(button)]?.setAttribute('data-onecode-checked', String(checked));
+        }
         // Native prose can express emphasis through classes rather than semantic tags.
         // Carry only bold/italic meaning across the host's CSS-stripping sanitizer.
         for (let at = 0; at < sourceNodes.length; at++) {
@@ -1361,7 +1376,7 @@
         }
         for (const node of [...transcript.querySelectorAll('script,style,iframe,object,embed,template,[hidden],[aria-hidden="true"],[data-code-block-controls],[data-markdown-copy="exclude"]')]) node.remove();
         const attrs = new Set(['dir','href','src','alt','title','role','colspan','rowspan','type','value','min','max','id','for','style',
-          'data-onecode-native-surface','data-dil-response','data-dil-source-message-id','data-d-component','data-client-defined-widget',
+          'data-onecode-native-surface','data-onecode-checked','data-dil-response','data-dil-source-message-id','data-d-component','data-client-defined-widget',
           'data-code-block-source','data-chatgpt-copy-code','data-copy-text','data-language','aria-labelledby','aria-valuemin','aria-valuemax','aria-valuenow']);
         for (const node of transcript.querySelectorAll('*')) for (const attr of [...node.attributes]) {
           if (attr.name === 'class' && node.tagName === 'CODE' && /^(?:language-[a-z0-9_+#.-]{1,24})$/i.test(attr.value)) continue;

@@ -12,6 +12,7 @@ type Scorecard = { names: string[]; labels: string[]; criteria: Criterion[] };
 type ScoreState = { names: string[]; scores: number[][] };
 
 const scoreStates = new Map<string, ScoreState>();
+const checklistEdits = new Map<string, Map<string, boolean>>();
 const label = (node?: Element | null) => node?.textContent?.trim().slice(0, 240) ?? '';
 const number = (value: string | null | undefined) => value && /^\d{1,4}$/.test(value) ? Number(value) : null;
 const SLIDER = '[role="slider"], input[type="range"]';
@@ -99,6 +100,76 @@ function action(title: string, click: () => void): HTMLButtonElement {
   button.textContent = title;
   button.addEventListener('click', click);
   return button;
+}
+
+/** The saved answer exposes the labels and checkboxes. ChatGPT owns submission. */
+function actionChecklist(card: Element, options: NativeMessageActions): HTMLElement | null {
+  const footer = card.lastElementChild;
+  const heading = card.firstElementChild;
+  const title = label(heading), buttonTitle = label(footer);
+  if (!footer?.matches('button[type="button"][data-d-component="button"]') ||
+      !heading?.matches('[data-d-component="title"],h2,h3') || !title || !buttonTitle ||
+      card.querySelector('form,input,select,textarea,a,[role="link"],img,iframe,object,embed,video,audio,canvas') ||
+      footer.closest(UNAVAILABLE_COPY_CONTENT + ',[inert]')) return null;
+  const buttons = [...card.querySelectorAll('button')].filter(button => !button.closest(UNAVAILABLE_COPY_CONTENT));
+  if (buttons.length < 2 || buttons.length > 65 || buttons.pop() !== footer) return null;
+  const rows = new Map<string, { checkbox: Element; caption: HTMLLabelElement }>();
+  for (const checkbox of buttons) {
+    const id = checkbox.id;
+    if (!checkbox.matches('button[type="button"][role="checkbox"][data-d-component="checkbox"]') ||
+        checkbox.closest('[data-d-component="card"]') !== card || checkbox.closest('[inert]') ||
+        !/^[A-Za-z_:][A-Za-z0-9_.:-]{0,100}$/.test(id) || rows.has(id)) return null;
+    const captions = [...(checkbox.parentElement?.children ?? [])].filter((node): node is HTMLLabelElement =>
+      node.tagName === 'LABEL' && (node as HTMLLabelElement).htmlFor === id && !node.closest(UNAVAILABLE_COPY_CONTENT));
+    if (captions.length !== 1 || !label(captions[0])) return null;
+    rows.set(id, { checkbox, caption: captions[0]! });
+  }
+  const key = JSON.stringify([options.key, title, [...rows.keys()]]);
+  const edits = checklistEdits.get(key) ?? new Map();
+  const view = panel(), legend = document.createElement('strong');
+  view.classList.add('native-action-checklist');
+  view.setAttribute('role', 'group'); view.setAttribute('aria-label', title);
+  legend.textContent = title;
+  view.append(legend);
+  const controls: HTMLInputElement[] = [];
+  for (const [id, { checkbox, caption }] of rows) {
+    const line = document.createElement('label'), input = document.createElement('input'), copy = document.createElement('span');
+    input.type = 'checkbox';
+    const native = checkbox.getAttribute('data-onecode-checked') ?? checkbox.getAttribute('aria-checked');
+    const edited = edits.get(id);
+    input.checked = edited ?? (native === 'true');
+    input.indeterminate = edited === undefined && native !== 'true' && native !== 'false';
+    input.disabled = checkbox.hasAttribute('disabled') || checkbox.getAttribute('aria-disabled') === 'true';
+    controls.push(input);
+    const group = caption.querySelector('[data-d-component="label"]');
+    const fields = [...(group?.children ?? [])].map(label).filter(Boolean);
+    if (fields.length === 2) {
+      const name = document.createElement('strong'), detail = document.createElement('small');
+      name.textContent = fields[0]!; detail.textContent = fields[1]!;
+      copy.append(name, detail);
+    } else copy.textContent = label(caption);
+    line.append(input, copy);
+    view.append(line);
+    input.addEventListener('change', () => {
+      edits.set(id, input.checked);
+      checklistEdits.delete(key); checklistEdits.set(key, edits);
+      if (checklistEdits.size > 100) checklistEdits.delete(checklistEdits.keys().next().value!);
+      updateCount();
+    });
+  }
+  const count = document.createElement('small');
+  count.setAttribute('aria-live', 'polite');
+  const updateCount = () => {
+    count.textContent = `${controls.filter(input => input.checked).length} selected in OneCode`;
+    count.hidden = controls.some(input => input.indeterminate);
+  };
+  const open = action(`${buttonTitle} · Open in ChatGPT`, () => options.openOriginal?.());
+  open.disabled = !options.openOriginal;
+  const note = document.createElement('small');
+  note.textContent = 'Review your selections in ChatGPT before submitting.';
+  view.append(count, open, note);
+  updateCount();
+  return view;
 }
 
 function copyButton(title: string, value: () => string, copy: NativeMessageActions['copy']): HTMLButtonElement {
@@ -370,6 +441,11 @@ export function stageNativeMessageContent(fragment: DocumentFragment, options: N
   // directive in the same canonical message can supply that entire card.
   const singleWriting = writingWidgets.length === 1 && sourceBlocks.length === 1 ? sourceBlocks[0]!.source : null;
   for (const response of responses) {
+    for (const card of response.querySelectorAll('[data-d-component="card"]')) {
+      if (!visible(card) || !fragment.contains(card)) continue;
+      const view = actionChecklist(card, options);
+      if (view) stage(card, view);
+    }
     for (const widget of response.querySelectorAll('[data-client-defined-widget="writing_block"]')) {
       if (!visible(widget) || !fragment.contains(widget)) continue;
       const surfaces = [...widget.querySelectorAll('[data-oai-writing-block-surface][data-markdown-copy="rich-block"]')]
