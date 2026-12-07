@@ -7,7 +7,7 @@
  */
 import { workerOwnTask } from './worker-brief.js';
 import type { ContinuationSourceReceipt } from './continuation-receipt.js';
-import type { ArtifactPresentation } from './artifact.js';
+import type { ArtifactPresentation, LocalVideoSource } from './artifact.js';
 
 /** Where an event came from. The extension is untrusted UI observation; mcp is ours. */
 export type EventSource = 'extension' | 'mcp' | 'app';
@@ -553,7 +553,7 @@ export type SessionEvent =
    * event written before this model existed, or by a page whose commentary had no readable
    * identity, is still a plain standalone caption.
    */
-  | (BaseEvent & { kind: 'progress'; message: StoredText; progressId?: string; origin?: number; presentation?: ArtifactPresentation; apiCompaction?: ApiCompactionProgress; finishControl?: { state: 'released' | 'notified' | 'decision'; conversationId: string; revision?: string; inputRevision?: string; workSeq?: number } })
+  | (BaseEvent & { kind: 'progress'; message: StoredText; progressId?: string; origin?: number; presentation?: ArtifactPresentation; localVideo?: LocalVideoSource; apiCompaction?: ApiCompactionProgress; finishControl?: { state: 'released' | 'notified' | 'decision'; conversationId: string; revision?: string; inputRevision?: string; workSeq?: number } })
   /**
    * Visible ChatGPT-native tool activity that never passed through this MCP server.
    *
@@ -1336,7 +1336,7 @@ export function foldProgress(events: readonly SessionEvent[]): SessionEvent[] {
           (held.presentation.revision !== event.presentation.revision || held.presentation.openId !== event.presentation.openId)) {
         out[at] = null; anchor.set(key, index); continue;
       }
-      out[at] = { ...held, message: event.message, ...(event.presentation ? { presentation: event.presentation } : {}),
+      out[at] = { ...held, message: event.message, ...(event.presentation ? { presentation: event.presentation, localVideo: event.localVideo } : {}),
         ...(event.source==='app' && event.apiCompaction ? {apiCompaction:event.apiCompaction} : {}) };
     } else if (held && held.kind === 'page_tool' && event.kind === 'page_tool') {
       out[at] = { ...held, label: event.label };

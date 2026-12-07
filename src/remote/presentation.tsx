@@ -8,14 +8,29 @@ import { Icon } from './composer-controls.js';
 
 function InlineVideo({ sessionId, event, poster }: { sessionId: string; event: ControlApiEvent; poster: string }) {
   const [source, setSource] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const lease = useRef({ retired: false, objectUrl: '' });
-  useEffect(() => { const current: { retired: boolean; objectUrl: string } = { retired: false, objectUrl: '' }; lease.current = current; return () => { current.retired = true; if (current.objectUrl) URL.revokeObjectURL(current.objectUrl); }; }, [sessionId, event.messageId, event.providerAssetId, event.presentation?.id]);
+  const lease = useRef({ retired: false, objectUrl: '', streamToken: '' });
+  useEffect(() => {
+    const current = { retired: false, objectUrl: '', streamToken: '' }; lease.current = current;
+    setSource(''); setBusy(false); setError('');
+    return () => {
+      current.retired = true;
+      if (current.objectUrl) URL.revokeObjectURL(current.objectUrl);
+      if (current.streamToken) void request('video/release', { token: current.streamToken }).catch(() => undefined);
+    };
+  }, [sessionId, event.messageId, event.providerAssetId, event.presentation?.id]);
   const play = async () => {
     const current = lease.current; if (busy || current.retired) return; setBusy(true); setError(''); let token = '';
     try {
       const value = await request<NativeVideoPlayback>('video/prepare', event.presentation?.kind === 'video'
         ? { sessionId, presentationId: event.presentation.id }
         : { sessionId, messageId: event.messageId, assetId: event.providerAssetId }); token = value.token;
+      if (current.retired) return;
+      if (value.streaming) {
+        current.streamToken = token;
+        setSource(`/video/${token}`);
+        token = '';
+        return;
+      }
       if (value.bytes > 128 * 1024 * 1024) throw new Error('This video is too large for an inline remote preview.');
       const parts: ArrayBuffer[] = []; let offset = 0;
       while (offset < value.bytes && !current.retired) {
@@ -32,7 +47,15 @@ function InlineVideo({ sessionId, event, poster }: { sessionId: string; event: C
     } catch (error) { if (!current.retired) setError((error as Error).message); }
     finally { if (token) void request('video/release', { token }).catch(() => undefined); if (!current.retired) setBusy(false); }
   };
-  return <div className="inline-video">{source ? <video src={source} poster={poster || undefined} controls autoPlay /> : <>{poster ? <img src={poster} alt="Generated video" /> : <strong>{event.presentation?.title ?? 'Generated video'}</strong>}<button type="button" disabled={busy} onClick={() => { void play(); }}>{busy ? 'Loading video…' : 'Play video'}</button></>}{error && <p role="alert">{error}</p>}</div>;
+  const playbackError = () => {
+    const current = lease.current;
+    if (current.streamToken) void request('video/release', { token: current.streamToken }).catch(() => undefined);
+    current.streamToken = '';
+    if (current.objectUrl) URL.revokeObjectURL(current.objectUrl);
+    current.objectUrl = '';
+    setSource(''); setError('Could not play the video.');
+  };
+  return <div className="inline-video">{source ? <video src={source} poster={poster || undefined} controls autoPlay preload="metadata" onError={playbackError} /> : <>{poster ? <img src={poster} alt="Generated video" /> : <strong>{event.presentation?.title ?? 'Generated video'}</strong>}<button type="button" disabled={busy} onClick={() => { void play(); }}>{busy ? 'Loading video…' : 'Play video'}</button></>}{error && <p role="alert">{error}</p>}</div>;
 }
 
 export function RichPresentation({ event, sessionId, ended = false, openRequestId = null }: { event: ControlApiEvent; sessionId: string; ended?: boolean; openRequestId?: string | null }) {

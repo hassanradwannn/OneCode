@@ -16,6 +16,14 @@ export interface ArtifactPresentation {
   nativeSource?: { messageId: string; surface: string };
 }
 
+/** Local video receipt stored beside the presentation, outside its public projection. */
+export interface LocalVideoSource {
+  virtualPath: string;
+  fingerprint: string;
+  bytes: number;
+  mimeType: 'video/mp4' | 'video/webm';
+}
+
 export const ARTIFACT_KINDS = ['code', 'web', 'markdown', 'document', 'diagram', 'data'] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 export type ArtifactRevisionSource = 'provider' | 'user' | 'model' | 'filesystem';

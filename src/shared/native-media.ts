@@ -27,7 +27,7 @@ export interface NativeMediaSaveResult {
   bytes: number;
   mimeType: string;
 }
-export interface NativeVideoPlayback { token: string; mimeType: 'video/mp4' | 'video/webm'; bytes: number }
+export interface NativeVideoPlayback { token: string; mimeType: 'video/mp4' | 'video/webm'; bytes: number; streaming?: true }
 export interface NativeVideoPlaybackChunk { data: string; offset: number; nextOffset: number; totalBytes: number; done: boolean }
 
 export function nativeMediaItem(sessionId: string, event: Extract<SessionEvent, { kind: 'native_image' | 'native_video' }>): NativeMediaItem {

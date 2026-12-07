@@ -6,6 +6,7 @@ import os from 'node:os';
 import { createHmac, randomBytes } from 'node:crypto';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
+import { pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import { recordedProviderFileLink } from '../provider-file-links.js';
 import { listWorkspaceDeliverables, readWorkspaceArchive, readWorkspaceDocument } from '../workspace-links.js';
@@ -32,7 +33,7 @@ import { getSession, readAsset, readEvents, readToolEditReview } from '../sessio
 import { PreviewDocuments, ARTIFACT_DOCUMENT_CSP } from '../artifacts/preview-documents.js';
 import { previewInputAttachment, stageInputAttachment } from '../session/input-attachments.js';
 import { listManagedSkills } from '../skills.js';
-import { prepareNativeVideoPlayback, preparePresentedVideoPlayback, readNativeVideoPlaybackChunk, releaseNativeVideoPlayback } from '../native-media.js';
+import { prepareNativeVideoPlayback, preparePresentedVideoPlayback, readNativeVideoPlaybackChunk, releaseNativeVideoPlayback, streamLocalVideo } from '../native-media.js';
 import type { RemoteBootstrap, RemoteStatus, RemoteTransport } from '../../shared/remote.js';
 import type { TailscaleSetupAction } from '../../shared/tailscale-setup.js';
 import { TailscaleNotReady, TailscaleSetupRequired } from '../tunnel/tailscale-prerequisites.js';
@@ -41,7 +42,7 @@ import { listProjects } from '../projects.js';
 
 const auth = new RemoteAuth(), operations = new RemoteOperations();
 const previews = new PreviewDocuments();
-const playbacks = new Map<string, { owner: string; sessionId: string; expires: number }>();
+const playbacks = new Map<string, { owner: string; sessionId: string; expires: number; streaming?: true }>();
 async function retirePlaybacks(owner?: string): Promise<void> {
   for (const [token, row] of playbacks) if (!owner || row.owner === owner || row.expires < Date.now()) {
     playbacks.delete(token); await releaseNativeVideoPlayback(row.sessionId, token).catch(() => undefined);
@@ -119,6 +120,22 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (!row || !auth.list().some(device => device.id === row.owner)) throw new RequestError(404, 'preview_expired');
     res.setHeader('Content-Security-Policy', `${ARTIFACT_DOCUMENT_CSP}; frame-ancestors ${url}`);
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(row.document); return;
+  }
+  if ((req.method === 'GET' || req.method === 'HEAD') && !route.search && /^\/video\/[0-9a-f-]{36}$/.test(route.pathname)) {
+    const site = req.headers['sec-fetch-site'];
+    if (site !== undefined && site !== 'same-origin' || req.headers.origin && req.headers.origin !== url)
+      throw new RequestError(403, 'origin_refused');
+    await checkRoute();
+    const token = route.pathname.slice('/video/'.length), row = playbacks.get(token);
+    const current = () => row?.streaming === true && playbacks.get(token) === row && row.expires > Date.now() &&
+      auth.list().some(device => device.id === row.owner);
+    if (!row || !current()) throw new RequestError(404, 'video_expired');
+    const stream = await streamLocalVideo(token, req.headers.range ?? null, req.method === 'HEAD');
+    if (!current() || res.destroyed) { stream.body?.destroy(); throw new RequestError(404, 'video_expired'); }
+    row.expires = Date.now() + 5 * 60_000;
+    res.writeHead(stream.status, stream.headers);
+    if (stream.body) await pipeline(stream.body, res); else res.end();
+    return;
   }
   if (route.pathname.startsWith('/api/')) {
     if (req.headers['x-onecode-remote'] !== '1' || (req.headers.origin !== undefined && req.headers.origin !== url) ||
@@ -204,7 +221,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         : await prepareNativeVideoPlayback(request.sessionId, request.messageId, request.assetId);
       try { await checkRoute(); if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required'); }
       catch (error) { await releaseNativeVideoPlayback(request.sessionId, playback.token); throw error; }
-      playbacks.set(playback.token, { owner: device.id, sessionId: request.sessionId, expires: Date.now() + 5 * 60_000 }); json(res, 200, playback); return;
+      playbacks.set(playback.token, { owner: device.id, sessionId: request.sessionId, expires: Date.now() + 5 * 60_000, streaming: playback.streaming });
+      json(res, 200, playback); return;
     }
     if (req.method === 'POST' && ['/api/video/chunk', '/api/video/release'].includes(route.pathname)) {
       const request = z.object({ token: z.string().uuid(), offset: z.number().int().nonnegative().optional() }).strict().parse(await body(req));

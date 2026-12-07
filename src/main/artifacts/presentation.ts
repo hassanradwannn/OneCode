@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { ArtifactOrigin, ArtifactPresentation, ArtifactSnapshot } from '../../shared/artifact.js';
+import type { ArtifactOrigin, ArtifactPresentation, ArtifactSnapshot, LocalVideoSource } from '../../shared/artifact.js';
 import { chatProviderForStoredConversation } from '../../shared/chat-provider.js';
 import { appendEvent, getSession, readEvents } from '../session/store.js';
 
@@ -13,7 +13,7 @@ export async function findPresentation(sessionId: string, id: string) {
   return (await readEvents(sessionId)).reverse().find(event => event.kind === 'progress' && event.presentation?.id === id) as
     Extract<Awaited<ReturnType<typeof readEvents>>[number], { kind: 'progress' }> | undefined;
 }
-export async function writePresentation(sessionId: string, value: ArtifactPresentation, nativeOrigin?: ArtifactOrigin): Promise<void> {
+export async function writePresentation(sessionId: string, value: ArtifactPresentation, nativeOrigin?: ArtifactOrigin, localVideo?: LocalVideoSource): Promise<void> {
   const surface = nativeOrigin?.nativeSurface ?? (nativeOrigin?.providerArtifactId ? `artifact:${nativeOrigin.providerArtifactId}` : undefined);
   if (nativeOrigin?.messageId && surface) value = { ...value, nativeSource: { messageId: nativeOrigin.messageId, surface } };
   await serial(`${sessionId}:${value.id}`, async () => {
@@ -25,6 +25,8 @@ export async function writePresentation(sessionId: string, value: ArtifactPresen
     if (previous?.presentation?.status === 'failed' && value.status !== 'failed') throw new Error('A failed presentation is terminal; begin another generation');
     if (previous?.presentation?.status === 'ready' && previous.presentation.asset && previous.presentation.asset.id !== value.asset?.id)
       throw new Error('Completed media cannot be replaced by another completion');
+    if (previous?.presentation?.status === 'ready' && JSON.stringify(previous.localVideo) !== JSON.stringify(localVideo))
+      throw new Error('Completed media cannot be replaced by another completion');
     if (previous && JSON.stringify(previous.presentation) === JSON.stringify(value)) return;
     const sourceMessage=nativeOrigin?.messageId?(await readEvents(sessionId)).find(event=>event.kind==='assistant_message'&&event.messageId===nativeOrigin.messageId):undefined;
     const refreshed = !nativeOrigin?.messageId && previous?.presentation?.status === 'ready' && value.status === 'ready' &&
@@ -35,7 +37,7 @@ export async function writePresentation(sessionId: string, value: ArtifactPresen
     await appendEvent(sessionId, { kind: 'progress', source: 'app', time, progressId: `presentation:${value.id}`,
       ...(previous && !refreshed ? { origin: previous.origin ?? previous.seq } : {}),
       ...(turnId ? { turnId } : {}),
-      presentation: value, message: { text: message, chars: message.length, truncated: false } });
+      presentation: value, ...(localVideo ? { localVideo } : {}), message: { text: message, chars: message.length, truncated: false } });
   });
   const { notifyChanged } = await import('../session/recorder.js'); notifyChanged(sessionId);
 }

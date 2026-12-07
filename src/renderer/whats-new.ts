@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.2': {
+    lead: () => t('Play saved videos directly inside OneCode.'),
+    highlights: [
+      { icon: 'i-play', title: () => t('Stream video from the saved file'), text: () => t('Play and seek through local MP4 and WebM files in Desktop and Remote without using recording storage.') }
+    ]
+  },
   '1.6.1': {
     lead: () => t('Automatic Continue waits for the previous turn to end.'),
     highlights: [

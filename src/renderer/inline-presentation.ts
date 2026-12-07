@@ -15,14 +15,36 @@ export function generationPlaceholder(label = t('Generating')): HTMLElement {
 export async function loadInlineVideo(frame: HTMLElement, button: HTMLButtonElement, sessionId: string,
                                       messageId: string, assetId: string, current: () => boolean, presentationId?: string): Promise<void> {
   button.disabled = true;
-  let retired = false, objectUrl = '', token = '';
+  let retired = false, objectUrl = '', token = '', streaming = false;
+  let video: HTMLVideoElement | undefined;
   const valid = () => !retired && current() && frame.isConnected;
-  live.set(frame, () => { retired = true; if (objectUrl) URL.revokeObjectURL(objectUrl); });
+  const release = () => { if (token) { void window.api.releaseNativeVideoPlayback(sessionId, token); token = ''; } };
+  live.set(frame, () => {
+    retired = true;
+    if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    release();
+  });
   try {
     const reply = presentationId ? await window.api.preparePresentedVideoPlayback(sessionId, presentationId)
       : await window.api.prepareNativeVideoPlayback(sessionId, messageId, assetId);
     if (!reply.ok) throw new Error(reply.error);
     const playback = reply.data; token = playback.token;
+    if (!valid()) return;
+    if (playback.streaming) {
+      video = document.createElement('video'); video.controls = true; video.preload = 'metadata';
+      video.setAttribute('aria-label', t('Local video'));
+      video.addEventListener('error', () => {
+        if (!valid()) return;
+        release();
+        frame.replaceChildren(button, el('p', 'meta', () => t('Could not play the saved video.')));
+      }, { once: true });
+      streaming = true;
+      video.src = `onecode-video://playback/${token}`;
+      frame.replaceChildren(video);
+      void video.play().catch(() => undefined);
+      return;
+    }
     const parts: ArrayBuffer[] = []; let offset = 0;
     while (offset < playback.bytes && valid()) {
       const reply = await window.api.readNativeVideoPlaybackChunk(sessionId, token, offset, 1024 * 1024);
@@ -36,10 +58,10 @@ export async function loadInlineVideo(frame: HTMLElement, button: HTMLButtonElem
     if (!valid()) return;
     if (offset !== playback.bytes) throw new Error('Incomplete video transfer');
     objectUrl = URL.createObjectURL(new Blob(parts, { type: playback.mimeType }));
-    const video = document.createElement('video'); video.src = objectUrl; video.controls = true; video.preload = 'metadata'; video.setAttribute('aria-label', t('Generated video')); frame.replaceChildren(video);
+    video = document.createElement('video'); video.src = objectUrl; video.controls = true; video.preload = 'metadata'; video.setAttribute('aria-label', t('Generated video')); frame.replaceChildren(video);
     void video.play().catch(() => undefined);
-  } catch (error) { if (valid()) frame.replaceChildren(el('p', 'meta', (error as Error).message)); }
-  finally { if (token) void window.api.releaseNativeVideoPlayback(sessionId, token); button.disabled = false; }
+  } catch (error) { if (valid()) frame.replaceChildren(button, el('p', 'meta', (error as Error).message)); }
+  finally { if (!streaming) release(); button.disabled = false; }
 }
 export function inlinePresentation(value: ArtifactPresentation, sessionId: string, current: () => boolean,
                                    open: (artifactId: string, revision?: number) => void, active = true): HTMLElement {
@@ -50,14 +72,14 @@ export function inlinePresentation(value: ArtifactPresentation, sessionId: strin
     row.append(stage); return row;
   }
   if (value.status === 'failed') { row.append(el('p', 'meta', () => t('Generation failed'))); return row; }
-  const stage = el('div', value.asset ? 'inline-presentation-image' : 'inline-presentation-preview');
+  const stage = el('div', value.asset || value.kind === 'video' ? 'inline-presentation-image' : 'inline-presentation-preview');
   stage.append(generationPlaceholder(t('Loading preview'))); row.append(stage);
   let retired = false;
   let fullscreen: HTMLDialogElement | null = null;
   const closeFullscreen = () => { if (fullscreen?.open) fullscreen.close(); };
   const valid = () => !retired && current() && row.isConnected;
   live.set(row, () => { retired = true; closeFullscreen(); });
-  if (value.kind === 'video' && value.asset) {
+  if (value.kind === 'video') {
     const title = el('strong', '', value.title);
     const play = el('button', 'btn', () => t('Play video')) as HTMLButtonElement; play.type = 'button';
     play.onclick = () => { void loadInlineVideo(stage, play, sessionId, '', '', valid, value.id); };

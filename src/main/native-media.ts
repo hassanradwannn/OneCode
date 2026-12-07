@@ -2,27 +2,32 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { app } from 'electron';
 import { promises as fs } from 'node:fs';
+import type { Readable } from 'node:stream';
 import { nativeOutputAdapter, canExportNativeOutput } from '../shared/native-output.js';
 import type { NativeMediaItem, NativeMediaSaveResult, NativeVideoPlayback, NativeVideoPlaybackChunk } from '../shared/native-media.js';
 import { nativeMediaItem } from '../shared/native-media.js';
 import type { SessionEvent } from '../shared/session.js';
+import type { LocalVideoSource } from '../shared/artifact.js';
 import { exportImage } from './image-export.js';
 import { getSessionProject } from './projects.js';
 import { getSession, readEvents, readAssetChunk } from './session/store.js';
 import { findPresentation } from './artifacts/presentation.js';
+import { openApprovedVideo } from './artifacts/present-video.js';
 import { exportVideo } from './video-export.js';
-import { getConfig } from './config.js';
+import { effectiveCapabilities, getConfig } from './config.js';
 import { nativePathIdentity, resolvePath } from './sandbox.js';
 
 type MediaEvent = Extract<SessionEvent, { kind: 'native_image' | 'native_video' }>;
 const PLAYBACK_TTL_MS = 30 * 60_000;
 const PLAYBACK_CHUNK_BYTES = 1024 * 1024;
-type Playback = { sessionId: string; file?: string; presentationId?: string; assetId?: string; mimeType: 'video/mp4' | 'video/webm'; bytes: number; expiresAt: number; timer?: ReturnType<typeof setTimeout> };
+type Playback = { sessionId: string; file?: string; presentationId?: string; assetId?: string; mimeType: 'video/mp4' | 'video/webm'; bytes: number;
+  expiresAt: number; timer?: ReturnType<typeof setTimeout>; local?: { source: LocalVideoSource; abort: AbortController } };
 const playbacks = new Map<string, Playback>();
 
 async function removePlayback(token: string, value: Playback): Promise<void> {
   if (playbacks.get(token) === value) playbacks.delete(token);
   if (value.timer) clearTimeout(value.timer);
+  value.local?.abort.abort();
   if (value.file) await fs.rm(value.file, { force: true }).catch(() => undefined);
 }
 
@@ -133,20 +138,85 @@ export async function prepareNativeVideoPlayback(sessionId: string, messageId: s
 
 async function presentedVideo(sessionId: string, presentationId: string) {
   if (!await getSession(sessionId)) throw new Error('Session was not found');
-  const row = (await findPresentation(sessionId, presentationId))?.presentation;
+  const record = await findPresentation(sessionId, presentationId);
+  const row = record?.presentation;
+  if (row?.kind !== 'video' || row.status !== 'ready') throw new Error('No video matches this presentation');
+  if (record?.localVideo) return { source: record.localVideo };
   const asset = row?.asset;
-  if (row?.kind !== 'video' || row.status !== 'ready' || !asset ||
-    (asset.mimeType !== 'video/mp4' && asset.mimeType !== 'video/webm')) throw new Error('No recorded video matches this presentation');
-  return { ...asset, mimeType: asset.mimeType as 'video/mp4' | 'video/webm' };
+  if (!asset || (asset.mimeType !== 'video/mp4' && asset.mimeType !== 'video/webm')) throw new Error('No recorded video matches this presentation');
+  return { asset: { ...asset, mimeType: asset.mimeType as 'video/mp4' | 'video/webm' } };
 }
 
 export async function preparePresentedVideoPlayback(sessionId: string, presentationId: string): Promise<NativeVideoPlayback> {
   await reapPlaybacks();
-  const asset = await presentedVideo(sessionId, presentationId);
+  const video = await presentedVideo(sessionId, presentationId);
+  if (video.source) {
+    const source = video.source;
+    await (await openLinkedVideo(sessionId, source)).close();
+    const token = randomUUID(), value: Playback = { sessionId, mimeType: source.mimeType, bytes: source.bytes, expiresAt: 0,
+      local: { source, abort: new AbortController() } };
+    playbacks.set(token, value); touchPlayback(token, value);
+    return { token, mimeType: source.mimeType, bytes: source.bytes, streaming: true };
+  }
+  const asset = video.asset;
   await readAssetChunk(sessionId, asset.id, 0, 1, asset.bytes);
   const token = randomUUID(), value: Playback = { sessionId, presentationId, assetId: asset.id, mimeType: asset.mimeType, bytes: asset.bytes, expiresAt: 0 };
   playbacks.set(token, value); touchPlayback(token, value);
   return { token, mimeType: value.mimeType, bytes: value.bytes };
+}
+
+async function openLinkedVideo(sessionId: string, source: LocalVideoSource) {
+  if (!await getSession(sessionId)) throw new Error('Session was not found');
+  const config = getConfig();
+  if (!effectiveCapabilities(config).read) throw new Error('Reading local files is disabled');
+  try {
+    const { handle } = await openApprovedVideo(config.roots, source.virtualPath, source);
+    const current = getConfig();
+    if (current.roots === config.roots && effectiveCapabilities(current).read) return handle;
+    await handle.close();
+  } catch { /* Report a stable error without exposing native paths. */ }
+  throw new Error('The saved video is unavailable or has changed. Check the original file and its folder approval.');
+}
+
+function videoByteRange(header: string | null, bytes: number): { start: number; end: number } | null {
+  if (header === null) return { start: 0, end: bytes - 1 };
+  const match = /^bytes=(\d{0,16})-(\d{0,16})$/i.exec(header);
+  if (!match || !match[1] && !match[2]) return null;
+  const first = Number(match[1]), last = Number(match[2]);
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) return null;
+  if (!match[1]) return last > 0 ? { start: Math.max(0, bytes - last), end: bytes - 1 } : null;
+  const end = match[2] ? Math.min(last, bytes - 1) : bytes - 1;
+  return first <= end ? { start: first, end } : null;
+}
+
+/** A player may seek using its existing short-lived playback lease. */
+export async function streamLocalVideo(token: string, range: string | null, head: boolean, signal?: AbortSignal): Promise<{
+  status: number; headers: Record<string, string>; body?: Readable;
+}> {
+  await reapPlaybacks();
+  const value = playbacks.get(token);
+  if (!value?.local) throw new Error('Video playback has expired');
+  const { source, abort } = value.local;
+  const handle = await openLinkedVideo(value.sessionId, source);
+  let streaming = false;
+  try {
+    if (playbacks.get(token) !== value || abort.signal.aborted || signal?.aborted) throw new Error('Video playback has expired');
+    const headers: Record<string, string> = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'Content-Type': value.mimeType,
+      'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
+    const selection = videoByteRange(range, value.bytes);
+    if (!selection) return { status: 416, headers: { ...headers, 'Content-Range': `bytes */${value.bytes}`, 'Content-Length': '0' } };
+    const { start, end } = selection;
+    headers['Content-Length'] = String(end - start + 1);
+    if (range !== null) headers['Content-Range'] = `bytes ${start}-${end}/${value.bytes}`;
+    touchPlayback(token, value);
+    const status = range === null ? 200 : 206;
+    if (head) return { status, headers };
+    const body = handle.createReadStream({ start, end, signal: signal ? AbortSignal.any([abort.signal, signal]) : abort.signal });
+    streaming = true;
+    return { status, headers, body };
+  } finally {
+    if (!streaming) await handle.close();
+  }
 }
 
 export async function readNativeVideoPlaybackChunk(sessionId: string, token: string, offset: number, maxBytes = PLAYBACK_CHUNK_BYTES): Promise<NativeVideoPlaybackChunk> {
@@ -155,15 +225,16 @@ export async function readNativeVideoPlaybackChunk(sessionId: string, token: str
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > value.bytes) throw new Error('Invalid video playback offset');
   const size = Math.max(1, Math.min(PLAYBACK_CHUNK_BYTES, Math.floor(maxBytes), value.bytes - offset || 1));
   if (value.assetId && value.presentationId) {
-    const asset = await presentedVideo(sessionId, value.presentationId);
-    if (asset.id !== value.assetId || asset.bytes !== value.bytes || asset.mimeType !== value.mimeType) throw new Error('Recorded video changed');
+    const { asset } = await presentedVideo(sessionId, value.presentationId);
+    if (!asset || asset.id !== value.assetId || asset.bytes !== value.bytes || asset.mimeType !== value.mimeType) throw new Error('Recorded video changed');
     const bytes = await readAssetChunk(sessionId, asset.id, offset, size, asset.bytes);
     touchPlayback(token, value);
     return { data: bytes.toString('base64'), offset, nextOffset: offset + bytes.length, totalBytes: value.bytes, done: offset + bytes.length >= value.bytes };
   }
-  if (!value.file) throw new Error('Video playback is unavailable');
-  const handle = await fs.open(value.file, 'r');
+  const handle = value.local ? await openLinkedVideo(sessionId, value.local.source) : value.file ? await fs.open(value.file, 'r') : null;
+  if (!handle) throw new Error('Video playback is unavailable');
   try {
+    if (playbacks.get(token) !== value) throw new Error('Video playback has expired');
     const buffer = Buffer.alloc(Math.min(size, Math.max(0, value.bytes - offset))); const { bytesRead } = buffer.length ? await handle.read(buffer, 0, buffer.length, offset) : { bytesRead: 0 };
     const nextOffset = offset + bytesRead; touchPlayback(token, value);
     return { data: buffer.subarray(0, bytesRead).toString('base64'), offset, nextOffset, totalBytes: value.bytes, done: nextOffset >= value.bytes };
