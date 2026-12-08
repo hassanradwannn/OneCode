@@ -377,8 +377,8 @@ var CLF_DOM = (() => {
         (!attached || ownsAttachments(attached));
     };
     return { text, current: owns, clear: async () => owns() && clearPromptExact(expected), withdraw: () => { if (!owns()) return false; retire(); return true; },
-      dispose: retire, attachments: (nodes, names, pastedAt) => {
-        attached = { nodes, names, pastedAt, previews: nodes.map(blobPreview) };
+      dispose: retire, attachments: (nodes, files, pastedAt) => {
+        attached = { nodes, files, pastedAt, previews: nodes.map(blobPreview) };
         for (const type of editEvents) document.addEventListener(type, noteAttachmentEdit, true);
       },
       rebind: () => {
@@ -499,32 +499,44 @@ var CLF_DOM = (() => {
     const label = attachmentRemove(row)?.getAttribute('aria-label');
     return label && label.startsWith('Remove ') && label.length > 7 && label.length <= 519 ? label.slice(7) : null;
   };
-  function attachmentsMatch(rows, names, pastedAt) {
-    if (rows.length !== names.length) return false;
-    const unmatched = names.slice();
-    return rows.every(row => {
+  function attachmentsMatch(rows, files, pastedAt, retainedPreviews = new Map()) {
+    if (rows.length !== files.length) return false;
+    const previews = rows.map(row => blobPreview(row) || (attachmentImage(row) && retainedPreviews.get(row)));
+    const localImage = url => url?.startsWith(`blob:${location.origin}/`);
+    const unmatched = files.slice();
+    const renamed = rows.filter((row, at) => {
       const name = attachmentName(row);
-      if (!name) return true; // A staged tile can acquire its native label while uploading.
-      let index = unmatched.indexOf(name);
+      if (!name) return false; // A staged tile can acquire its native label while uploading.
+      const matches = file => !localImage(previews[at]) || file.type.startsWith('image/');
+      let index = unmatched.findIndex(file => file.name === name && matches(file));
       if (index < 0 && pastedAt !== undefined) {
         // Claude adds its paste timestamp to a clipboard File's name.
         const renamed = /^(\d{13})_(.+)$/s.exec(name);
         const timestamp = Number(renamed?.[1]);
-        if (renamed && timestamp >= pastedAt && timestamp <= pastedAt + 15000) index = unmatched.indexOf(renamed[2]);
+        if (renamed && timestamp >= pastedAt && timestamp <= pastedAt + 15000) index = unmatched.findIndex(file => file.name === renamed[2]);
       }
-      if (index < 0) return false;
+      if (index < 0) return true;
+      unmatched.splice(index, 1);
+      return false;
+    });
+    return renamed.every(row => {
+      const preview = previews[rows.indexOf(row)];
+      const index = unmatched.findIndex(file => file.type.startsWith('image/'));
+      if (index < 0 || !localImage(preview) || previews.indexOf(preview) !== previews.lastIndexOf(preview)) return false;
       unmatched.splice(index, 1);
       return true;
     });
   }
+  const attachmentImage = row => row.querySelector('img[data-cds-tile-picture]');
   function blobPreview(row) {
-    const image = row.querySelector('img[data-cds-tile-picture]');
+    const image = attachmentImage(row);
     const url = image?.src || image?.currentSrc;
     return url?.startsWith('blob:') ? url : null;
   }
-  function ownsAttachments({ nodes, names, pastedAt, previews }) {
+  function ownsAttachments({ nodes, files, pastedAt, previews }) {
     const rows = attachmentRows();
-    if (!attachmentsMatch(rows, names, pastedAt)) return false;
+    if (!attachmentsMatch(rows, files, pastedAt, new Map(nodes.map((node, i) => [node, previews[i]])))) return false;
+    const names = files.map(file => file.name);
     const remaining = new Set(rows);
     return nodes.every((node, index) => {
       const preview = previews[index], observed = blobPreview(node);
@@ -626,18 +638,18 @@ var CLF_DOM = (() => {
       const pastedAt = paste ? Date.now() : undefined;
       if (paste) box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true, composed: true }));
       else { input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); }
-      const names = files.map(file => file.name);
+      const descriptors = files.map(({ name, type }) => ({ name, type }));
       const staged = await waitFor(() => {
         if (!owns()) return composer() === box && composerAuthoredText() !== expected ? { error: 'upload-draft-changed' } : null;
         if (errors().some(error => !priorAlerts.has(error.node))) return { error: 'native-upload-error' };
         const rows = attachmentRows();
         if (rows.length > files.length) return { error: 'upload-attachment-mismatch' };
-        return attachmentsMatch(rows, names, pastedAt) ? { rows } : null;
+        return attachmentsMatch(rows, descriptors, pastedAt) ? { rows } : null;
       }, survives, 15000 + (files.length - 1) * 1000);
       if (!staged?.rows || !owns()) return refuse(staged?.error || (!survives() ? 'upload-draft-changed' : paste ? 'paste-not-staged' : 'upload-not-staged'));
       // Native Send owns the timing of upload completion. Lease the staged
       // tiles now and let send() use the first enabled provider Send button.
-      draft.attachments(staged.rows, names, pastedAt);
+      draft.attachments(staged.rows, descriptors, pastedAt);
       return draft.current();
     } catch { return refuse(paste ? 'native-paste-unavailable' : 'native-upload-unavailable'); }
     finally { for (const type of editEvents) document.removeEventListener(type, note, true); }

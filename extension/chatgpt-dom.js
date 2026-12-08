@@ -839,6 +839,7 @@ var CLF_DOM = (() => {
     const insertedText = box ? promptWithoutMentions(box) : '';
     let touched = false;
     let files = [];
+    let previews = [];
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
     const changed = event => { if (event.isTrusted) touched = true; };
     for (const name of events) host?.addEventListener(name, changed, true);
@@ -847,11 +848,15 @@ var CLF_DOM = (() => {
       if (!same() || !host) return false;
       const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
       return current.length === files.length && current.every(node => files.includes(node)) &&
+        files.every((node, i) => {
+          const prior = previews[i], observed = composerPreviewSource(node);
+          return !prior || (composerImagePreview(node) && (!observed || (prior.host === observed.host && prior.source === observed.source)));
+        }) &&
         !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]');
     };
     return {
       textCurrent: same,
-      attachments(nodes) { if (!same()) return false; files = [...nodes]; return true; },
+      attachments(nodes, sources) { if (!same()) return false; files = [...nodes]; previews = sources || []; return true; },
       current: ownsAttachments,
       async clear() {
         if (!ownsAttachments() || !host) return false;
@@ -2914,8 +2919,11 @@ var CLF_DOM = (() => {
     const name = tile.getAttribute('aria-label');
     const actions = [...tile.querySelectorAll('button')];
     if (name && actions.length === 1 && actions[0] === button) {
-      const image = [...tile.querySelectorAll('img[alt]')].find(image => image.getAttribute('alt') === name);
-      if (image) return { name, image };
+      const images = tile.querySelectorAll('img');
+      if (images.length !== 1) return;
+      const image = images[0];
+      if (image.getAttribute('alt') === name || (image.getAttribute('src')?.startsWith(`blob:${location.origin}/`) &&
+          button.getAttribute('aria-label')?.endsWith(` ${name}`))) return { name, image };
     }
   }
 
@@ -3081,54 +3089,48 @@ var CLF_DOM = (() => {
   function pluginManagementIdle() {
     return safe(() => ![...document.querySelectorAll('textarea,input:not([type="hidden"]),[contenteditable="true"]')].some(node => node.getClientRects().length > 0 && String(node.value || node.textContent || '').trim()), false);
   }
-  function matchesUploadBatch(images, tiles, allowRenames, uploadStartedAt) {
-    const pending = new Map();
-    for (const image of images) {
-      const group = pending.get(image.name) || { remaining: 0, clipboardPngs: 0 };
-      group.remaining++;
-      if (image.name === 'image.png' && image instanceof File && image.type === 'image/png') group.clipboardPngs++;
-      pending.set(image.name, group);
-    }
-    const duplicateClipboardPngs = (pending.get('image.png')?.clipboardPngs ?? 0) > 1;
-    // Reserve exact filenames first. For repeated originals, each new tile spends one
-    // place in the batch, even when the provider gives two tiles the same display name.
-    const renamed = [];
-    for (const button of tiles) {
-      const name = composerFileName(button);
-      const group = pending.get(name);
-      if (group?.remaining) group.remaining--;
-      else if (allowRenames) renamed.push({ name, button });
-      else return false;
-    }
+  function matchesUploadBatch(files, tiles, previews, allowRenames, ownedDraft, uploadStartedAt) {
+    const pending = files.slice();
+    const clipboardPng = file => file.name === 'image.png' && file.type === 'image/png';
+    const duplicateClipboardPngs = files.filter(clipboardPng).length > 1;
+    const take = matches => {
+      const index = pending.findIndex(matches);
+      if (index < 0) return false;
+      pending.splice(index, 1);
+      return true;
+    };
+    const renamed = tiles.map(button => ({ name: composerFileName(button), button }))
+      .filter(({ name, button }) => !take(file => file.name === name &&
+        (!previews.get(button) || file.type.startsWith('image/'))));
+    if (!allowRenames && renamed.length) return false;
+    const unknown = [];
     for (const { name, button } of renamed) {
       const dot = name.lastIndexOf('.');
       const stem = dot > 0 ? name.slice(0, dot) : name;
       const counter = /\([1-9]\d{0,3}\)$/.exec(stem);
-      const numeric = counter?.index ? pending.get(stem.slice(0, counter.index) + name.slice(stem.length)) : null;
-      if (numeric?.remaining) {
-        numeric.remaining--;
-        continue;
+      if (counter?.index && take(file => file.name === stem.slice(0, counter.index) + name.slice(stem.length) &&
+          (!previews.get(button) || file.type.startsWith('image/')))) continue;
+      if (!files.some(file => file.name === name) && composerImagePreview(button)?.name === name) {
+        if (/^image(?:\([1-9]\d{0,3}\))?\.webp$/.test(name) && take(clipboardPng)) continue;
+        // Older composer layouts can expose an exact clipboard rename before a local blob.
+        const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(-\d{8})?\)\.(png|webp)$/.exec(name);
+        if (timestamp && (!timestamp[7] || (duplicateClipboardPngs && timestamp[8] === 'webp'))) {
+          const [, year, month, day, hour, minute, second] = timestamp;
+          const renamedAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
+          if (renamedAt >= uploadStartedAt && renamedAt <= Date.now() && take(clipboardPng)) continue;
+        }
       }
-      const clipboard = pending.get('image.png');
-      if (!clipboard?.remaining || !clipboard.clipboardPngs || pending.has(name) || composerImagePreview(button)?.name !== name) return false;
-      // The native composer can convert a clipboard PNG into a numbered WebP.
-      // The new tile must expose the same name on its actual image and control.
-      if (/^image(?:\([1-9]\d{0,3}\))?\.webp$/.test(name)) {
-        clipboard.remaining--;
-        clipboard.clipboardPngs--;
-        continue;
-      }
-      // ChatGPT timestamps clipboard images in UTC and adds an eight-digit
-      // suffix to converted WebPs when several clipboard PNGs collide.
-      const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(-\d{8})?\)\.(png|webp)$/.exec(name);
-      if (!timestamp || (timestamp[7] && (!duplicateClipboardPngs || timestamp[8] !== 'webp'))) return false;
-      const [, year, month, day, hour, minute, second] = timestamp;
-      const renamedAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
-      if (!(renamedAt >= uploadStartedAt && renamedAt <= Date.now())) return false;
-      clipboard.remaining--;
-      clipboard.clipboardPngs--;
+      unknown.push(button);
     }
-    return [...pending.values()].every(group => group.remaining === 0);
+    if (!unknown.length) return pending.length === 0;
+    if (!ownedDraft || pending.length !== unknown.length || pending.some(file => !file.type.startsWith('image/'))) return false;
+    // One change event populated this previously empty, unchanged composer. A
+    // distinct local image preview can occupy an unmatched image slot regardless of its label.
+    const sources = [...previews.values()].map(preview => preview?.source);
+    return unknown.every(button => {
+      const source = previews.get(button)?.source;
+      return source && sources.indexOf(source) === sources.lastIndexOf(source);
+    });
   }
   async function uploadImages(images, stillCurrent = () => true, draft = null, files = [], { whileGenerating = false, explain } = {}) {
     const refuse = reason => { explain?.(reason); return false; };
@@ -3151,7 +3153,7 @@ var CLF_DOM = (() => {
       /\b(?:limit|too many|failed|unsupported|unable|maximum|exceeds?|can only|can upload up to|couldn't|cannot)\b/i.test(notice));
     const priorAlerts = new Map(uploadAlerts());
     const transfer = new DataTransfer();
-    let uploadStartedAt;
+    let uploadedFiles, uploadStartedAt;
     try {
       for (const image of images) {
         if (image instanceof File) { transfer.items.add(image); continue; }
@@ -3160,6 +3162,8 @@ var CLF_DOM = (() => {
         const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0));
         transfer.items.add(new File([bytes], image.name, { type: 'image/webp' }));
       }
+      uploadedFiles = Array.from(transfer.files);
+      if (uploadedFiles.length !== images.length) return refuse('upload-file-invalid');
       input.files = transfer.files;
       uploadStartedAt = Math.floor(Date.now() / 1000) * 1000;
       input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -3192,7 +3196,17 @@ var CLF_DOM = (() => {
         const ready = !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
           (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()));
         const sameTiles = ownedTiles && tiles.every(tile => ownedTiles.includes(tile));
-        const matched = tiles.length === images.length && matchesUploadBatch(images, tiles, Boolean(draft || sameTiles), uploadStartedAt);
+        const previews = new Map(tiles.map(tile => {
+          const observed = composerPreviewSource(tile);
+          const prior = ownedPreviews?.[ownedTiles.indexOf(tile)];
+          return [tile, observed || (composerImagePreview(tile) && prior)];
+        }));
+        if (ownedPreviews?.some((preview, index) => {
+          const observed = previews.get(ownedTiles[index]);
+          return preview && observed && (preview.source !== observed.source || preview.host !== observed.host);
+        })) return reject('attachment-controls-changed');
+        const matched = tiles.length === images.length && matchesUploadBatch(uploadedFiles, tiles, previews,
+          Boolean(draft || sameTiles), Boolean(draft?.textCurrent), uploadStartedAt);
         if (!ownedTiles && matched) {
           ownedTiles = tiles;
           ownedPreviews = draft ? tiles.map(composerPreviewSource) : null;
@@ -3211,20 +3225,27 @@ var CLF_DOM = (() => {
         unmatchedSince = null;
         if (!sameTiles && ownedTiles !== tiles) {
           // React can replace image controls when an upload settles. A unique local
-          // preview in the same attachment container identifies each original image.
-          const previews = tiles.map(composerPreviewSource);
-          if (!ownedPreviews?.every(Boolean) || !previews.every(Boolean) ||
-              new Set(previews.map(preview => preview.source)).size !== tiles.length ||
-              !previews.every(preview => ownedPreviews.some(owned => owned.host === preview.host && owned.source === preview.source))) {
+          // preview in the same attachment container identifies each replaced image.
+          const replaced = ownedTiles.flatMap((tile, i) => tiles.includes(tile) ? [] : [ownedPreviews?.[i]]);
+          const observed = tiles.map(tile => previews.get(tile));
+          if (!tiles.every((tile, i) => {
+            if (ownedTiles.includes(tile)) return true;
+            const preview = observed[i];
+            if (!preview || observed.filter(row => row?.source === preview.source).length !== 1) return false;
+            const at = replaced.findIndex(owned => owned?.host === preview.host && owned?.source === preview.source);
+            if (at < 0) return false;
+            replaced.splice(at, 1);
+            return true;
+          })) {
             return reject('attachment-controls-changed');
           }
           ownedTiles = tiles;
-          ownedPreviews = previews;
+          ownedPreviews = observed;
         } else if (ownedPreviews) {
           ownedTiles.forEach((tile, index) => { ownedPreviews[index] ??= composerPreviewSource(tile); });
         }
         if (ready) {
-          if (draft?.attachments(ownedTiles) === false) return reject('composer-draft-changed');
+          if (draft?.attachments(ownedTiles, ownedPreviews) === false) return reject('composer-draft-changed');
           finish(true);
         }
       };

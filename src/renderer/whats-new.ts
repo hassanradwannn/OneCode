@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.3': {
+    lead: () => t('Keep images attached when the provider renames them.'),
+    highlights: [
+      { icon: 'i-image', title: () => t('Confirm renamed images'), text: () => t('OneCode can verify a renamed screenshot using the provider’s preview in the current draft.') }
+    ]
+  },
   '1.6.2': {
     lead: () => t('Play saved videos directly inside OneCode.'),
     highlights: [
