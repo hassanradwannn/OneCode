@@ -93,7 +93,7 @@ function enqueue(name: string, write: () => Promise<void>): Promise<void> {
 
 /** Windows may briefly deny replacement while another handle is open. Keep the
  * same temp file and serialization slot until the atomic replacement settles. */
-async function replaceStateFile(tmp: string, target: string): Promise<void> {
+export async function replaceDurableFile(tmp: string, target: string): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
       await fs.rename(tmp, target);
@@ -123,7 +123,7 @@ export async function recoverDurable(name: string, value: unknown): Promise<void
     if (!(await fs.lstat(target)).isFile()) throw new Error('State file is unavailable');
     await fs.copyFile(target, path.join(root, `${name}.recovery-${randomUUID()}.json`), constants.COPYFILE_EXCL);
     await fs.writeFile(`${target}.tmp`, JSON.stringify(value), 'utf8');
-    await replaceStateFile(`${target}.tmp`, target);
+    await replaceDurableFile(`${target}.tmp`, target);
   });
   revisions.set(name, ++revision);
 }
@@ -173,7 +173,7 @@ async function flushOne(name: string, slot: PendingWrite): Promise<void> {
       await fs.rm(target, { force: true });
     } else {
       await fs.writeFile(tmp, JSON.stringify(slot.value), 'utf8');
-      await replaceStateFile(tmp, target);
+      await replaceDurableFile(tmp, target);
     }
   } catch (err) {
     logWarn(`could not save ${name} state: ${(err as Error).message}`);

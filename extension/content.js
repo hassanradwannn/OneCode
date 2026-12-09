@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 173;
+  const RECORDER_VERSION = 174;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -4247,7 +4247,7 @@
   // 24: adds typed ChatGPT Canvas artifact revisions and generated-video descriptors.
   // 35: adds a bounded mounted-history cursor so repeated scans backfill older native public
   //     thoughts/activity instead of permanently rereading only the newest six turn groups.
-  const FIBER_VERSION = 51;
+  const FIBER_VERSION = 52;
   const FIBER_TIMEOUT_MS = 1500;
   const FIBER_MAX_ROWS = 400;
   /** Assistant turns whose per-call evidence is accepted from one scan. */
@@ -15148,6 +15148,10 @@
     }
     if (!current()) return { safe: false, why: 'page-changed' };
     if (stopRequestedAt) return { safe: false, why: 'stop-requested' };
+    const responseStreaming = () => message.protectStreaming === true && CLF_DOM.generating() && !currentAssistantError();
+    // A responsive native stream can veto recovery before a backed-up journal
+    // makes this safety check look like a nonresponsive page.
+    if (responseStreaming()) return { safe: false, why: 'streaming' };
     const source = currentAssistantTurn();
     if (source) await refreshFiber({ pageTurnId: source.id, pageTurn: source.node || source.nodes?.[0] });
     await flush();
@@ -15163,7 +15167,8 @@
       : expected.revision !== turnProgressRevision ? 'progress' : null;
     const completed = current() ? CLF_DOM.completedResponseReceipt?.() : null;
     const pageFinal = completed && completed.questionId === questionId;
-    return verdict([[!current(), 'page-changed'], [stopRequestedAt, 'stop-requested'], [running === null, 'tool-state-unavailable'], [running !== 0, 'tool-running'],
+    return verdict([[!current(), 'page-changed'], [stopRequestedAt, 'stop-requested'], [responseStreaming(), 'streaming'],
+      [running === null, 'tool-state-unavailable'], [running !== 0, 'tool-running'],
       [desktopInputBusy, 'sending'], [nativeBusy, 'page-busy'], [job?.busy, 'compaction'], [draft(), 'draft'],
       [pageFinal, 'page-final'],
       [changed, 'changed']],
@@ -16762,8 +16767,11 @@
           if (owners.length !== 1) return { ok: false, error: 'NATIVE_LINK_MESSAGE_UNAVAILABLE' };
           const stamp = `${fiberScanToken}:${owners[0][0]}:${encodeURIComponent(message.messageId)}`;
           const fileStamp = `${stamp}:${encodeURIComponent(message.href)}`;
-          const fileControls = [...document.querySelectorAll('button[data-clf-native-file-download]')].filter(node =>
-            node.getAttribute('data-clf-native-file-download') === fileStamp && node.isConnected && !node.disabled);
+          const controls = [...document.querySelectorAll('[data-clf-native-file-download]:is(button[aria-label="Download file"],[data-d-component="pressable"][role="link"]:not(a))')].filter(node =>
+            node.getAttribute('data-clf-native-file-download') === fileStamp && node.isConnected && !node.disabled &&
+            !node.closest('[hidden],[aria-hidden="true"],[aria-disabled="true"],[inert]'));
+          const downloadButtons = controls.filter(node => node.tagName === 'BUTTON');
+          const fileControls = downloadButtons.length ? downloadButtons : controls;
           const nodes = [...document.querySelectorAll('[data-clf-fiber-message]')].filter(node => node.getAttribute('data-clf-fiber-message') === stamp);
           if (!nodes.length && fileControls.length === 1 && current()) { fileControls[0].click(); return { ok: true }; }
           if (nodes.length !== 1) return { ok: false, error: 'NATIVE_LINK_MESSAGE_UNAVAILABLE' };

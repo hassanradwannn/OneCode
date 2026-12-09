@@ -1,5 +1,5 @@
-import { marked } from 'marked';
-import { safeExternalLink } from '../shared/external-link.js';
+import { marked, Parser, TextRenderer } from 'marked';
+import { safeExternalLink, safeProviderFileLink } from '../shared/external-link.js';
 import type { ToolEditReview } from '../shared/session.js';
 import type { RecordedChangeRef, TurnFileChange } from '../shared/turn-changes.js';
 import { isWorkspaceArchive, workspaceLinksInMarkdown, type WorkspaceDeliverable, type WorkspaceDocument } from '../shared/workspace-link.js';
@@ -25,7 +25,21 @@ function button(label: string, fn: () => void, glyph?: string): HTMLButtonElemen
 
 /** Restore only destinations present in the recorded Markdown, using the internal file route. */
 export function restoreWorkspaceLinks(root: ParentNode, source: string): void {
-  const links = workspaceLinksInMarkdown(source);
+  restoreRecordedFileLinks(root, workspaceLinksInMarkdown(source));
+}
+
+/** ChatGPT can render a sandbox link as a script-owned span with no destination. */
+export function restoreProviderFileLinks(root: ParentNode, source: string): void {
+  if (!source.includes('sandbox:/mnt/data/')) return;
+  const links = new Map<string, string>();
+  marked.walkTokens(marked.lexer(source), token => {
+    if (token.type === 'link' && safeProviderFileLink(token.href))
+      links.set(token.href, token.tokens ? new Parser().parseInline(token.tokens, new TextRenderer()) : token.text);
+  });
+  restoreRecordedFileLinks(root, links);
+}
+
+function restoreRecordedFileLinks(root: ParentNode, links: Map<string, string>): void {
   const labelCounts = new Map<string, number>();
   for (const label of links.values()) labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
   for (const [href, label] of links) {

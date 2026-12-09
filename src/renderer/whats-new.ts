@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.5': {
+    lead: () => t('ChatGPT file links and previews work while replies are still coming in.'),
+    highlights: [
+      { icon: 'i-file', title: () => t('Open generated files'), text: () => t('OneCode restores PDF and other download links when ChatGPT renders their labels as text.') },
+      { icon: 'i-image', title: () => t('Keep previews in place'), text: () => t('Ready previews stay in the reply as it streams. Loading animations no longer create repeated artifact revisions.') }
+    ]
+  },
   '1.6.4': {
     lead: () => t('ChatGPT can confirm renamed screenshots after their previews finish loading.'),
     highlights: [

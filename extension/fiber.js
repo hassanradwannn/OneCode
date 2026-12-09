@@ -41,7 +41,7 @@
   'use strict';
 
   /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 51;
+  const VERSION = 52;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -818,9 +818,13 @@
     for (const message of messages || []) if (message?.author?.role === 'assistant' &&
         (message.recipient === 'all' || shell && message.recipient === undefined) &&
         !hiddenMessage(message) && !analysisMessage(message)) owners.set(message.id, message);
-    for (const section of sections) for (const button of section.querySelectorAll('button')) {
+    for (const section of sections) for (const button of section.querySelectorAll('button,[data-d-component="pressable"][role="link"]:not(a)')) {
       const reference = nativeFileReference(button);
       if (!reference || !owners.has(reference.messageId)) continue;
+      if (button.tagName !== 'BUTTON') {
+        exactFileButtons.set(button, { ...reference, action: 'link' });
+        continue;
+      }
       const label = button.getAttribute('aria-label');
       if (label === 'Download file') exactFileButtons.set(button, { ...reference, action: 'download' });
       // The same native button reports its in-flight state while the viewer loads.
@@ -1211,12 +1215,25 @@
       // provider's class rules and inherited typography before it reaches here.
       const styles = node.isConnected ? getComputedStyle(node) : node.style;
       const typed = optional(() => node.computedStyleMap());
+      // Animation frames are presentation, not new authored artifact revisions.
+      // Keep the underlying inline value when one exists. Otherwise leave the
+      // animated property to its default in the snapshot.
+      const animated = new Set();
+      for (const animation of optional(() => node.getAnimations()) || []) {
+        for (const frame of optional(() => animation.effect?.getKeyframes()) || []) {
+          for (const key of Object.keys(frame)) {
+            const property = key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
+            if (styleProperties.has(property)) animated.add(property);
+          }
+        }
+      }
       for (const name of styleProperties) {
         // Computed used widths turn fractional grids into fixed pixel columns.
         // Keep authored sizing for responsive layout while retaining class styling.
         const sizing = /^(?:width|height|grid-template-columns|grid-template-rows|flex-basis)$/.test(name);
         const authored = sizing ? node.style.getPropertyValue(name) || optional(() => typed?.get(name)?.toString()) : '';
-        const value = (authored || (sizing && /^(?:width|height|flex-basis)$/.test(name) ? '' : styles.getPropertyValue(name))).trim();
+        const value = (animated.has(name) ? node.style.getPropertyValue(name)
+          : authored || (sizing && /^(?:width|height|flex-basis)$/.test(name) ? '' : styles.getPropertyValue(name))).trim();
         if (name === 'transform-origin' && styles.getPropertyValue('transform') === 'none') continue;
         if (!styleProperties.has(name) || !value || value.length > 300 || /url\s*\(|expression\s*\(|javascript:|@import|-moz-binding|behavior\s*:/i.test(value)) continue;
         if (name === 'position' && !/^(?:static|relative|absolute|sticky)$/.test(value)) continue;
@@ -3369,7 +3386,7 @@
       // content.js will simply leave local turn ownership unset when the page turn id is null.
       if (entry) out.push(entry);
     }
-    for (const node of document.querySelectorAll('button[data-clf-native-file-download]')) {
+    for (const node of document.querySelectorAll('[data-clf-native-file-download]')) {
       if (!desiredFileStamps.has(node)) node.removeAttribute('data-clf-native-file-download');
     }
     for (const [node, stamp] of desiredFileStamps) {

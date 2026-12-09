@@ -23,8 +23,9 @@ export function nativeArtifactBindings(capture: { text: string; truncated: boole
 }
 
 export function hiddenNativePresentations(capture: { text: string; truncated: boolean } | null | undefined,
-  messageId: string | undefined, presentations: readonly ArtifactPresentation[]): Set<string> {
+  messageId: string | undefined, presentations: readonly ArtifactPresentation[], final = true): Set<string> {
   const hidden = new Set([...nativeArtifactBindings(capture, messageId, presentations).values()].map(item => item.id));
+  if (!final) return hidden;
   const markup = nativeMessageMarkup(capture, messageId);
   if (!markup) return hidden;
   const template = document.createElement('template'); template.innerHTML = markup;

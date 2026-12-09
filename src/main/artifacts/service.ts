@@ -129,7 +129,8 @@ export async function importProviderArtifactSnapshot(input: NativeSnapshotInput)
   if(replay){
     const snapshot={artifact:current.artifact,revision:replay};
     // A pre-placement snapshot can acquire exact display provenance without changing its source revision.
-    await presentArtifact(snapshot);
+    // A replay of older source within one response must not move its preview backwards.
+    if (stable || replay.revision === head.revision) await presentArtifact(snapshot);
     return{snapshot,changed:false};
   }
   if(stable&&head.messageId!==input.messageId&&current.revisions.some(revision=>revision.messageId===input.messageId))throw new Error('An older published artifact message cannot replace a later source');

@@ -4303,18 +4303,21 @@ async function performBrowserRepairs(repairs, policy, current = () => true, begi
         // own busy page is what it may recover, not an ordinary turn to keep idle.
         const inspectTurn = target && !suspended;
         const draftOnly = reason === 'compaction';
+        const protectStreaming = !draftOnly && ['chatgpt', 'claude'].includes(providerForConversation(conversationId));
         const check = inspectTurn ? await tabReply(target.id,
-          { type: 'clf-repair-check', conversationId, draftOnly }, documentId ? { documentId } : undefined) : null;
+          { type: 'clf-repair-check', conversationId, draftOnly, protectStreaming }, documentId ? { documentId } : undefined) : null;
         if (check?.safe === false) {
           // The repair stays handed for the next pass; the app logs once why the page held it.
-          await call(`/status?repairHeld=${encodeURIComponent(token)}&why=${encodeURIComponent(check.why || 'unknown')}`);
+          if (check.why === 'streaming')
+            await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=streaming`);
+          else await call(`/status?repairHeld=${encodeURIComponent(token)}&why=${encodeURIComponent(check.why || 'unknown')}`);
           continue;
         }
         if (!beginAction()) continue;
         const claim = await call('/repairs/claim', { method: 'POST', body: JSON.stringify({ token }) });
         if (!claim.ok || claim.data?.allowed !== true) continue;
         if (target && !suspended) {
-          const latest = inspectTurn ? await tabReply(target.id, { type: 'clf-repair-check', conversationId, draftOnly,
+          const latest = inspectTurn ? await tabReply(target.id, { type: 'clf-repair-check', conversationId, draftOnly, protectStreaming,
             ...(check?.safe === true ? { expected: { revision: check.revision, turnId: check.turnId, questionId: check.questionId } } : {}) },
             documentId ? { documentId } : undefined) : null;
           const tab = await chrome.tabs.get(target.id);
@@ -4329,7 +4332,8 @@ async function performBrowserRepairs(repairs, policy, current = () => true, begi
           if (changed) {
             // No browser action occurred. Release only this exact claim; a
             // concurrently retired episode cannot be reconstructed by this ACK.
-            await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&why=changed&detail=${encodeURIComponent(changed)}`);
+            const outcome = changed === 'streaming' ? 'why=streaming' : `why=changed&detail=${encodeURIComponent(changed)}`;
+            await call(`/status?repairFailed=${encodeURIComponent(token)}&repairAction=${repairAction}&${outcome}`);
             continue;
           }
         }
@@ -6469,7 +6473,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 173;
+const PAGE_RECORDER_VERSION = 174;
 
 let deferredRecoveryWork = null;
 

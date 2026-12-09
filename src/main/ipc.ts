@@ -2055,6 +2055,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const recorded = await recordedProviderFileLink(id, messageId, href);
     const allowed = async () => { try { return (await recordedProviderFileLink(id, messageId, href)).conversationId === recorded.conversationId; } catch { return false; } };
     const result = await browserControl.execute('native_file_link', { messageId, href }, `session:${id}`, recorded.conversationId, allowed);
+    if (result.error && /^NATIVE_LINK_(?:NOT_OPEN|MESSAGE_UNAVAILABLE|UNAVAILABLE)(?::|$)/.test(result.error) && await allowed()) {
+      await openSessionChat(id);
+      return true;
+    }
     if (result.error) throw new Error(result.error);
     return true;
   });

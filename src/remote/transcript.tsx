@@ -25,7 +25,7 @@ import { isWorkspaceArchive, workspaceDeliverableHref, workspaceDeliverableLinks
   type WorkspaceDeliverables, type WorkspaceDocument } from '../shared/workspace-link.js';
 import { summarizeTurnChanges, type RecordedChangeCall, type TurnFileChange } from '../shared/turn-changes.js';
 import type { ToolEditReview } from '../shared/session.js';
-import { renderTurnChangeSummary, renderTurnReview, renderWorkspaceDeliverables, renderWorkspaceDocument, restoreWorkspaceLinks, type DeliverableLabel } from '../renderer/workspace-deliverables.js';
+import { renderTurnChangeSummary, renderTurnReview, renderWorkspaceDeliverables, renderWorkspaceDocument, restoreProviderFileLinks, restoreWorkspaceLinks, type DeliverableLabel } from '../renderer/workspace-deliverables.js';
 import '../renderer/workspace-deliverables.css';
 
 const label: DeliverableLabel = (message, args) => message.replace(/\{(\d+)\}/g, (whole, index) => String(args?.[Number(index)] ?? whole));
@@ -117,6 +117,7 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMa
     mountNative();
     box.replaceChildren(template.content);
     if (openWorkspace && messageId) restoreWorkspaceLinks(box, source);
+    if (native && messageId) restoreProviderFileLinks(box, source);
     setMounts(nextMounts);
     formatMessageContent(box, { languages, copy: copyText }); drawMath(box, math);
     writingPanels(box, writing, { label, copy: copyText });
@@ -280,8 +281,8 @@ export function Transcript({ events, sessionId, conversationId, openRequestId }:
     }
   }
   const presentations = ordered.flatMap(row => row.presentation ? [row.presentation] : []);
-  const inlineIds = new Set(ordered.flatMap(row => row.kind === 'assistant_message' && row.final
-    ? [...hiddenNativePresentations(row.nativeMarkup?.capture, row.nativeMarkup?.messageId, presentations)] : []));
+  const inlineIds = new Set(ordered.flatMap(row => row.kind === 'assistant_message'
+    ? [...hiddenNativePresentations(row.nativeMarkup?.capture, row.nativeMarkup?.messageId, presentations, row.final === true)] : []));
   const rows: Array<ControlApiEvent | ControlApiEvent[]> = [];
   for (const event of ordered) {
     if (event.presentation && inlineIds.has(event.presentation.id)) continue;

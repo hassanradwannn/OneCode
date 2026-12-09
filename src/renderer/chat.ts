@@ -55,7 +55,7 @@ import { populateProviderPicker } from './provider-settings.js';
 import { answerAnchors } from '../shared/markdown-export.js';
 import { isWorkspaceArchive, workspaceDeliverableHref, workspaceDeliverableLinks, workspaceLinkPath, workspaceReadDocumentPaths } from '../shared/workspace-link.js';
 import { summarizeTurnChanges, type RecordedChangeCall } from '../shared/turn-changes.js';
-import { renderTurnChangeSummary, renderTurnReview, renderWorkspaceDeliverables, renderWorkspaceDocument, restoreWorkspaceLinks } from './workspace-deliverables.js';
+import { renderTurnChangeSummary, renderTurnReview, renderWorkspaceDeliverables, renderWorkspaceDocument, restoreProviderFileLinks, restoreWorkspaceLinks } from './workspace-deliverables.js';
 import './workspace-deliverables.css';
 import type { InputImage, InputAttachment, InputAutomation } from '../shared/input.js';
 import { canSendQueuedNow, injectableAttachments, queuedFollowup, MAX_INPUT_IMAGES, automaticInput, inputNoticeVisible, AUTOMATIC_INPUT_NOTICE_MS } from '../shared/input.js';
@@ -2868,6 +2868,7 @@ export function renderedMessage(html: StoredText | null | undefined, fallback: s
   for (const prompt of prompts) prompt.card.classList.add('native-prompt-readonly');
   box.append(template.content);
   if (fileLink) restoreWorkspaceLinks(box, safeFallback);
+  if (fileLink && nativeCapture) restoreProviderFileLinks(box, safeFallback);
   const openLink = (event: MouseEvent): void => {
     if (event.type === 'auxclick' && event.button !== 1) return;
     const anchor = (event.target as Element | null)?.closest?.('a[href]');
@@ -3581,7 +3582,7 @@ function approvalRowText(text: string): string {
 }
 
 function inlineArtifactsForMessage(event: SessionEvent, history: readonly SessionEvent[]) {
-  return nativeArtifactBindings(event.kind === 'assistant_message' && event.final ? event.renderedHtml : undefined,
+  return nativeArtifactBindings(event.kind === 'assistant_message' ? event.renderedHtml : undefined,
     event.kind === 'assistant_message' ? event.providerMessageId ?? event.messageId : undefined,
     history.flatMap(row => row.kind === 'progress' && row.presentation ? [row.presentation] : []));
 }
@@ -3667,7 +3668,7 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
         const current = () => generation === selectionGeneration && (context ? context.current() : selectedId === owner);
         openWorkspaceDeliverable(owner, event.messageId, href, current);
       }, {
-        messageId: event.final ? event.providerMessageId ?? event.messageId : undefined,
+        messageId: event.final || inline.size ? event.providerMessageId ?? event.messageId : undefined,
         actions: {
           key: JSON.stringify([owner, event.messageId ?? event.origin ?? event.seq]),
           copy: async value => !!await run(api.writeClipboard(value)),
@@ -4834,8 +4835,8 @@ function paintDetail(followBottom = historyBefore === null): void {
   const workers = sessions.filter(entry => entry.origin?.kind === 'worker' && entry.origin.fromSessionId === selectedId && selectedId !== null);
   const items = timelineItems(shown);
   const presentations = shown.flatMap(row => row.kind === 'progress' && row.presentation ? [row.presentation] : []);
-  const inlineIds = new Set(shown.flatMap(row => row.kind === 'assistant_message' && row.final
-    ? [...hiddenNativePresentations(row.renderedHtml, row.providerMessageId ?? row.messageId, presentations)] : []));
+  const inlineIds = new Set(shown.flatMap(row => row.kind === 'assistant_message'
+    ? [...hiddenNativePresentations(row.renderedHtml, row.providerMessageId ?? row.messageId, presentations, row.final)] : []));
   const latestCompaction = items.filter(item => item.kind === 'compaction').at(-1);
   for (const item of items) {
     if (item.kind === 'event' && item.event.kind === 'progress' && item.event.presentation && inlineIds.has(item.event.presentation.id)) continue;

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Artifact, ArtifactRevision } from '../../shared/artifact.js';
+import { replaceDurableFile } from '../durable.js';
 import { getSession, sessionsRoot, withSessionMutationFence } from '../session/store.js';
 
 export interface ArtifactRecord {
@@ -82,7 +83,7 @@ async function writeRecordAtomic(file: string, record: ArtifactRecord, createOnl
         await fs.copyFile(temporary, file, constants.COPYFILE_EXCL);
       }
       await fs.rm(temporary, { force: true }); created = false;
-    } else { await fs.rename(temporary, file); created = false; }
+    } else { await replaceDurableFile(temporary, file); created = false; }
   } finally {
     if (created) await fs.rm(temporary, { force: true }).catch(() => undefined);
   }
