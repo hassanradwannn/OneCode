@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.6': {
+    lead: () => t('Find automation, sub-agent, and provider settings on separate pages.'),
+    highlights: [
+      { icon: 'i-agents', title: () => t('Simpler automation settings'), text: () => t('See recovery, Goal, Loop, Plan, and scheduled checks together. Timing and custom prompts are under Advanced automation.') },
+      { icon: 'i-chat', title: () => t('Clearer model and provider settings'), text: () => t('Choose a provider for new chats and see model and effort together. Browser and history settings have their own pages.') }
+    ]
+  },
   '1.6.5': {
     lead: () => t('ChatGPT file links and previews work while replies are still coming in.'),
     highlights: [

@@ -227,17 +227,32 @@
 .usage-days-daily .usage-breakdown { margin-top: 18px; }
 .usage-days-daily .usage-bars-scale { margin-top: 0; }
 .app[data-screen='settings'] #chatBody { flex: 1; padding: 46px 36px 64px; }
+.task-settings-panel { overflow-y: auto; padding: 46px 36px 64px; scrollbar-gutter: stable; }
+.task-settings-panel.is-active { display: block; }
+.app[data-screen='settings'] #tabs { min-height: 0; overflow-y: auto; }
 .automation-content { min-width: 0; }
-.automation-section-head { margin-top: 32px; }
+.automation-section-head { margin-top: 24px; }
 .automation-page-head + .automation-section-head { margin-top: 0; }
 .automation-section-head .settings-section-title { margin: 0; }
-.automation-content > .pane { padding: 4px 18px; gap: 0; overflow: visible; }
-.automation-content .setting { min-height: 64px; padding: 14px 0; gap: 16px; }
+.automation-content > .pane, .settings-advanced > .pane { padding: 2px 16px; gap: 0; overflow: visible; }
+.automation-content .setting, .settings-advanced .setting { min-height: 54px; padding: 10px 0; gap: 12px; }
+.automation-content .setting-text { flex: 1 1 11rem; }
 .automation-content .setting-text b { line-height: 1.35; }
 .automation-content .setting-text em { color: var(--soft); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.45; }
-/* A note between rows reads like their hints and keeps the row separators on both sides. */
-.automation-content > .pane > p.muted { margin: 0; padding: 12px 0 14px; border-top: 1px solid var(--line); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.45; }
-.automation-content > .pane > p.muted + .setting { border-top: 1px solid var(--line); }
+.automation-content .setting select { max-width: 100%; min-width: 0; }
+.automation-content :is(#goalBackend, #loopBackend, #planBackend) { inline-size: min(100%, 17.5rem); }
+.settings-model-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: 0; }
+.settings-model-pair:has(> .setting:nth-child(2)[hidden]) { grid-template-columns: minmax(0, 1fr); }
+.setting + .settings-model-pair, .settings-model-pair + .setting, #automationHelperSettings + .setting { border-top: 1px solid var(--line); }
+.settings-model-pair > .setting { align-content: start; padding-inline-end: 12px; }
+.settings-model-pair > .setting + .setting { border-top: 0; border-inline-start: 1px solid var(--line); padding-inline: 12px 0; }
+.settings-model-pair .setting-text { flex-basis: 100%; }
+.settings-advanced { min-width: 0; margin-top: 14px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); }
+.settings-advanced > summary { padding: 12px 16px; cursor: pointer; font-weight: 550; }
+.settings-advanced > .settings-surface { border: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-lg) var(--r-lg); }
+.settings-advanced > .worktree-cleanup-section { padding: 0 16px 14px; }
+.settings-advanced .worktree-cleanup-section .settings-section-head { margin-top: 14px; }
+.settings-schedule-list { padding: 4px 16px; }
 .automation-content #swarmList + .step-actions { justify-content: flex-end; margin: 0; padding: 12px 0 4px; border-top: 1px solid var(--line); }
 /* Retained worker checkouts are a separate Settings group, not scrollable agent cards.
    Every row shares the same content edge, spacing and divider as the other settings. */
@@ -258,15 +273,15 @@
 .worktree-cleanup-empty .setting-text em { margin-top: 4px; }
 .automation-content :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 @media (max-width: 1100px) {
-  .app[data-screen='settings'] #chatBody { padding: 36px 24px 52px; }
+  .app[data-screen='settings'] #chatBody, .task-settings-panel { padding: 36px 24px 52px; }
 }
-@media (max-width: 850px) {
-  .automation-content .setting { flex-wrap: wrap; }
+@container settings-content (max-width: 380px) {
   .automation-content .setting-text { flex: 1 1 100%; }
-  .automation-content .setting select { max-width: 100%; }
+  .settings-model-pair { grid-template-columns: minmax(0, 1fr); }
+  .settings-model-pair > .setting + .setting { border-inline-start: 0; border-top: 1px solid var(--line); padding-inline: 0; }
 }
 @media (max-width: 520px) {
-  .app[data-screen='settings'] #chatBody { padding: 24px 18px 40px; }
+  .app[data-screen='settings'] #chatBody, .task-settings-panel { padding: 24px 18px 40px; }
 }
 /* Contain native select repaints at fractional zoom; top-layer menus stay unclipped. */
 .appearance-panel select, [data-view='settings'] select { contain: paint; }

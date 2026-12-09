@@ -3153,7 +3153,7 @@ function distanceFromTail(): number {
 }
 
 /**
- * The chat and Agents & automation share one scroll pane (#chatBody). Reading position, following,
+ * The chat and Automation share one scroll pane (#chatBody). Reading position, following,
  * the jump control and history paging belong to the chat alone, so they act only while it shows.
  */
 function timelineShown(): boolean {
@@ -5918,7 +5918,7 @@ export function chatSettingsPatch(current: Config, provider: ChatProvider = curr
   mcp: Config['mcp'];
 } {
   const number = (id: string, fallback: number, min: number, max: number): number => {
-    const raw = Number($<HTMLInputElement>(id).value);
+    const raw = Number($<HTMLInputElement | HTMLSelectElement>(id).value);
     if (!Number.isFinite(raw)) return fallback;
     return Math.min(max, Math.max(min, Math.round(raw)));
   };
@@ -6452,7 +6452,7 @@ export function chatApply(state: AppState, previous?: Config): void {
   applyAutoCompactHint(config);
   $<HTMLInputElement>('autoCompactTokens').disabled = !config.compaction.auto;
 
-  applyChatValue($<HTMLInputElement>('maWorkers'), String(config.multiAgent.maxWorkers), previous?.multiAgent.maxWorkers);
+  applyChatValue($<HTMLSelectElement>('maWorkers'), String(config.multiAgent.maxWorkers), previous?.multiAgent.maxWorkers);
   applyChatValue(
     $<HTMLInputElement>('globalMaWorkers'),
     String(config.multiAgent.globalMaxWorkers ?? 0),

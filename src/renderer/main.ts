@@ -279,7 +279,7 @@ function showTab(name: string): void {
   $('workspaceSettings').hidden = false;
   $('workspaceSettings').classList.toggle('is-sel', settings);
   if (name === 'usage') void refreshUsage();
-  if (name === 'settings') void paintRecordingStorageUsage();
+  if (name === 'history-settings') void paintRecordingStorageUsage();
   $('tabs').hidden = !settings;
   $('settingsFindBox').hidden = !settings;
   // A page opened any way leaves the search; the page list comes back.
@@ -289,13 +289,18 @@ function showTab(name: string): void {
   $('newChat').hidden = settings;
 
   for (const tab of document.querySelectorAll<HTMLElement>('nav button')) {
-    tab.classList.toggle('is-sel', tab.dataset.tab === name);
+    const selected = tab.dataset.tab === name;
+    tab.classList.toggle('is-sel', selected);
+    if (tab.parentElement?.id === 'tabs') {
+      if (selected) tab.setAttribute('aria-current', 'page');
+      else tab.removeAttribute('aria-current');
+    }
   }
   for (const item of document.querySelectorAll<HTMLElement>('[data-sidebar-page]')) item.classList.toggle('is-sel', item.dataset.sidebarPage === name);
   for (const panel of document.querySelectorAll<HTMLElement>('.panel')) {
     panel.classList.toggle('is-active', panel.dataset.panel === (name === 'settings' ? 'chat' : name));
   }
-  // After the panel shows: the chat and Agents & automation share its scroll pane, and a hidden
+  // After the panel shows: the chat and Automation share its scroll pane, and a hidden
   // pane cannot be scrolled to where each view starts.
   if (name === 'settings') openChatView('settings');
   else if (name === 'chat') openChatView('timeline');
@@ -404,6 +409,25 @@ $('tabs').addEventListener('click', (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-tab]');
   if (button?.dataset.tab) showTab(button.dataset.tab);
 });
+
+$('automationApiJump').addEventListener('click', () => {
+  showTab('models-providers');
+  const options = $<HTMLDetailsElement>('automationApiOptions');
+  options.open = true;
+  options.querySelector('summary')?.focus();
+});
+$('subAgentPermissionsJump').addEventListener('click', () => {
+  showTab('home');
+  $('homeMaEnabled').focus();
+});
+$('providerSetupJump').addEventListener('click', () => showTab('setup'));
+
+function paintAutomationSources(): void {
+  const sources = ['goalBackend', 'loopBackend', 'planBackend'].map(id => $<HTMLSelectElement>(id).value);
+  $('automationApiSettings').hidden = !sources.includes('api');
+  $('automationHelperSettings').hidden = !sources.includes('chatgpt');
+}
+for (const id of ['goalBackend', 'loopBackend', 'planBackend']) $(id).addEventListener('change', paintAutomationSources);
 
 // ------------------------------------------------------------ permissions
 
@@ -1751,6 +1775,8 @@ function apply(next: AppState): void {
     config.multiAgent.enabled,
     previousState?.config.multiAgent.enabled
   );
+  ui($('subAgentAccessStatus'), 'textContent', () => t($<HTMLInputElement>('homeMaEnabled').checked
+    ? 'Sub-agents are enabled in Workspace permissions.' : 'Enable sub-agents in Workspace permissions.'));
   applyChecked(
     $<HTMLInputElement>('commandAllowlistEnabled'),
     config.commandAllowlist.enabled,
@@ -1870,7 +1896,7 @@ function apply(next: AppState): void {
   ui($('setupProviderPluginsOpenLabel'), 'textContent', () => `Open ${providerName} connections`);
   $<HTMLButtonElement>('setupProviderPluginsOpen').dataset.link = chatProviderConnectionsUrl(provider);
   ui($('providerBrowserTitle'), 'textContent', () => 'Provider browser');
-  ui($('providerBrowserHint'), 'textContent', () => 'Choose the browser where your provider is signed in. Install the companion in its active profile. Tasks stay in OneCode; managed chats run in the browser in the background. Existing chats retain their provider, browser and account.');
+  ui($('providerBrowserHint'), 'textContent', () => t('Use the browser profile where you’re signed in.'));
   ui($('providerAccountHint'), 'textContent', () => 'Use the provider’s account menu to switch accounts. New chats use the selected account; existing chats retain their original account.');
   ui($('providerWorkspaceHelp'), 'textContent', () => 'Your workspace administrator may control custom MCP connections. If adding a server is unavailable, ask the administrator to enable it or create the connection using the exact Core HTTPS URL shown here.');
   // Stable URLs live only in the OS-backed secret store; without it they keep rotating.
@@ -2126,6 +2152,7 @@ function apply(next: AppState): void {
     : t("Recent activity only. File contents and credentials are never recorded."));
 
   chatApply(next, previousState?.config);
+  paintAutomationSources();
 
   applying = false;
 }

@@ -59,19 +59,24 @@ export function collectSettings(root: ParentNode = document): SettingEntry[] {
       const title = words(step.querySelector('.setup-rail-label'));
       if (title && offered(step, page)) entries.push({ tab, page: pageName, section: '', title, detail: '', target: step });
     }
-    for (const node of page.querySelectorAll<HTMLElement>('.settings-section-head, .setting, .field > label, .perm-main')) {
+    for (const node of page.querySelectorAll<HTMLElement>('.settings-section-head, .settings-advanced > summary, .setting, .field > label, .perm-main')) {
       if (node.classList.contains('settings-section-head')) {
         section = words(node.querySelector('h2'));
         if (section && offered(node, page)) entries.push({ tab, page: pageName, section: '', title: section, detail: words(node.querySelector('p')), target: node });
         continue;
       }
       if (!offered(node, page)) continue;
+      if (node.matches('.settings-advanced > summary')) {
+        entries.push({ tab, page: pageName, section: '', title: words(node), detail: '', target: node });
+        continue;
+      }
       const field = node.matches('.field > label');
       const title = field ? words(node) : words(node.querySelector('.setting-text > b, b'));
       if (!title) continue;
-      const detail = field ? '' : words(node.querySelector('.setting-text > em, em'));
+      const detail = [field ? '' : words(node.querySelector('.setting-text > em, em')), node.dataset.settingsAlias ?? ''].join(' ').trim();
       const target = field ? node.parentElement! : node.closest<HTMLElement>('.perm') ?? node;
-      entries.push({ tab, page: pageName, section, title, detail, target });
+      const disclosure = node.closest('.settings-advanced');
+      entries.push({ tab, page: pageName, section: words(disclosure?.querySelector(':scope > summary')) || section, title, detail, target });
     }
   }
   return entries;
@@ -150,7 +155,8 @@ export function initSettingsSearch(options: { open(tab: string): void; shown(): 
       marked = entry.target;
       marked.classList.add('is-found');
       markTimer = window.setTimeout(() => { marked?.classList.remove('is-found'); marked = null; }, MARK_MS);
-      entry.target.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea, button')?.focus({ preventScroll: true });
+      (entry.target.tagName === 'SUMMARY' ? entry.target : entry.target.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea, button'))
+        ?.focus({ preventScroll: true });
     });
   };
 

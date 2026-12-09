@@ -58,9 +58,11 @@
           <i class="ico ph ph-list-checks" aria-hidden="true"></i>Setup
           <span class="badge" id="setupBadge" hidden></span>
         </button>
-        <button data-tab="settings" type="button">
-          <i class="ico ph ph-robot" aria-hidden="true"></i>Agents &amp; automation
-        </button>
+        <button data-tab="settings" type="button"><i class="ico ph ph-lightning" aria-hidden="true"></i>Automation</button>
+        <button data-tab="sub-agents" type="button"><i class="ico ph ph-tree-structure" aria-hidden="true"></i>Sub-agents</button>
+        <button data-tab="models-providers" type="button"><i class="ico ph ph-stack" aria-hidden="true"></i>Models &amp; providers</button>
+        <button data-tab="browser-settings" type="button"><i class="ico ph ph-browser" aria-hidden="true"></i>Browser</button>
+        <button data-tab="history-settings" type="button"><i class="ico ph ph-archive" aria-hidden="true"></i>History &amp; storage</button>
         <button data-tab="appearance" type="button"><i class="ico ph ph-sun" aria-hidden="true"></i>Appearance</button>
         <button data-tab="activity" type="button">
           <i class="ico ph ph-activity" aria-hidden="true"></i>Activity
@@ -217,6 +219,10 @@
               </div>
             </section>
             <section class="appearance-section" id="privacyScreenshotsSetting">
+              <header class="settings-section-head"><div><h2>Skills</h2></div></header>
+              <div class="settings-surface pane">
+                <label class="setting"><span class="setting-text"><b>Select Skills by name</b><em>Use an imported Skill when its exact name appears in your message.</em></span><input id="autoSelectSkills" type="checkbox" /></label>
+              </div>
               <header class="settings-section-head"><div><h2>Privacy</h2><p>What Gemini sees of your screen.</p></div></header>
               <div class="settings-surface pane appearance-settings-card">
                 <label class="setting"><span class="setting-text"><b>Privacy screenshots</b><em>Screenshots show the active window by default instead of the whole screen.</em></span><input id="privacyScreenshots" type="checkbox" /></label>
@@ -478,6 +484,25 @@
                       >Open Accessibility settings</button>
                     </div>
                   </div>
+                  <details class="settings-advanced" id="advancedChatPermissions">
+                    <summary>Advanced chat permissions</summary>
+                    <div class="settings-surface pane">
+                      <label class="setting">
+                      <span class="setting-text">
+                      <b>Allow tools only in trusted chats</b>
+                      <em>Applies to the selected provider. Trust a chat from its sidebar menu.</em>
+                      </span>
+                      <input id="strictChatAllowlist" type="checkbox" />
+                      </label>
+                      <label class="setting">
+                      <span class="setting-text">
+                      <b>Allow tools from unknown chats</b>
+                      <em>Lets tools run when OneCode can’t identify the calling chat. Sub-agents still need a known chat.</em>
+                      </span>
+                      <input id="allowUnattributedCalls" type="checkbox" />
+                      </label>
+                    </div>
+                  </details>
                 </section>
 
                 <!-- -------------------------------------------------- activity -->
@@ -633,7 +658,7 @@
                 <div class="step-mark"><i class="ico tick ph ph-check" aria-hidden="true"></i></div>
                 <div class="step-body browser-setup">
                   <div class="browser-setup-header">
-                    <label class="setting"><span class="setting-text"><b>AI provider</b><em>New chats use this provider immediately. Existing Gemini and ChatGPT chats keep working with their original provider.</em></span><select id="setupChatProvider"></select></label>
+                    <label class="setting"><span class="setting-text"><b>Default provider for new chats</b><em>Existing chats keep their current provider.</em></span><select id="setupChatProvider"></select></label>
                     <ol class="browser-phases" id="browserPhases" aria-label="Connect your Gemini">
                     <li id="browserPhaseExtension" aria-current="step"><span class="phase-number" aria-hidden="true" translate="no">A</span><span>Install the extension</span></li>
                     <li id="browserPhaseLocation"><span class="phase-number" aria-hidden="true" translate="no">B</span><span>Where Gemini runs</span></li>
@@ -1048,6 +1073,262 @@
         </section>
 
         <!-- ============================================================ Chat -->
+        <section class="panel task-settings-panel" data-panel="sub-agents">
+          <div class="settings-page-content automation-content">
+            <header class="settings-page-head automation-page-head"><h1>Sub-agents</h1></header>
+            <div class="settings-surface pane">
+            <div class="setting"><span class="setting-text"><b>Sub-agent access</b><em id="subAgentAccessStatus">Enable sub-agents in Workspace permissions.</em></span><button class="btn" type="button" id="subAgentPermissionsJump">Manage permissions</button></div>
+              <div class="settings-model-pair">
+                <div class="setting"><span class="setting-text"><b id="workerModelTitle">Default sub-agent model</b><em>Used when a chat starts a sub-agent.</em></span><select id="workerModel" aria-labelledby="workerModelTitle"><option value="" disabled>No observed choices</option></select></div>
+                <div class="setting"><span class="setting-text"><b id="workerReasoningTitle">Sub-agent effort</b><em>Uses the effort levels available for this model.</em></span><select id="workerReasoning" aria-labelledby="workerReasoningTitle"><option value="" disabled>No observed choices</option></select></div>
+              </div>
+              <div class="setting"><span class="setting-text"><b id="maWorkersTitle">Concurrent sub-agents per chat</b><em>Automatic allows up to eight.</em></span><select id="maWorkers" aria-labelledby="maWorkersTitle"><option value="0">Automatic</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></div>
+            </div>
+            <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Current sub-agents</h2></div></header>
+            <div class="settings-surface pane">
+              <div id="swarmList"></div>
+              <div class="step-actions">
+              <button class="btn" id="swarmReset" type="button">Clear workers</button>
+              </div>
+            </div>
+            <details class="settings-advanced">
+              <summary>Advanced sub-agent settings</summary>
+              <div class="settings-surface pane">
+                <div class="setting">
+                <span class="setting-text">
+                <b id="globalMaWorkersTitle">Global sub-agent limit</b>
+                <em>Limits concurrent sub-agents across chats. Set 0 for no global limit.</em>
+                </span>
+                <input id="globalMaWorkers" aria-labelledby="globalMaWorkersTitle" class="num" type="number" min="0" max="64" step="1" />
+                </div>
+                <label class="setting">
+                <span class="setting-text">
+                <b>Use separate Git worktrees</b>
+                <em>Give each new sub-agent its own approved checkout and branch.</em>
+                </span>
+                <input id="autoWorktrees" type="checkbox" />
+                </label>
+                <label class="setting">
+                <span class="setting-text">
+                <b>Stop idle sub-agent processes</b>
+                <em>Stop background processes after a sub-agent has slept for 30 minutes.</em>
+                </span>
+                <input id="endSleepingWorkerProcesses" type="checkbox" />
+                </label>
+                <label class="setting">
+                <span class="setting-text">
+                <b>Archive retired sub-agent chats</b>
+                <em>Archive supported provider chats when their sub-agent retires.</em>
+                </span>
+                <input id="archiveWorkerChats" type="checkbox" />
+                </label>
+              </div>
+            </details>
+            <details class="settings-advanced">
+              <summary>Worker checkouts</summary>
+              <div class="settings-surface pane">
+                <section id="worktreeCleanupSection" class="worktree-cleanup-section" aria-labelledby="worktreeCleanupTitle">
+                <header class="settings-section-head automation-section-head">
+                <div>
+                <h2 id="worktreeCleanupTitle" class="settings-section-title">Worker checkouts</h2>
+                <p>Review finished or cleared workers' separate Git checkouts. Their branches and committed work are always kept.</p>
+                </div>
+                <button class="btn btn-solid" id="worktreeCleanupReview" type="button" data-worktree-review="true" aria-controls="worktreeCleanupList">Review checkouts</button>
+                </header>
+                <div class="settings-surface pane worktree-cleanup-surface">
+                <div id="worktreeCleanupList" class="worktree-cleanup-list" aria-live="polite" aria-relevant="additions removals text">
+                <div class="setting worktree-cleanup-empty"><span class="setting-text"><b>Checkouts appear here when reviewed.</b><em>Nothing is removed automatically.</em></span></div>
+                </div>
+                </div>
+                </section>
+              </div>
+            </details>
+          </div>
+        </section>
+        <section class="panel task-settings-panel" data-panel="models-providers">
+          <div class="settings-page-content automation-content">
+            <header class="settings-page-head automation-page-head"><h1>Models &amp; providers</h1></header>
+            <div class="settings-surface pane">
+              <label class="setting"><span class="setting-text"><b>Default provider for new chats</b><em>Existing chats keep their current provider.</em></span><select id="chatProvider"></select></label>
+              <div class="settings-model-pair">
+                <div class="setting"><span class="setting-text"><b id="defaultChatModelTitle">Default model</b><em>Used for new chats on the selected provider.</em></span><select id="defaultChatModel" aria-labelledby="defaultChatModelTitle"><option value="">Automatic</option></select></div>
+                <div class="setting"><span class="setting-text"><b id="defaultChatReasoningTitle">Default effort</b><em>Uses the effort levels available for this model.</em></span><select id="defaultChatReasoning" aria-labelledby="defaultChatReasoningTitle"><option value="">Automatic</option></select></div>
+              </div>
+              <div class="setting"><span class="setting-text"><b>Available models</b><em id="chatModelStatus">Read model choices from the selected provider account.</em></span><button class="btn" id="refreshChatModels" type="button">Refresh</button></div>
+            <div class="setting"><span class="setting-text"><b>Provider accounts</b><em>Manage provider sign-in and connections.</em></span><button class="btn" id="providerSetupJump" type="button">Open Setup</button></div>
+            </div>
+            <details class="settings-advanced" id="automationApiOptions">
+              <summary>API for automation</summary>
+              <div class="settings-surface pane">
+                <div class="setting">
+                <span class="setting-text">
+                <b id="goalProviderTitle">API provider</b>
+                <em>Choose OpenRouter or an OpenAI-compatible endpoint.</em>
+                </span>
+                <select id="goalProvider" aria-labelledby="goalProviderTitle">
+                <option value="openrouter">OpenRouter</option>
+                <option value="custom">Custom endpoint</option>
+                </select>
+                </div>
+                <div class="field" id="goalCustomPanel" hidden>
+                <label for="goalBaseUrl">Endpoint base URL</label>
+                <input id="goalBaseUrl" type="text" spellcheck="false" placeholder="http://localhost:11434/v1" autocomplete="off" />
+                <p class="hint">https, or http on localhost. <code>/chat/completions</code> and <code>/models</code> are called under it.</p>
+                <label for="goalCustomModel">Model</label>
+                <input id="goalCustomModel" type="text" spellcheck="false" placeholder="llama3.1" autocomplete="off" />
+                <p class="hint">Your endpoint's own model id, typed exactly as it serves it.</p>
+                <label for="goalCustomKey">Endpoint API key (optional)</label>
+                <input id="goalCustomKey" type="password" spellcheck="false" placeholder="leave empty for a keyless local server" autocomplete="off" />
+                <p class="hint" id="goalCustomKeyState"></p>
+                <div class="step-actions">
+                <button class="btn" id="goalCustomKeyRemove" type="button">Remove stored key</button>
+                </div>
+                </div>
+                <div class="field" id="goalKeyField">
+                <label for="goalKey">OpenRouter API key</label>
+                <input id="goalKey" type="password" spellcheck="false" placeholder="sk-or-v1-…" autocomplete="off" />
+                <p class="hint" id="goalKeyState"></p>
+                <div class="step-actions">
+                <button class="btn" id="goalKeyRemove" type="button">Remove stored key</button>
+                <button class="btn" type="button" data-link="https://openrouter.ai/settings/keys">
+                <i class="ico ph ph-arrow-square-out" aria-hidden="true"></i>Open OpenRouter keys
+                </button>
+                </div>
+                </div>
+                <div class="setting" id="goalPickerRow">
+                <span class="setting-text">
+                <b>Model</b>
+                <em id="goalModelName"></em>
+                </span>
+                <button class="btn" id="goalPick" type="button">Select model</button>
+                </div>
+                <div class="field" id="goalModels" hidden>
+                <label class="plugin-search goal-model-search">
+                <i class="ico ph ph-magnifying-glass" aria-hidden="true"></i>
+                <input id="goalModelSearch" type="search" placeholder="Search models" aria-label="Search models" />
+                </label>
+                <div id="goalModelList" class="goal-models"></div>
+                <p class="hint" id="goalModelsState"></p>
+                <div class="step-actions">
+                <button class="btn" id="goalMore" type="button">Load 20 more</button>
+                </div>
+                </div>
+                <div class="setting">
+                <span class="setting-text">
+                <b id="goalReasoningTitle">API effort</b>
+                <em>Choose an effort level offered by this API model.</em>
+                </span>
+                <select id="goalReasoning" aria-labelledby="goalReasoningTitle">
+                <option value="default">Default</option>
+                </select>
+                </div>
+              </div>
+            </details>
+          </div>
+        </section>
+        <section class="panel task-settings-panel" data-panel="browser-settings">
+          <div class="settings-page-content automation-content">
+            <header class="settings-page-head automation-page-head"><h1>Browser</h1></header>
+            <div class="settings-surface pane">
+              <label class="setting"><span class="setting-text"><b id="providerBrowserTitle">Provider browser</b><em id="providerBrowserHint">Use the browser profile where you’re signed in.</em></span><select id="chatBrowser"><option value="chrome">Google Chrome / Chromium</option><option value="edge">Microsoft Edge</option><option value="brave">Brave Browser</option><option value="firefox">Mozilla Firefox</option><option value="cos" disabled hidden>Unsupported embedded browser — choose a full browser</option></select></label>
+              <div class="setting"><span class="setting-text"><b>Browser Companion</b><em>Manage the browser connection to OneCode.</em></span><button class="btn" id="bridgeUnpair" type="button">Disconnect browser</button></div>
+              <label class="setting"><span class="setting-text"><b>Open chats in the background</b><em>Keep OneCode-created tabs out of the foreground.</em></span><input id="backgroundChats" type="checkbox" /></label>
+              <label class="setting"><span class="setting-text"><b>Background tab location</b><em>Group chat tabs together in your browser.</em></span><select id="backgroundPlacement"><option value="window">Their own minimized window</option><option value="group">A tab group in your browser window</option></select></label>
+              <label class="setting">
+              <span class="setting-text">
+              <b>Recover missing chat tabs</b>
+              <em>Reopen eligible browser chats if their tabs go missing.</em>
+              </span>
+              <input id="recoverAgentTabs" type="checkbox" />
+              </label>
+            </div>
+            <details class="settings-advanced">
+              <summary>Advanced browser settings</summary>
+              <div class="settings-surface pane">
+                <label class="setting" id="cosBrowserMinimizeRow" hidden><span class="setting-text"><b>Legacy embedded window preference</b><em>Retained for older profiles. Embedded Google sign-in is not supported.</em></span><select id="cosBrowserMinimize"><option value="taskbar" id="cosBrowserMinimizeTaskbar">Taskbar</option><option value="tray" id="cosBrowserMinimizeTray">Tray</option></select></label>
+                <label class="setting"><span class="setting-text"><b>Browser bridge port</b><em id="browserBridgePortHint">Auto uses the first available port. A fixed port must be available.</em></span><select id="browserBridgePort"><option value="auto">Auto</option></select></label>
+                <label class="setting" id="autoRefreshPluginsRow"><span class="setting-text"><b>Automatic plugin refresh</b><em>Refresh changed tool definitions when the selected provider supports it.</em></span><input id="autoRefreshPlugins" type="checkbox" /></label>
+                <div id="pluginRefreshRecovery" class="setting" hidden>
+                <span class="setting-text"><b id="pluginRefreshRecoveryError" role="alert">Could not read plugin-refresh state</b><em>Reset backs up the unreadable state and lets automatic plugin refresh start again. Refreshing can affect existing Gemini chats.</em></span>
+                <button id="pluginRefreshReset" class="btn" type="button">Reset plugin refresh</button>
+                </div>
+                <label class="setting"><span class="setting-text"><b>Use open tabs for background tasks</b><em>Require an existing browser tab for automatic recovery and plugin refresh.</em></span><input id="browserOnly" type="checkbox" /></label>
+                <label class="setting"><span class="setting-text"><b>Show local tool activity in the browser</b><em>Replace provider tool rows with OneCode activity.</em></span><input id="browserOverwrite" type="checkbox" disabled /></label>
+                <label class="setting"><span class="setting-text"><b>Show step durations in the browser</b><em>Shares the Companion preference.</em></span><input id="browserDurations" type="checkbox" disabled /></label>
+                <div class="setting"><span class="setting-text"><b>Browser preferences</b><em id="browserPreferencesStatus" role="status">Refresh to read the browser's current preferences.</em></span><button id="browserPreferencesRefresh" class="btn" type="button">Refresh browser preferences</button></div>
+              </div>
+            </details>
+          </div>
+        </section>
+        <section class="panel task-settings-panel" data-panel="history-settings">
+          <div class="settings-page-content automation-content">
+            <header class="settings-page-head automation-page-head"><h1>History &amp; storage</h1></header>
+            <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Compact &amp; Resume</h2></div></header>
+            <div class="settings-surface pane">
+              <div class="setting">
+              <span class="setting-text">
+              <b id="autoCompactTitle">Compact long chats automatically</b>
+              <em id="autoCompactHint"></em>
+              </span>
+              <input id="autoCompactTokens" aria-labelledby="autoCompactTitle" class="num" type="number" min="10000" max="4000000" step="10000" />
+              <span class="unit">tokens</span>
+              <span class="sw"><input type="checkbox" id="autoCompact" aria-labelledby="autoCompactTitle" /><i></i></span>
+              </div>
+              <div class="setting">
+              <span class="setting-text">
+              <b id="handoffLengthTitle">Handoff length</b>
+              <em>Choose how much detail the next chat receives.</em>
+              </span>
+              <select id="handoffLength" aria-labelledby="handoffLengthTitle">
+              <option value="thorough">Thorough · 10k–30k tokens</option>
+              <option value="standard">Standard · 4k–10k tokens</option>
+              <option value="short">Short · 2k–6k tokens</option>
+              </select>
+              </div>
+              <label class="setting"><span class="setting-text"><b>Include tool results in Compact &amp; Resume</b><em>Keep tool calls and results in the handoff.</em></span><input id="goalIncludeToolCalls" type="checkbox" /></label>
+            </div>
+            <details class="settings-advanced">
+              <summary>Handoff prompt</summary>
+              <div class="settings-surface pane">
+                <div class="setting">
+                <span class="setting-text">
+                <b>Edit handoff prompt</b>
+                <em>Choose what Compact &amp; Resume keeps in the brief.</em>
+                </span>
+                <button class="btn" id="handoffPromptEdit" type="button">Edit prompt</button>
+                </div>
+                <div class="field goal-prompt" id="handoffPromptPanel" hidden>
+                <label for="handoffPrompt">Handoff prompt</label>
+                <textarea dir="auto" id="handoffPrompt" rows="14" spellcheck="false"></textarea>
+                <p class="hint">Saved when you leave the editor. This changes brief content only; Compact &amp; Resume protocol framing remains fixed.</p>
+                <div class="step-actions">
+                <button class="btn" id="handoffPromptReset" type="button">Restore default</button>
+                </div>
+                </div>
+              </div>
+            </details>
+            <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Recording storage</h2></div></header>
+            <div class="settings-surface pane">
+              <div class="setting">
+              <span class="setting-text"><b>Recording storage</b><em id="recordingStorageUsage">Images and long texts recorded from your chats.</em></span>
+              <button class="btn" id="settingsFreeImageStorage" type="button">Free storage</button>
+              </div>
+              <div class="setting">
+              <span class="setting-text">
+              <b id="recordingStorageLimitTitle">Storage limit</b>
+              <em>Maximum disk space for recorded images and long text.</em>
+              </span>
+              <select id="recordingStorageLimit" aria-labelledby="recordingStorageLimitTitle">
+              <option value="2">2 GB</option>
+              <option value="5">5 GB</option>
+              <option value="10">10 GB</option>
+              <option value="20">20 GB</option>
+              <option value="50">50 GB</option>
+              </select>
+              </div>
+            </div>
+          </div>
+        </section>
         <section class="panel is-active" data-panel="chat">
           <!-- --------------------------------------------------- sessions -->
           <!-- ------------------------------------------------ session body -->
@@ -1119,356 +1400,93 @@
                 </div>
               </div>
 
-              <!--
-                Settings, and only settings that change behaviour.
-
-                Three rows. Everything that used to be explained in six paragraphs here is
-                either a fact about where files go - which belongs in the docs, not in a
-                property sheet - or a threshold that now has exactly one number instead of
-                three overlapping ones. The pairing instructions moved into Setup, where
-                the rest of the once-only work already lives.
-              -->
               <div class="view settings-page-content automation-content" data-view="settings" hidden>
-                <header class="settings-page-head automation-page-head"><div><h1>Agents &amp; automation</h1><p>Fine-tune your workspace and the way your agents work.</p></div></header>
-                <section class="settings-surface pane" aria-labelledby="chatSchedulesTitle">
-                  <h2 id="chatSchedulesTitle">Scheduled checks</h2>
-                  <p data-provider-names>Ask ChatGPT or Gemini to repeat a message at an interval until cancelled. Keep OneCode running, the PC awake and the provider signed in. A sent message is not proof the check succeeded.</p>
-                  <button class="btn" id="refreshChatSchedules" type="button">Refresh</button>
-                  <div id="chatSchedules" aria-live="polite"></div>
-                </section>
-                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Continuation sources</h2><p>Choose where continuations come from and what their handoffs include.</p></div></header>
+                <header class="settings-page-head automation-page-head"><h1>Automation</h1></header>
                 <div class="settings-surface pane">
                   <label class="setting">
-                    <span class="setting-text">
-                      <b>Automatically recover unfinished answers</b>
-                      <em>Continue an interrupted answer when the app can verify the unfinished turn.</em>
-                    </span>
-                    <input id="autoContinue" type="checkbox" />
+                  <span class="setting-text">
+                  <b>Recover interrupted replies</b>
+                  <em>Resume a reply when OneCode can verify the interruption.</em>
+                  </span>
+                  <input id="autoContinue" type="checkbox" />
                   </label>
-                  <details class="setting-timing"><summary><svg class="disclosure-chevron sum-chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3.5 10.5 8 6 12.5"></path></svg>Recovery timing details</summary><p>Recover unfinished answers, including in Goal and Loop. Reload after 2 minutes without progress (Pro: 10). If still generating, wait 1 more minute (Pro: 5), then stop and send. A final answer selects Goal or Loop instead of Continue. Undelivered steps get at most three page reloads (after 2, 5, and 10 minutes); recovery then stops visibly while the original pending work remains saved.</p></details>
-                  <div class="setting"><span class="setting-text"><b id="rotateTurnMinutesTitle">Start a fresh turn after</b><em>Optional: continue long work in a new turn after a tool result. Off by default. Not used with Pro models, Goal, Loop or sub-agents.</em></span><select id="rotateTurnMinutes" aria-labelledby="rotateTurnMinutesTitle"><option value="0">Off</option><option value="20">20 minutes</option><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option></select></div>
-                  <div class="setting"><span class="setting-text"><b id="goalBackendTitle">Goal response source</b><em>API is the most reliable. Offline uses completion markers and 200 prepared messages.</em></span><select id="goalBackend" aria-labelledby="goalBackendTitle"><option value="chatgpt">Separate Gemini chat</option><option value="api">API key · Most reliable</option><option value="templates">Offline · No API cost</option></select></div>
-                  <div class="setting"><span class="setting-text"><b id="loopBackendTitle">Loop response source</b><em>Loop keeps going until you switch it off.</em></span><select id="loopBackend" aria-labelledby="loopBackendTitle"><option value="api">API key · Most reliable</option><option value="chatgpt">Separate Gemini chat</option></select></div>
-                  <div class="setting"><span class="setting-text"><b>Goal, Loop and Plan model</b><em>Model for Gemini-generated messages and plans.</em></span><select id="helperModel" aria-label="Goal, Loop and Plan model"></select></div>
-                  <div class="setting"><span class="setting-text"><b>Goal, Loop and Plan reasoning</b><em>Used with the Gemini model above; independent from API reasoning.</em></span><select id="helperReasoning" aria-label="Goal, Loop and Plan reasoning"></select></div>
-                  <label class="setting"><span class="setting-text"><b>Include tool details in handoffs</b><em>Compact &amp; Resume briefs keep tool calls and their results. Goal and Loop always read only your messages and the assistant's updates and answers.</em></span><input id="goalIncludeToolCalls" type="checkbox" /></label>
-                  </div>
-                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Gemini models</h2><p>Choose the default model and reasoning for new chats and sub-agents, from what your account offers.</p></div></header>
-                <div class="settings-surface pane">
-                  <div class="setting"><span class="setting-text"><b>Available Gemini models</b><em id="chatModelStatus">Read model choices from your account.</em></span><button class="btn" id="refreshChatModels" type="button">Refresh</button></div>
-                  <div class="setting"><span class="setting-text"><b id="defaultChatModelTitle">Default new-chat model</b><em>Used when you start a new chat. A chat you continue keeps its own model.</em></span><select id="defaultChatModel" aria-labelledby="defaultChatModelTitle"><option value="">Automatic</option></select></div>
-                  <div class="setting"><span class="setting-text"><b id="defaultChatReasoningTitle">Default new-chat reasoning</b><em>Used with the ordinary chat model above; workers and helpers keep their own defaults.</em></span><select id="defaultChatReasoning" aria-labelledby="defaultChatReasoningTitle"><option value="">Automatic</option></select></div>
-                  <div class="setting"><span class="setting-text"><b id="workerModelTitle">Default sub-agent model</b><em>Confirmed in Gemini before a worker starts.</em></span><select id="workerModel" aria-labelledby="workerModelTitle"><option value="" disabled>No observed choices</option></select></div>
-                  <div class="setting"><span class="setting-text"><b id="workerReasoningTitle">Default sub-agent reasoning</b><em>Selected independently from the model.</em></span><select id="workerReasoning" aria-labelledby="workerReasoningTitle"><option value="" disabled>No observed choices</option></select></div>
-                  </div>
-                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Skills</h2><p>Choose whether imported Skills can be matched to ordinary messages.</p></div></header>
-                <div class="settings-surface pane">
-                  <label class="setting"><span class="setting-text"><b>Auto-select Skills</b><em>Match one imported Skill by its exact name in the message, not by topic. Explicit Skill choices always win.</em></span><input id="autoSelectSkills" type="checkbox" /></label>
                 </div>
-                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Workers & recovery</h2><p>Set worker limits and which chats can resume after interruptions.</p></div></header>
+                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Goal, Loop &amp; Plan</h2></div></header>
                 <div class="settings-surface pane">
-                  <div class="setting">
+                  <div class="setting"><span class="setting-text"><b id="goalBackendTitle">Goal follow-ups</b><em>Continue until the objective is complete.</em></span><select id="goalBackend" aria-labelledby="goalBackendTitle"><option value="chatgpt">Separate chat on the same provider</option><option value="api">API</option><option value="templates">Built-in follow-ups</option></select></div>
+                  <div class="setting"><span class="setting-text"><b id="loopBackendTitle">Loop follow-ups</b><em>Repeat until you turn Loop off.</em></span><select id="loopBackend" aria-labelledby="loopBackendTitle"><option value="api">API</option><option value="chatgpt">Separate chat on the same provider</option></select></div>
+                  <label class="setting"><span class="setting-text"><b>Plan generation</b><em>Turn a request into a plan you can review.</em></span><select id="planBackend"><option value="chatgpt">Provider chat</option><option value="api">API</option></select></label>
+                  <div class="setting" id="automationApiSettings" hidden><span class="setting-text"><b>API for automation</b><em>Choose the API model and connection for the modes set to API.</em></span><button class="btn" type="button" id="automationApiJump">Configure API</button></div>
+                </div>
+                <section class="settings-schedules" aria-labelledby="chatSchedulesTitle">
+                  <header class="settings-section-head automation-section-head"><div><h2 id="chatSchedulesTitle">Scheduled checks</h2><p>Scheduled messages need OneCode running, your computer awake, and the provider signed in.</p></div><button class="btn" id="refreshChatSchedules" type="button">Refresh</button></header>
+                  <div class="settings-surface pane settings-schedule-list"><div id="chatSchedules" aria-live="polite"></div></div>
+                </section>
+                <details class="settings-advanced">
+                  <summary>Advanced automation</summary>
+                  <div class="settings-surface pane">
+                    <div id="automationHelperSettings"><div class="settings-model-pair">
+                      <div class="setting"><span class="setting-text"><b>Browser helper model</b><em>Used by browser-based Goal, Loop and Plan.</em></span><select id="helperModel" aria-label="Goal, Loop and Plan model"></select></div>
+                      <div class="setting"><span class="setting-text"><b>Helper effort</b><em>Uses the effort levels available for this model.</em></span><select id="helperReasoning" aria-label="Goal, Loop and Plan reasoning"></select></div>
+                    </div></div>
+                    <details class="setting-timing"><summary>When reply recovery runs</summary><p>OneCode waits while the provider is still answering. Recovery timing varies by model, and your original message stays available if recovery runs out of attempts.</p></details>
+                    <div class="setting"><span class="setting-text"><b id="rotateTurnMinutesTitle">Start a fresh turn after</b><em>Apply this limit to long chats that support turn rotation.</em></span><select id="rotateTurnMinutes" aria-labelledby="rotateTurnMinutesTitle"><option value="0">Off</option><option value="20">20 minutes</option><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option></select></div>
+                    <label class="setting">
                     <span class="setting-text">
-                      <b id="maWorkersTitle">Sub-agent workers</b>
-                      <em>Maximum workers running at once in one chat. Set 0 for automatic capacity up to 8. A value from 1 to 8 sets a hard limit.</em>
-                    </span>
-                    <input id="maWorkers" aria-labelledby="maWorkersTitle" class="num" type="number" min="0" max="8" step="1" />
-                    <span class="unit">max</span>
-                  </div>
-
-                  <div class="setting">
-                    <span class="setting-text">
-                      <b id="globalMaWorkersTitle">Workers across all chats</b>
-                      <em>The most workers that may run at once over all your chats together. 0 means no extra limit; each chat still keeps its own limit.</em>
-                    </span>
-                    <input id="globalMaWorkers" aria-labelledby="globalMaWorkersTitle" class="num" type="number" min="0" max="64" step="1" />
-                  </div>
-
-                  <label class="setting">
-                    <span class="setting-text">
-                      <b>Allow unattributed calls</b>
-                      <em>Lets tools run, including computer use, file editing and JavaScript, even when the app can’t tell which chat called them. Sub-agents and other chat actions still need a known chat. These calls are listed under Unattributed activity.</em>
-                    </span>
-                    <input id="allowUnattributedCalls" type="checkbox" />
-                  </label>
-
-                  <label class="setting">
-                    <span class="setting-text">
-                      <b>Trust only selected chats for this provider</b>
-                      <em>This switch is saved separately for Gemini and ChatGPT. Only chats you trust can use this computer's tools. It applies to the selected provider. Existing chats start untrusted; hover a chat in the sidebar and choose Trust (✓). Workers and resumed chats follow the chat they came from. Calls the app can't link to a chat are refused.</em>
-                    </span>
-                    <input id="strictChatAllowlist" type="checkbox" />
-                  </label>
-
-                  <label class="setting">
-                    <span class="setting-text">
-                      <b>Recover other chats’ tabs</b>
-                      <em>Restore missing or unresponsive work chats. Goal and Loop chats recover automatically.</em>
-                    </span>
-                    <input id="recoverAgentTabs" type="checkbox" />
-                  </label>
-
-                  <label class="setting">
-                    <span class="setting-text">
-                      <b>Wait for sub-agents</b>
-                      <em>Goal and Loop wait until this chat's workers have reported before taking their next step, so they decide with the results. Messages you type or queue are sent as usual.</em>
+                    <b>Wait for sub-agent results</b>
+                    <em>Goal and Loop wait for this chat’s sub-agents before continuing.</em>
                     </span>
                     <input id="waitForSubAgents" type="checkbox" />
-                  </label>
-
-                  <label class="setting">
-                    <span class="setting-text">
-                      <b>Isolate new workers in Git worktrees</b>
-                      <em>When a worker is started for a Git project, give it a separate approved workspace and branch. Requires an approved parent folder. Existing workers are unaffected; integration into your branch requires review.</em>
-                    </span>
-                    <input id="autoWorktrees" type="checkbox" />
-                  </label>
-
-                  <label class="setting">
-                    <span class="setting-text">
-                      <b>End background processes of workers asleep for more than 30 minutes</b>
-                      <em>The worker chat and history stay reusable. Off by default; each cleanup is recorded in that worker's transcript.</em>
-                    </span>
-                    <input id="endSleepingWorkerProcesses" type="checkbox" />
-                  </label>
-
-                  <label class="setting">
-                    <span class="setting-text">
-                      <b>Archive worker chats in Gemini when they are retired</b>
-                      <em>Once a worker can't be used again (you cleared the workers, the main chat closed, or its finished task sat for a week), its chat is archived in Gemini and leaves your chat list. You can restore it from Gemini's settings; this app keeps its transcript. Nothing is deleted.</em>
-                    </span>
-                    <input id="archiveWorkerChats" type="checkbox" />
-                  </label>
-
-                  <div id="swarmList"></div>
-                  <div class="step-actions">
-                    <button class="btn" id="swarmReset" type="button">Clear workers</button>
-                  </div>
-                </div>
-                <section id="worktreeCleanupSection" class="worktree-cleanup-section" aria-labelledby="worktreeCleanupTitle">
-                  <header class="settings-section-head automation-section-head">
-                    <div>
-                      <h2 id="worktreeCleanupTitle" class="settings-section-title">Worker checkouts</h2>
-                      <p>Review finished or cleared workers' separate Git checkouts. Their branches and committed work are always kept.</p>
-                    </div>
-                    <button class="btn btn-solid" id="worktreeCleanupReview" type="button" data-worktree-review="true" aria-controls="worktreeCleanupList">Review checkouts</button>
-                  </header>
-                  <div class="settings-surface pane worktree-cleanup-surface">
-                    <div id="worktreeCleanupList" class="worktree-cleanup-list" aria-live="polite" aria-relevant="additions removals text">
-                      <div class="setting worktree-cleanup-empty"><span class="setting-text"><b>Checkouts appear here when reviewed.</b><em>Nothing is removed automatically.</em></span></div>
-                    </div>
-                  </div>
-                </section>
-                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Keep the turn open</h2><p>Control plan generation and what happens near the end of a turn.</p></div></header>
-                <div class="settings-surface pane">
-                  <label class="setting"><span class="setting-text"><b>Plan generation</b><em>Create staged tasks. Gemini uses the Goal, Loop and Plan model above; API uses the model and reasoning in API provider settings.</em></span><select id="planBackend"><option value="chatgpt">Agent</option><option value="api">API provider</option></select></label>
-                  <label class="setting"><span class="setting-text"><b>Session finish</b><em>Offers a near-finish checkpoint when the model calls this tool. Turning it on changes the Core tools; reconnect the custom app in Gemini if the tool is missing.</em></span><input id="finishTool" type="checkbox" /></label>
-                  <div class="setting"><span class="setting-text"><b id="finishLeadMinutesTitle">Requested notice</b><em>How long before its end the model should hold the turn. A request to the model, not a guaranteed countdown.</em></span><select id="finishLeadMinutes" aria-labelledby="finishLeadMinutesTitle"><option value="3">3 minutes</option><option value="5">5 minutes</option></select></div>
-                  <p class="muted">When the model ends the turn this way with Goal or Loop on in this chat, the next step is written from that prompt and response source. Otherwise you get a notification.</p>
-                  </div>
-                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Browser & history</h2><p>Manage background tabs, browser preferences, and history compaction.</p></div></header>
-                <div class="settings-surface pane">
-                  <label class="setting"><span class="setting-text"><b>AI provider</b><em>Applies to new chats as soon as it is saved. Open chats retain their provider and remain functional.</em></span><select id="chatProvider"></select></label>
-                  <label class="setting"><span class="setting-text"><b id="providerBrowserTitle">Gemini browser</b><em id="providerBrowserHint">Choose a full browser for Google sign-in. Install the companion and sign in to Gemini in its active profile. Tasks stay in OneCode; managed chats run in the browser in the background. Existing chats retain their browser and account.</em></span><select id="chatBrowser"><option value="chrome">Google Chrome / Chromium</option><option value="edge">Microsoft Edge</option><option value="brave">Brave Browser</option><option value="firefox">Mozilla Firefox</option><option value="cos" disabled hidden>Unsupported embedded browser — choose a full browser</option></select></label>
-                  <label class="setting" id="cosBrowserMinimizeRow" hidden><span class="setting-text"><b>Legacy embedded window preference</b><em>Retained for older profiles. Embedded Google sign-in is not supported.</em></span><select id="cosBrowserMinimize"><option value="taskbar" id="cosBrowserMinimizeTaskbar">Taskbar</option><option value="tray" id="cosBrowserMinimizeTray">Tray</option></select></label>
-                  <div class="setting"><span class="setting-text"><b>Browser extension</b><em>Disconnect the browser extension from this app.</em></span><button class="btn" id="bridgeUnpair" type="button">Disconnect browser</button></div>
-                  <label class="setting"><span class="setting-text"><b>Browser bridge port</b><em id="browserBridgePortHint">Auto uses the first available port. A fixed port must be available.</em></span><select id="browserBridgePort"><option value="auto">Auto</option></select></label>
-                  <label class="setting"><span class="setting-text"><b>Background chats</b><em>Keep app-created Gemini tabs in the background.</em></span><input id="backgroundChats" type="checkbox" /></label>
-                  <label class="setting"><span class="setting-text"><b>Background tabs open in</b><em>The group stays collapsed in the window you used last. Chrome saves open tab groups automatically; the app's group closes with its last chat, so it is not kept. If you close that window while app chats are open, Chrome may keep the group in its saved groups, where you can delete it. Browsers without tab groups use a window.</em></span><select id="backgroundPlacement"><option value="window">Their own minimized window</option><option value="group">A tab group in your browser window</option></select></label>
-                  <label class="setting" id="autoRefreshPluginsRow"><span class="setting-text"><b>Automatic plugin refresh</b><em>Refresh changed tool definitions when the selected provider supports it.</em></span><input id="autoRefreshPlugins" type="checkbox" /></label>
-                  <div id="pluginRefreshRecovery" class="setting" hidden>
-                    <span class="setting-text"><b id="pluginRefreshRecoveryError" role="alert">Could not read plugin-refresh state</b><em>Reset backs up the unreadable state and lets automatic plugin refresh start again. Refreshing can affect existing Gemini chats.</em></span>
-                    <button id="pluginRefreshReset" class="btn" type="button">Reset plugin refresh</button>
-                  </div>
-                  <label class="setting"><span class="setting-text"><b>Browser only</b><em>Do not open tabs for automatic plugin refresh or chat recovery. Explicit new chats, workers and Reload models still work.</em></span><input id="browserOnly" type="checkbox" /></label>
-                  <p class="muted">Idle app-created tabs close after five minutes, finished ones after two. Sleeping worker tabs can close earlier when the worker limit is exceeded. Active turns and unsent drafts stay open.</p>
-                  <label class="setting"><span class="setting-text"><b>Overwrite Gemini tool rows</b><em>Show recorded local activity in the Gemini page.</em></span><input id="browserOverwrite" type="checkbox" disabled /></label>
-                  <label class="setting"><span class="setting-text"><b>Show durations in Gemini</b><em>Uses the same preference as the extension popup.</em></span><input id="browserDurations" type="checkbox" disabled /></label>
-                  <div class="setting"><span class="setting-text"><b>Browser preferences</b><em id="browserPreferencesStatus" role="status">Refresh to read the browser's current preferences.</em></span><button id="browserPreferencesRefresh" class="btn" type="button">Refresh browser preferences</button></div>
-                  <div class="setting">
-                    <span class="setting-text">
-                      <b id="autoCompactTitle">Compact automatically</b>
-                      <em id="autoCompactHint"></em>
-                    </span>
-                    <input id="autoCompactTokens" aria-labelledby="autoCompactTitle" class="num" type="number" min="10000" max="4000000" step="10000" />
-                    <span class="unit">tokens</span>
-                    <span class="sw"><input type="checkbox" id="autoCompact" aria-labelledby="autoCompactTitle" /><i></i></span>
-                  </div>
-                  <div class="setting">
-                    <span class="setting-text">
-                      <b id="handoffLengthTitle">Handoff length</b>
-                      <em>How much a Compact &amp; Resume brief keeps. Longer briefs carry more detail into the new chat; shorter ones leave it more room.</em>
-                    </span>
-                    <select id="handoffLength" aria-labelledby="handoffLengthTitle">
-                      <option value="thorough">Thorough · 10k–30k tokens</option>
-                      <option value="standard">Standard · 4k–10k tokens</option>
-                      <option value="short">Short · 2k–6k tokens</option>
-                    </select>
-                  </div>
-                  <div class="setting">
-                    <span class="setting-text"><b>Recording storage</b><em id="recordingStorageUsage">Images and long texts recorded from your chats.</em></span>
-                    <button class="btn" id="settingsFreeImageStorage" type="button">Free storage</button>
-                  </div>
-                  <div class="setting">
-                    <span class="setting-text">
-                      <b id="recordingStorageLimitTitle">Storage size</b>
-                      <em>How much space recordings may use on this computer. When it is full, new images and the full copies of long texts are no longer kept.</em>
-                    </span>
-                    <select id="recordingStorageLimit" aria-labelledby="recordingStorageLimitTitle">
-                      <option value="2">2 GB</option>
-                      <option value="5">5 GB</option>
-                      <option value="10">10 GB</option>
-                      <option value="20">20 GB</option>
-                      <option value="50">50 GB</option>
-                    </select>
-                  </div>
-                  </div>
-                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">API provider</h2><p>Set the provider, model, and credentials for API-based decisions.</p></div></header>
-                <div class="settings-surface pane">
-                  <div class="setting">
-                    <span class="setting-text">
-                      <b id="goalProviderTitle">Provider</b>
-                      <em>OpenRouter, or your own OpenAI-compatible endpoint (Ollama, vLLM, LM Studio, a gateway) for the API response source.</em>
-                    </span>
-                    <select id="goalProvider" aria-labelledby="goalProviderTitle">
-                      <option value="openrouter">OpenRouter</option>
-                      <option value="custom">Custom endpoint</option>
-                    </select>
-                  </div>
-
-                  <div class="field" id="goalCustomPanel" hidden>
-                    <label for="goalBaseUrl">Endpoint base URL</label>
-                    <input id="goalBaseUrl" type="text" spellcheck="false" placeholder="http://localhost:11434/v1" autocomplete="off" />
-                    <p class="hint">https, or http on localhost. <code>/chat/completions</code> and <code>/models</code> are called under it.</p>
-                    <label for="goalCustomModel">Model</label>
-                    <input id="goalCustomModel" type="text" spellcheck="false" placeholder="llama3.1" autocomplete="off" />
-                    <p class="hint">Your endpoint's own model id, typed exactly as it serves it.</p>
-                    <label for="goalCustomKey">Endpoint API key (optional)</label>
-                    <input id="goalCustomKey" type="password" spellcheck="false" placeholder="leave empty for a keyless local server" autocomplete="off" />
-                    <p class="hint" id="goalCustomKeyState"></p>
-                    <div class="step-actions">
-                      <button class="btn" id="goalCustomKeyRemove" type="button">Remove stored key</button>
-                    </div>
-                  </div>
-                  <div class="field" id="goalKeyField">
-                    <label for="goalKey">OpenRouter API key</label>
-                    <input id="goalKey" type="password" spellcheck="false" placeholder="sk-or-v1-…" autocomplete="off" />
-                    <p class="hint" id="goalKeyState"></p>
-                    <div class="step-actions">
-                      <button class="btn" id="goalKeyRemove" type="button">Remove stored key</button>
-                      <button class="btn" type="button" data-link="https://openrouter.ai/settings/keys">
-                        <i class="ico ph ph-arrow-square-out" aria-hidden="true"></i>Open OpenRouter keys
-                      </button>
-                    </div>
-                  </div>
-                  <!--
-                    The catalogue is several hundred models long and changes weekly, so it is
-                    not fetched until somebody actually asks to change the one in use - and
-                    then twenty at a time, newest release first.
-                  -->
-                  <div class="setting" id="goalPickerRow">
-                    <span class="setting-text">
-                      <b>Model</b>
-                      <em id="goalModelName"></em>
-                    </span>
-                    <button class="btn" id="goalPick" type="button">Select model</button>
-                  </div>
-
-                  <div class="field" id="goalModels" hidden>
-                    <label class="plugin-search goal-model-search">
-                      <i class="ico ph ph-magnifying-glass" aria-hidden="true"></i>
-                      <input id="goalModelSearch" type="search" placeholder="Search models" aria-label="Search models" />
                     </label>
-                    <div id="goalModelList" class="goal-models"></div>
-                    <p class="hint" id="goalModelsState"></p>
-                    <div class="step-actions">
-                      <button class="btn" id="goalMore" type="button">Load 20 more</button>
-                    </div>
-                  </div>
-
-                  <div class="setting">
+                    <label class="setting" data-settings-alias="session finish"><span class="setting-text"><b>Finish checkpoint</b><em>Give the agent a way to request a check-in before ending a turn.</em></span><input id="finishTool" type="checkbox" /></label>
+                    <div class="setting"><span class="setting-text"><b id="finishLeadMinutesTitle">Requested notice</b><em>How far ahead to request the check-in.</em></span><select id="finishLeadMinutes" aria-labelledby="finishLeadMinutesTitle"><option value="3">3 minutes</option><option value="5">5 minutes</option></select></div>
+                    <div class="setting">
                     <span class="setting-text">
-                      <b id="goalReasoningTitle">Reasoning</b>
-                      <em>Choose a reasoning level supported by the selected API model. Default uses the provider's setting.</em>
-                    </span>
-                    <select id="goalReasoning" aria-labelledby="goalReasoningTitle">
-                      <option value="default">Default</option>
-                    </select>
-                  </div>
-
-                  </div>
-                <header class="settings-section-head automation-section-head"><div><h2 class="settings-section-title">Continuation prompts</h2><p>Shape what Compact &amp; Resume keeps and how Goal and Loop write their next instruction.</p></div></header>
-                <div class="settings-surface pane">
-                  <div class="setting">
-                    <span class="setting-text">
-                      <b>Handoff prompt</b>
-                      <em>Controls what Compact &amp; Resume preserves in the brief. Continuation identity and recovery rules stay fixed.</em>
-                    </span>
-                    <button class="btn" id="handoffPromptEdit" type="button">Edit prompt</button>
-                  </div>
-
-                  <div class="field goal-prompt" id="handoffPromptPanel" hidden>
-                    <label for="handoffPrompt">Handoff prompt</label>
-                    <textarea dir="auto" id="handoffPrompt" rows="14" spellcheck="false"></textarea>
-                    <p class="hint">Saved when you leave the editor. This changes brief content only; Compact &amp; Resume protocol framing remains fixed.</p>
-                    <div class="step-actions">
-                      <button class="btn" id="handoffPromptReset" type="button">Restore default</button>
-                    </div>
-                  </div>
-
-                  <div class="setting">
-                    <span class="setting-text">
-                      <b>Goal prompt, no task</b>
-                      <em>Reads the goal from your messages and stops when it is complete.</em>
+                    <b>Goal prompt for implicit objectives</b>
+                    <em>Use the objective described in the chat.</em>
                     </span>
                     <button class="btn" id="goalPromptEdit" type="button">Edit prompt</button>
-                  </div>
-
-                  <div class="field goal-prompt" id="goalPromptPanel" hidden>
+                    </div>
+                    <div class="field goal-prompt" id="goalPromptPanel" hidden>
                     <label for="goalPrompt">Goal prompt, no task</label>
                     <textarea dir="auto" id="goalPrompt" rows="14" spellcheck="false"></textarea>
                     <p class="hint">Saved when you leave the editor. Keep <code>NO_REPLY</code> as the exact stop response.</p>
                     <div class="step-actions">
-                      <button class="btn" id="goalPromptReset" type="button">Restore default</button>
+                    <button class="btn" id="goalPromptReset" type="button">Restore default</button>
                     </div>
-                  </div>
-
-                  <div class="setting">
+                    </div>
+                    <div class="setting">
                     <span class="setting-text">
-                      <b>Goal prompt, with a task</b>
-                      <em>Uses the objective saved in the chat controls. Stops when every requirement is met.</em>
+                    <b>Goal prompt for saved objectives</b>
+                    <em>Use the objective set in the chat controls.</em>
                     </span>
                     <button class="btn" id="goalObjectivePromptEdit" type="button">Edit prompt</button>
-                  </div>
-
-                  <div class="field goal-prompt" id="goalObjectivePromptPanel" hidden>
+                    </div>
+                    <div class="field goal-prompt" id="goalObjectivePromptPanel" hidden>
                     <label for="goalObjectivePrompt">Goal prompt, with a task</label>
                     <textarea dir="auto" id="goalObjectivePrompt" rows="14" spellcheck="false"></textarea>
                     <p class="hint">Saved when you leave the editor. Keep <code>NO_REPLY</code> as the exact stop response.</p>
                     <div class="step-actions">
-                      <button class="btn" id="goalObjectivePromptReset" type="button">Restore default</button>
+                    <button class="btn" id="goalObjectivePromptReset" type="button">Restore default</button>
                     </div>
-                  </div>
-
-                  <div class="setting">
+                    </div>
+                    <div class="setting">
                     <span class="setting-text">
-                      <b>Loop prompt</b>
-                      <em>Writes the next instruction after each answer, until you turn Loop off.</em>
+                    <b>Loop prompt</b>
+                    <em>Tell Loop how to write the next instruction.</em>
                     </span>
                     <button class="btn" id="goalLoopPromptEdit" type="button">Edit prompt</button>
-                  </div>
-
-                  <div class="field goal-prompt" id="goalLoopPromptPanel" hidden>
+                    </div>
+                    <div class="field goal-prompt" id="goalLoopPromptPanel" hidden>
                     <label for="goalLoopPrompt">Loop prompt</label>
                     <textarea dir="auto" id="goalLoopPrompt" rows="14" spellcheck="false"></textarea>
                     <p class="hint">Saved when you leave the editor. There is no stop response here - the app refuses one and asks again.</p>
                     <div class="step-actions">
-                      <button class="btn" id="goalLoopPromptReset" type="button">Restore default</button>
+                    <button class="btn" id="goalLoopPromptReset" type="button">Restore default</button>
+                    </div>
                     </div>
                   </div>
-
-                  </div>
-
+                </details>
               </div>
             </div>
             <div class="composer-dock" id="composerDock"><div class="composer-dock-body"><div class="background-exec-status" id="backgroundExecStatus" role="status" hidden><i class="ico ph ph-terminal-window" aria-hidden="true"></i><span class="queue-label"></span><span class="background-exec-time"></span><svg class="disclosure-chevron background-exec-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false" hidden><path d="M6 3.5 10.5 8 6 12.5"></path></svg><button class="background-exec-stop" type="button"><i class="ico ph ph-power" aria-hidden="true"></i><span></span></button></div><div class="sr-only" id="backgroundExecLiveStatus" role="status" aria-live="polite" hidden></div><div class="background-exec-list" id="backgroundExecList" role="list" hidden></div><section class="agent-plan" id="agentPlan" aria-label="Agent task plan" hidden></section><div id="recoveryStatus" role="status" hidden></div><div id="taskPlanPreview" aria-label="Plan stages" hidden></div><div id="finishQueue" aria-label="Queued tasks" hidden></div><div id="activeGoalRow" hidden></div></div></div>
