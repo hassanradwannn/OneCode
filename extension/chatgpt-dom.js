@@ -850,7 +850,10 @@ var CLF_DOM = (() => {
       return current.length === files.length && current.every(node => files.includes(node)) &&
         files.every((node, i) => {
           const prior = previews[i], observed = composerPreviewSource(node);
-          return !prior || (composerImagePreview(node) && (!observed || (prior.host === observed.host && prior.source === observed.source)));
+          if (!prior) return true;
+          if (!composerImagePreview(node) || !previewContinues(prior, observed)) return false;
+          previews[i] = observed || prior;
+          return true;
         }) &&
         !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]');
     };
@@ -2913,6 +2916,17 @@ var CLF_DOM = (() => {
     }
   }
 
+  function composerImageSource(image) {
+    const source = image.currentSrc || image.getAttribute('src');
+    if (source?.startsWith(`blob:${location.origin}/`)) return { source, local: true };
+    if (!source || !image.complete || !image.naturalWidth || !image.naturalHeight) return;
+    // The native tile can already show its settled preview at the first read.
+    // Read its displayed source for identity without fetching or exporting it.
+    if (/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(source)) return { source, local: false };
+    const url = safe(() => new URL(source, location.href), null);
+    if (url?.protocol === 'https:' && !url.username && !url.password) return { source: url.href, local: false };
+  }
+
   function composerImagePreview(button) {
     const tile = button.closest('[data-composer-attachments] [role="button"][aria-label]');
     if (!tile || tile === button) return;
@@ -2922,16 +2936,23 @@ var CLF_DOM = (() => {
       const images = tile.querySelectorAll('img');
       if (images.length !== 1) return;
       const image = images[0];
-      if (image.getAttribute('alt') === name || (image.getAttribute('src')?.startsWith(`blob:${location.origin}/`) &&
+      if (image.getAttribute('alt') === name || (composerImageSource(image) &&
           button.getAttribute('aria-label')?.endsWith(` ${name}`))) return { name, image };
     }
   }
 
   function composerPreviewSource(button) {
     const preview = composerImagePreview(button);
-    const source = preview?.image.getAttribute('src');
-    const host = preview?.image.closest('[data-composer-attachments]');
-    if (host && source?.startsWith(`blob:${location.origin}/`)) return { host, source };
+    if (!preview) return;
+    const { image } = preview;
+    const host = image.closest('[data-composer-attachments]');
+    const source = composerImageSource(image);
+    if (host && source) return { host, image, ...source };
+  }
+
+  function previewContinues(previous, observed) {
+    return !observed || previous.host === observed.host && (previous.source === observed.source ||
+      previous.image === observed.image && previous.local && !observed.local);
   }
 
   /** Native attachment identity from the composer's exact tile/remove control. */
@@ -3110,14 +3131,25 @@ var CLF_DOM = (() => {
       const counter = /\([1-9]\d{0,3}\)$/.exec(stem);
       if (counter?.index && take(file => file.name === stem.slice(0, counter.index) + name.slice(stem.length) &&
           (!previews.get(button) || file.type.startsWith('image/')))) continue;
-      if (!files.some(file => file.name === name) && composerImagePreview(button)?.name === name) {
-        if (/^image(?:\([1-9]\d{0,3}\))?\.webp$/.test(name) && take(clipboardPng)) continue;
-        // Older composer layouts can expose an exact clipboard rename before a local blob.
-        const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(-\d{8})?\)\.(png|webp)$/.exec(name);
-        if (timestamp && (!timestamp[7] || (duplicateClipboardPngs && timestamp[8] === 'webp'))) {
-          const [, year, month, day, hour, minute, second] = timestamp;
-          const renamedAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
-          if (renamedAt >= uploadStartedAt && renamedAt <= Date.now() && take(clipboardPng)) continue;
+      if (composerImagePreview(button)?.name === name) {
+        // ChatGPT may convert a named image and append a collision counter in
+        // one step, e.g. "Pasted image (16).png" → "Pasted image (16)(2).webp".
+        if (/^\.(?:png|jpe?g|webp|gif|avif)$/i.test(name.slice(stem.length)) && take(file => {
+          if (!file.type.startsWith('image/')) return false;
+          const extension = file.name.lastIndexOf('.');
+          if (extension <= 0) return false;
+          const original = file.name.slice(0, extension);
+          return original === stem || (counter?.index && original === stem.slice(0, counter.index));
+        })) continue;
+        if (!files.some(file => file.name === name)) {
+          if (/^image(?:\([1-9]\d{0,3}\))?\.webp$/.test(name) && take(clipboardPng)) continue;
+          // Older composer layouts can expose an exact clipboard rename before a local blob.
+          const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(-\d{8})?\)\.(png|webp)$/.exec(name);
+          if (timestamp && (!timestamp[7] || (duplicateClipboardPngs && timestamp[8] === 'webp'))) {
+            const [, year, month, day, hour, minute, second] = timestamp;
+            const renamedAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
+            if (renamedAt >= uploadStartedAt && renamedAt <= Date.now() && take(clipboardPng)) continue;
+          }
         }
       }
       unknown.push(button);
@@ -3125,7 +3157,7 @@ var CLF_DOM = (() => {
     if (!unknown.length) return pending.length === 0;
     if (!ownedDraft || pending.length !== unknown.length || pending.some(file => !file.type.startsWith('image/'))) return false;
     // One change event populated this previously empty, unchanged composer. A
-    // distinct local image preview can occupy an unmatched image slot regardless of its label.
+    // distinct native image preview can occupy an unmatched image slot regardless of its label.
     const sources = [...previews.values()].map(preview => preview?.source);
     return unknown.every(button => {
       const source = previews.get(button)?.source;
@@ -3203,7 +3235,7 @@ var CLF_DOM = (() => {
         }));
         if (ownedPreviews?.some((preview, index) => {
           const observed = previews.get(ownedTiles[index]);
-          return preview && observed && (preview.source !== observed.source || preview.host !== observed.host);
+          return preview && !previewContinues(preview, observed);
         })) return reject('attachment-controls-changed');
         const matched = tiles.length === images.length && matchesUploadBatch(uploadedFiles, tiles, previews,
           Boolean(draft || sameTiles), Boolean(draft?.textCurrent), uploadStartedAt);
@@ -3224,7 +3256,7 @@ var CLF_DOM = (() => {
         }
         unmatchedSince = null;
         if (!sameTiles && ownedTiles !== tiles) {
-          // React can replace image controls when an upload settles. A unique local
+          // React can replace image controls when an upload settles. A unique native
           // preview in the same attachment container identifies each replaced image.
           const replaced = ownedTiles.flatMap((tile, i) => tiles.includes(tile) ? [] : [ownedPreviews?.[i]]);
           const observed = tiles.map(tile => previews.get(tile));
@@ -3242,7 +3274,7 @@ var CLF_DOM = (() => {
           ownedTiles = tiles;
           ownedPreviews = observed;
         } else if (ownedPreviews) {
-          ownedTiles.forEach((tile, index) => { ownedPreviews[index] ??= composerPreviewSource(tile); });
+          ownedTiles.forEach((tile, index) => { ownedPreviews[index] = previews.get(tile) || ownedPreviews[index]; });
         }
         if (ready) {
           if (draft?.attachments(ownedTiles, ownedPreviews) === false) return reject('composer-draft-changed');

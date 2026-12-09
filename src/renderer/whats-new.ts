@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.4': {
+    lead: () => t('ChatGPT can confirm renamed screenshots after their previews finish loading.'),
+    highlights: [
+      { icon: 'i-image', title: () => t('Send converted screenshots'), text: () => t('Image uploads can finish when ChatGPT changes the extension and adds a number to the filename.') }
+    ]
+  },
   '1.6.3': {
     lead: () => t('Keep images attached when the provider renames them.'),
     highlights: [
