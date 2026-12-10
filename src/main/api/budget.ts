@@ -22,9 +22,17 @@ export function apiMessageTokens(messages: ApiMessage[]): number {
   return estimateTokens(JSON.stringify(messages.map(apiTextProjection))) + mediaTokens;
 }
 
+/** Reserve room for local tokenizer variance and model templates. */
+export function apiContextInputCost(model: ApiModel, raw: number): number {
+  return model.localContext ? Math.ceil(raw * 1.25) + 1024 : raw;
+}
+
 /** Respect the selected model and the remaining context, rather than a fixed 16K ceiling. */
 export function apiOutputBudget(model: ApiModel, messages: ApiMessage[], tools: object[], desired = 65_536): { output: number; maximum: number } {
-  const used = apiMessageTokens(messages) + estimateTokens(JSON.stringify(tools)) + 512;
+  const raw = apiMessageTokens(messages) + estimateTokens(JSON.stringify(tools)) + 512;
+  // Ollama can truncate older input rather than reject an oversized prompt.
+  // Budget conservatively for tokenization, tool templates and model-specific delimiters.
+  const used = apiContextInputCost(model, raw);
   const maximum = Math.min(model.maxCompletionTokens ?? 32_768, Math.floor(model.contextLength - used));
   if (maximum < 512) throw new ApiError('CONTEXT_LIMIT');
   return { output: Math.min(desired, maximum), maximum };

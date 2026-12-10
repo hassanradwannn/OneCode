@@ -10,6 +10,7 @@ import { readDurable, writeDurableSoon } from './durable.js';
 import { CHAT_PROVIDERS, chatProviderLabel, type ChatProvider } from '../shared/chat-provider.js';
 import { getOpenRouterModels, onOpenRouterModelsChanged, restoreOpenRouterModels,
   requestOpenRouterModels, startOpenRouterModelDiscovery, resetOpenRouterModelsForTests } from './openrouter/catalog.js';
+import { getOllamaModels, onOllamaModelsChanged, requestOllamaModels, startOllamaModelDiscovery, invalidateOllamaModels } from './ollama/catalog.js';
 const modelId = z.string().trim().min(1).max(80).regex(/^[^\u0000-\u001f\u007f]+$/);
 const observation = z.object({
   nonce: z.string().uuid(),
@@ -237,12 +238,15 @@ const owners = Object.fromEntries(CHAT_PROVIDERS.map(provider => [provider, crea
 let activeProvider: ChatProvider = 'gemini';
 let notify: ((catalog: ChatModelCatalog) => void) | null = null;
 export async function restoreChatModels(): Promise<void> {
-  await Promise.all([...Object.entries(owners).filter(([provider]) => provider !== 'openrouter').map(([, owner]) => owner.restoreChatModels()), restoreOpenRouterModels()]);
+  await Promise.all([...Object.entries(owners).filter(([provider]) => provider !== 'openrouter' && provider !== 'ollama').map(([, owner]) => owner.restoreChatModels()), restoreOpenRouterModels(), startOllamaModelDiscovery()]);
 }
 export async function setChatModelProvider(provider: ChatProvider): Promise<void> {
   if (activeProvider === provider) return;
   activeProvider = provider;
-  if (provider === 'openrouter') {
+  if (provider === 'ollama') {
+    notify?.(getOllamaModels());
+    void startOllamaModelDiscovery();
+  } else if (provider === 'openrouter') {
     await restoreOpenRouterModels();
     notify?.(getOpenRouterModels());
     void startOpenRouterModelDiscovery();
@@ -250,7 +254,7 @@ export async function setChatModelProvider(provider: ChatProvider): Promise<void
     await owners[provider].restoreChatModels(); notify?.(owners[provider].getChatModels()); wakeBrowserWork();
   }
 }
-export const getChatModels = (provider: ChatProvider = activeProvider): ChatModelCatalog => provider === 'openrouter'
+export const getChatModels = (provider: ChatProvider = activeProvider): ChatModelCatalog => provider === 'ollama' ? getOllamaModels() : provider === 'openrouter'
   ? getOpenRouterModels() : owners[provider].getChatModels();
 /** Freeze only an explicitly observed native mode; never derive it from a model slug. */
 export function observedModelSurface(model: string | null | undefined, provider: ChatProvider, affinity?: ChatModelAffinity): NativeModelSurface | undefined {
@@ -258,22 +262,24 @@ export function observedModelSurface(model: string | null | undefined, provider:
   if (affinity?.provider === provider && affinity.model === model && (affinity.surface === 'chat' || affinity.surface === 'work')) return affinity.surface;
   return resolveChatModel(owners.chatgpt.getChatModels().models, model)?.nativeSurface;
 }
-export const requestChatModels = (allowOpen = true, provider: ChatProvider = activeProvider, model?: string): ChatModelCatalog => provider === 'openrouter'
+export const requestChatModels = (allowOpen = true, provider: ChatProvider = activeProvider, model?: string): ChatModelCatalog => provider === 'ollama' ? requestOllamaModels() : provider === 'openrouter'
   ? requestOpenRouterModels() : owners[provider].requestChatModels(allowOpen, model);
-export const startChatModelDiscovery = (allowOpen = true, provider: ChatProvider = activeProvider, model?: string): Promise<ChatModelCatalog> => provider === 'openrouter'
+export const startChatModelDiscovery = (allowOpen = true, provider: ChatProvider = activeProvider, model?: string): Promise<ChatModelCatalog> => provider === 'ollama' ? startOllamaModelDiscovery(allowOpen) : provider === 'openrouter'
   ? startOpenRouterModelDiscovery(allowOpen) : owners[provider].startChatModelDiscovery(allowOpen, model);
 export const refreshForUnoffered = (saved: string, provider: ChatProvider = activeProvider): void => {
   if (provider === 'openrouter') { void startOpenRouterModelDiscovery(); return; }
+  if (provider === 'ollama') { void startOllamaModelDiscovery(); return; }
   owners[provider].refreshForUnoffered(saved);
 };
 export function configureChatModelDiscovery(options: { changed: (catalog: ChatModelCatalog) => void; wake: (nonce: string, allowOpen: boolean, provider: ChatProvider) => Promise<void> }): void {
   notify = options.changed;
   onOpenRouterModelsChanged(options.changed);
-  for (const provider of CHAT_PROVIDERS.filter(provider => provider !== 'openrouter'))
+  onOllamaModelsChanged(options.changed);
+  for (const provider of CHAT_PROVIDERS.filter(provider => provider !== 'openrouter' && provider !== 'ollama'))
     owners[provider].configureChatModelDiscovery({ changed: () => options.changed(owners[provider].getChatModels()), wake: (nonce, allowOpen) => options.wake(nonce, allowOpen, provider) });
 }
 export function pendingChatModelRequest() {
-  const pending = [activeProvider, ...CHAT_PROVIDERS.filter(provider => provider !== activeProvider)].filter(provider => provider !== 'openrouter')
+  const pending = [activeProvider, ...CHAT_PROVIDERS.filter(provider => provider !== activeProvider)].filter(provider => provider !== 'openrouter' && provider !== 'ollama')
     .map(provider => owners[provider].pendingChatModelRequest()).filter(value => value !== null);
   return pending.find(value => value.allowOpen) ?? pending[0] ?? null;
 }
@@ -282,4 +288,4 @@ export function observeChatModels(raw: unknown): boolean {
   const owner = Object.values(owners).find(value => value.pendingChatModelRequest()?.nonce === nonce);
   return owner?.observeChatModels(raw) ?? false;
 }
-export function resetChatModelsForTests(): void { for (const owner of Object.values(owners)) owner.resetChatModelsForTests(); resetOpenRouterModelsForTests(); activeProvider = 'gemini'; notify = null; }
+export function resetChatModelsForTests(): void { for (const owner of Object.values(owners)) owner.resetChatModelsForTests(); resetOpenRouterModelsForTests(); invalidateOllamaModels(); activeProvider = 'gemini'; notify = null; }

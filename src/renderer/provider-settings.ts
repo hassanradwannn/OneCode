@@ -2,12 +2,21 @@ import { CHAT_PROVIDERS, chatProviderLabel, type ChatProvider } from '../shared/
 import { providerCopy } from '../shared/provider-copy.js';
 import { t, ui } from './i18n.js';
 
+let ollamaAvailable = false;
+export function setOllamaPickerAvailability(enabled: boolean): void {
+  if (enabled === ollamaAvailable) return;
+  ollamaAvailable = enabled;
+  for (const id of ['chatProvider', 'setupChatProvider', 'newChatProvider']) {
+    const select = document.getElementById(id) as HTMLSelectElement | null;
+    if (select) populateProviderPicker(select);
+  }
+}
 export function populateProviderPicker(select: HTMLSelectElement): void {
   const selected = select.value;
-  select.replaceChildren(...CHAT_PROVIDERS.map(provider => {
+  select.replaceChildren(...CHAT_PROVIDERS.filter(provider => provider !== 'ollama' || ollamaAvailable).map(provider => {
     const option = document.createElement('option'); option.value = provider; option.textContent = chatProviderLabel(provider); return option;
   }));
-  if (CHAT_PROVIDERS.some(provider => provider === selected)) select.value = selected;
+  if ([...select.options].some(option => option.value === selected)) select.value = selected;
 }
 
 /** Both selectors enter the same durable settings queue exactly once. */

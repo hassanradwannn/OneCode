@@ -63,7 +63,7 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   if (body.action === 'cancel') return { cancelled: await cancelDesktopInput(body.inputId) };
   const session = body.sessionId ? await getSession(body.sessionId) : null;
   if (body.sessionId && !session?.conversationId) throw new Error('This task has no attached provider chat.');
-  if (body.action === 'selectChat') return session?.conversationId && chatProviderForConversation(session.conversationId) === 'openrouter'
+  if (body.action === 'selectChat') return session?.conversationId && ['openrouter', 'ollama'].includes(chatProviderForConversation(session.conversationId))
     ? { ready: true, sessionId: body.sessionId, conversationId: session.conversationId }
     : ensureSelectedChatReady(body.sessionId);
   if (body.action === 'rename') { await renameSession(body.sessionId, body.title, 'manual', undefined, body.expectedTitle); return { title: body.title }; }

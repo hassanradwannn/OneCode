@@ -138,6 +138,7 @@ export type ChatBrowser = (typeof CHAT_BROWSERS)[number];
 export interface UiPrefs {
   /** Provider used for new chats. Existing conversations retain their own provider. */
   chatProvider?: import('./chat-provider.js').ChatProvider;
+  ollama?: import('./ollama.js').OllamaSettings;
   /** Recover an unfinished silent executor turn only while Goal and Loop are both off. */
   autoContinue?: boolean;
   /** Preferred account-observed model for a fresh ordinary chat; omitted keeps the catalog fallback. */
@@ -903,7 +904,7 @@ export function browserExtensionRequired(_config: Pick<Config, 'sessions' | 'mul
 
 /** Only UI readiness and provider-specific notices depend on the selected default. */
 export function selectedProviderNeedsBrowser(config: Pick<Config, 'ui'>): boolean {
-  return config.ui?.chatProvider !== 'openrouter';
+  return config.ui?.chatProvider !== 'openrouter' && config.ui?.chatProvider !== 'ollama';
 }
 
 export interface AppState {

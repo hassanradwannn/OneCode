@@ -887,7 +887,7 @@ function modelList(state: AgentApiRuntimeState): unknown {
     id, object: 'model', created, owned_by: 'onecode',
     onecode: { provider, capabilities: '/v1/onecode/capabilities' }
   });
-  return { object: 'list', data: [model('onecode', 'selected'), ...CHAT_PROVIDERS.map(provider => model(`onecode-${provider}`, provider))], onecode: { selected_provider: state.provider } };
+  return { object: 'list', data: [model('onecode', 'selected'), ...CHAT_PROVIDERS.filter(provider => provider !== 'ollama' || getConfig().ui.ollama?.enabled).map(provider => model(`onecode-${provider}`, provider))], onecode: { selected_provider: state.provider } };
 }
 
 function completionBody(result: AgentApiCompletionResult): unknown {

@@ -351,7 +351,7 @@ export function projectEvent(event: SessionEvent, includeNativeMarkup = false, r
       return { ...base, previewStatus: event.previewStatus, providerStatus: event.providerStatus, messageId: event.messageId,
         providerAssetId: event.providerAssetId, ...(event.asset ? { asset: { id: event.asset.id, mimeType: event.asset.mimeType } } : {}), width: event.width, height: event.height };
     case 'progress':
-      return { ...base, message: stored(event.message), ...(event.presentation ? { presentation: event.presentation } : {}) };
+      return { ...base, message: stored(event.message), ...(event.progressId?.startsWith('api-thinking:') ? { localModelThinking: true } : {}), ...(event.presentation ? { presentation: event.presentation } : {}) };
     case 'note':
       return { ...base, message: stored(event.message) };
     case 'page_tool':

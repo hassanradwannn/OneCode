@@ -284,7 +284,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (req.method === 'GET' && route.pathname === '/api/bootstrap') {
       const view: RemoteBootstrap = { host: os.hostname(), version: APP_VERSION,
         projects: (await listProjects()).filter(project => !project.ungrouped).map(({ id, name, color }) => ({ id, name, ...(color ? { color } : {}) })),
-        providers: CHAT_PROVIDERS.map(id => ({ id, label: chatProviderLabel(id), models: getChatModels(id) })), ...remotePreferences() };
+        providers: CHAT_PROVIDERS.filter(id => id !== 'ollama' || getConfig().ui.ollama?.enabled).map(id => ({ id, label: chatProviderLabel(id), models: getChatModels(id) })), ...remotePreferences() };
       json(res, 200, view); return;
     }
     if (req.method === 'POST' && route.pathname === '/api/actions') {

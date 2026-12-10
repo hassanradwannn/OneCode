@@ -688,6 +688,10 @@
                       </div>
                     </form>
                   </section>
+                  <section id="ollamaSetup" class="openrouter-setup" hidden>
+                    <h3>Local Ollama</h3>
+                    <p class="step-lead">Ollama runs on this computer. No provider account, API key or browser connection is required. Configure local models in Settings → Models &amp; providers.</p>
+                  </section>
                   <div id="browserExecutablePicker" hidden><button class="btn btn-quiet" id="pickBrowserExecutable" type="button">Locate browser executable…</button><p class="hint" id="browserExecutableHint">For portable browsers or an installation in another folder or drive.</p></div>
                   <section id="browserExtensionStage" class="browser-stage" aria-labelledby="browserExtensionTitle">
                     <div class="browser-stage-copy">
@@ -1157,6 +1161,16 @@
               <div class="setting"><span class="setting-text"><b>Available models</b><em id="chatModelStatus">Read model choices from the selected provider account.</em></span><button class="btn" id="refreshChatModels" type="button">Refresh</button></div>
             <div class="setting"><span class="setting-text"><b>Provider accounts</b><em>Manage provider sign-in and connections.</em></span><button class="btn" id="providerSetupJump" type="button">Open Setup</button></div>
             </div>
+            <details class="settings-advanced" id="ollamaOptions">
+              <summary>Local models · Ollama</summary>
+              <div class="settings-surface pane">
+                <label class="setting"><span class="setting-text"><b>Enable Ollama</b><em>Use only detected models stored on this computer. No cloud inference or automatic downloads.</em></span><input type="checkbox" id="ollamaEnabled"></label>
+                <label class="setting"><span class="setting-text"><b>Local server port</b><em>Connect to 127.0.0.1 on this computer.</em></span><input id="ollamaPort" type="number" min="1" max="65535" value="11434"></label>
+                <label class="setting"><span class="setting-text"><b>Maximum context</b><em>Caps the runtime context by each model's advertised limit. Larger windows use more RAM and VRAM.</em></span><select id="ollamaContext"><option value="4096">4K</option><option value="8192">8K</option><option value="16384">16K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option><option value="262144">256K</option></select></label>
+                <div class="setting"><span class="setting-text"><b>Detected local models</b><em id="ollamaStatus" role="status">Enable Ollama to check for installed models.</em></span><button id="ollamaRefresh" class="btn" type="button">Detect models</button></div>
+                <div id="ollamaModelDetails" class="setting" style="display:block" hidden></div>
+              </div>
+            </details>
             <details class="settings-advanced" id="automationApiOptions">
               <summary>API for automation</summary>
               <div class="settings-surface pane">

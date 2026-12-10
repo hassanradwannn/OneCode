@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.7': {
+    lead: () => 'Run locally installed Ollama models with OneCode.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Local models', text: () => 'Enable Ollama in Models & providers and select a detected local model. Cloud models are excluded.' },
+      { icon: 'i-image', title: () => 'Model capabilities', text: () => 'Use images and model reasoning where supported, and retain history through local context compaction.' }
+    ]
+  },
   '1.6.6': {
     lead: () => t('Find automation, sub-agent, and provider settings on separate pages.'),
     highlights: [

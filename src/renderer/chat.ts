@@ -1100,7 +1100,7 @@ function sessionRow(summary: SessionSummary): HTMLElement {
     items.push(
       { action: 'rename', icon: 'i-pencil', label: () => t('Rename'), title: () => t("Rename this chat in the app. Its provider title stays the same."), run: () => startRename(summary) }
     );
-    if (provider !== 'openrouter') items.push(
+    if (isBrowserChatProvider(provider)) items.push(
       { action: 'open', icon: 'i-out', label: () => t('Open in browser'), title: () => t("Open this chat in your browser"), run: () => void run(api.openSessionChat(summary.id)) },
       { action: 'copy-link', icon: 'i-copy', label: () => t('Copy link'), title: () => t("Copy this chat's provider link"),
         run: async () => {
@@ -3780,6 +3780,13 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
       }); box.append(meta, play, openMedia); return box;
     }
     case 'progress': {
+      if (event.progressId?.startsWith('api-thinking:')) {
+        const details = el('details', 'tool local-model-thinking');
+        const summary = el('summary', '', 'Local model reasoning');
+        const body = el('div', 'meta', event.message.text);
+        body.style.whiteSpace = 'pre-wrap'; body.style.overflowWrap = 'anywhere';
+        details.append(summary, body); return details;
+      }
       if (event.presentation) {
         const owner = context?.id ?? selectedId, generation = selectionGeneration;
         if (!owner) return el('p', 'meta', event.message.text);
@@ -6413,7 +6420,7 @@ let bridgePresent = true;
  */
 function queuedWaitReason(entry: InputEntry): 'extension' | 'tool-call' | 'chatgpt-project' | 'chatgpt-project-failed' | null {
   if (entry.state !== 'queued' || entry.error || entry.dueAt > Date.now() || entry.delivery === 'tool') return null;
-  if (entry.chatProvider !== 'openrouter' && !bridgePresent) return 'extension';
+  if ((!entry.chatProvider || isBrowserChatProvider(entry.chatProvider)) && !bridgePresent) return 'extension';
   const project = chatgptProjectWait(entry);
   if (project) return project;
   if (entry.mode === 'auto' && entry.sessionId && entry.sessionId === runningToolsFor && runningTools.length > 0 && !entry.directTurn && !entry.steerTurnId) return 'tool-call';

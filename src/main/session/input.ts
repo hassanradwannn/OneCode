@@ -634,7 +634,7 @@ async function load(): Promise<InputEntry[]> {
     // Re-project the exact receipt on load to restore authored text or the
     // original images in history written by older recorders. This never resends.
     if (row.historyRecorded && (row.deliveryText && row.deliveryText !== row.text ||
-        row.messageId && !row.messageId.startsWith('input:') && chatProviderForConversation(row.conversationId) !== 'openrouter' &&
+        row.messageId && !row.messageId.startsWith('input:') && isBrowserChatProvider(chatProviderForConversation(row.conversationId)) &&
         (row.images?.length || row.attachments?.some(file => file.mimeType.startsWith('image/'))))) row.historyRecorded = false;
     if (!row.sessionId && row.purpose !== 'decision' && row.conversationId && row.deliveredAt !== undefined && !stamped.has(row.conversationId)) {
       await noteChatOrigin(row.conversationId, { kind: 'desktop', fromSessionId: null, agentId: null, task: '' });

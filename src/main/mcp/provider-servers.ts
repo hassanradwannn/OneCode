@@ -1,12 +1,12 @@
 import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { CHAT_PROVIDERS, type ChatProvider } from '../../shared/chat-provider.js';
+import { MCP_CHAT_PROVIDERS, type ChatProvider, type McpChatProvider } from '../../shared/chat-provider.js';
 import { startMcpServer, type McpEndpoint } from './server.js';
 import { SURFACE_IDS, type SurfaceId } from './surfaces.js';
 import type { ToolContext } from './kernel.js';
 
 export interface ProviderEndpoints extends McpEndpoint {
-  providers: Record<ChatProvider, McpEndpoint>;
+  providers: Record<McpChatProvider, McpEndpoint>;
 }
 
 /** Independent provider MCP listeners behind one path-only HTTPS tunnel gateway.
@@ -18,11 +18,11 @@ export async function startProviderMcpServers(
   kept: Partial<Record<ChatProvider, Partial<Record<SurfaceId, string>>>>,
   selected: () => ChatProvider
 ): Promise<ProviderEndpoints> {
-  const providers = {} as Record<ChatProvider, McpEndpoint>;
+  const providers = {} as Record<McpChatProvider, McpEndpoint>;
   const started: McpEndpoint[] = [];
   const tokens = new Set<string>();
   try {
-    for (const provider of CHAT_PROVIDERS) {
+    for (const provider of MCP_CHAT_PROVIDERS) {
       const distinct = { ...kept[provider] };
       const reserved = new Set(tokens);
       for (const id of SURFACE_IDS) if (distinct[id]) {
@@ -39,7 +39,7 @@ export async function startProviderMcpServers(
     }
   } catch (error) { await Promise.allSettled(started.map(endpoint => endpoint.stop())); throw error; }
   const routes = new Map<string, URL>();
-  for (const provider of CHAT_PROVIDERS) for (const value of Object.values(providers[provider].urls)) {
+  for (const provider of MCP_CHAT_PROVIDERS) for (const value of Object.values(providers[provider].urls)) {
     const target = new URL(value);
     for (const prefix of ['', '/.well-known/oauth-protected-resource']) {
       const route = new URL(target); route.pathname = prefix + target.pathname;
@@ -96,14 +96,15 @@ export async function startProviderMcpServers(
     gateway.once('error', reject); gateway.listen(0, '127.0.0.1', () => { gateway.off('error', reject); resolve(); });
   }); } catch (error) { await Promise.allSettled(started.map(endpoint => endpoint.stop())); throw error; }
   const port = (gateway.address() as AddressInfo).port;
-  const urls = (provider: ChatProvider) => Object.fromEntries(SURFACE_IDS.map(id =>
+  const selectedConnector = (): McpChatProvider => { const provider = selected(); return provider === 'ollama' ? 'gemini' : provider; };
+  const urls = (provider: McpChatProvider) => Object.fromEntries(SURFACE_IDS.map(id =>
     [id, `http://127.0.0.1:${port}${new URL(providers[provider].urls[id]).pathname}`])) as Record<SurfaceId, string>;
   let stopped: Promise<void> | null = null;
   return {
     providers, port,
-    get url() { return urls(selected()).core; },
-    get urls() { return urls(selected()); },
-    publication: (surface, observe) => providers[selected()].publication?.(surface, observe),
+    get url() { return urls(selectedConnector()).core; },
+    get urls() { return urls(selectedConnector()); },
+    publication: (surface, observe) => providers[selectedConnector()].publication?.(surface, observe),
     stop(options) {
       stopping = true;
       if (options?.forceAfterMs !== undefined) {

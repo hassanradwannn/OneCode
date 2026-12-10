@@ -32,6 +32,7 @@ export async function saveRemotePreferences(raw: unknown): Promise<ReturnType<ty
     const ui = { ...current.ui, ...changes, ...(changes.defaultChatModel === '' || providerChanged && !changes.defaultChatModel ? { defaultChatModel: undefined } : {}),
       defaultChatReasoning: changes.defaultChatReasoning === '' || providerChanged && changes.defaultChatReasoning === undefined ? undefined : changes.defaultChatReasoning ?? current.ui.defaultChatReasoning };
     const provider = ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
+    if (provider === 'ollama' && !current.ui.ollama?.enabled) throw new Error('Enable Ollama in desktop Settings first.');
     const affinity = ui.defaultChatModelAffinity;
     if (changes.defaultChatModelAffinity && (provider !== 'chatgpt' || affinity?.provider !== provider || affinity.model !== ui.defaultChatModel)) throw new Error('Model surface must match the selected provider and model.');
     if (affinity && (provider !== 'chatgpt' || affinity.provider !== provider || affinity.model !== ui.defaultChatModel)) delete ui.defaultChatModelAffinity;

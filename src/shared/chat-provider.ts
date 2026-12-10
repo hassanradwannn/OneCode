@@ -45,6 +45,21 @@ export const CHAT_PROVIDER_DEFINITIONS = {
       receipt: 'native-question' as const
     }
   },
+  ollama: {
+    transport: 'api',
+    label: 'Ollama',
+    homeUrl: '',
+    conversationPrefix: '',
+    conversationId: /^ollama:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i,
+    capabilities: {
+      maxMessageChars: 96_000,
+      nativeProjects: false,
+      nativePluginRefresh: false,
+      generatedImageExport: false,
+      handoff: 'markdown-tool' as const,
+      receipt: 'native-question' as const
+    }
+  },
   openrouter: {
     transport: 'api',
     label: 'OpenRouter',
@@ -64,6 +79,9 @@ export const CHAT_PROVIDER_DEFINITIONS = {
 } as const;
 export type ChatProvider = keyof typeof CHAT_PROVIDER_DEFINITIONS;
 export const CHAT_PROVIDERS: readonly ChatProvider[] = Object.freeze(Object.keys(CHAT_PROVIDER_DEFINITIONS) as ChatProvider[]);
+/** Ollama executes in-process through the API runner. It never needs an MCP listener or public connector. */
+export const MCP_CHAT_PROVIDERS = ['gemini', 'chatgpt', 'claude', 'openrouter'] as const;
+export type McpChatProvider = typeof MCP_CHAT_PROVIDERS[number];
 /** These transports use the native web site and paired Companion; API-backed chats do not. */
 export const BROWSER_CHAT_PROVIDERS = ['gemini', 'chatgpt', 'claude'] as const;
 export type BrowserChatProvider = typeof BROWSER_CHAT_PROVIDERS[number];
@@ -118,7 +136,8 @@ export function chatProviderConnectionsUrl(provider: ChatProvider): string {
     gemini: 'https://gemini.google.com/customize/connectors',
     chatgpt: 'https://chatgpt.com/plugins',
     claude: 'https://claude.ai/customize/connectors',
-    openrouter: 'https://openrouter.ai/settings/keys'
+    openrouter: 'https://openrouter.ai/settings/keys',
+    ollama: ''
   }[provider];
 }
 

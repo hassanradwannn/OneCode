@@ -251,6 +251,8 @@ export type ControlApiEvent = {
   /** Set when this one row could not be read; only its position and kind are published. */
   unreadable?: true;
   message?: ControlApiText;
+  /** Reasoning explicitly returned by a local model, not a provider's hidden state. */
+  localModelThinking?: true;
   /** `user_message`. */
   messageId?: string;
   inputId?: string;

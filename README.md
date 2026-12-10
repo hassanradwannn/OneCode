@@ -2,9 +2,9 @@
 
 A desktop workspace for AI providers and local tools on Windows and Linux. Work with files, run commands, use MCP plugins and local skills, and keep chats and projects together.
 
-**Latest Stable [OneCode 1.4.20](https://github.com/hassanradwannn/OneCode/releases/tag/v1.4.20)** · [Release notes](docs/release-notes/v1.4.20.md)
+**Latest Stable [OneCode 1.6.7](https://github.com/hassanradwannn/OneCode/releases/tag/v1.6.7)** · [Release notes](docs/release-notes/v1.6.7.md)
 
-**Fresh install** · [Windows x64 installer](https://github.com/hassanradwannn/OneCode/releases/download/v1.4.20/OneCode-Setup-x64.exe) · [Linux x64 AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v1.4.20/OneCode-Linux-x64.AppImage) · [Linux x64 DEB](https://github.com/hassanradwannn/OneCode/releases/download/v1.4.20/OneCode-Linux-x64.deb)
+**Fresh install** · [Windows x64 installer](https://github.com/hassanradwannn/OneCode/releases/download/v1.6.7/OneCode-Setup-x64.exe) · [Linux x64 AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v1.6.7/OneCode-Linux-x64.AppImage) · [Linux x64 DEB](https://github.com/hassanradwannn/OneCode/releases/download/v1.6.7/OneCode-Linux-x64.deb)
 
 Install a complete 1.1.6 package and then check for updates in OneCode. The 1.2.1 release provides cumulative application updates for compatible Windows and Linux x64 installations. [Windows setup](docs/WINDOWS-SETUP.md) · [Linux setup and updates](linux/README.md)
 
@@ -294,7 +294,7 @@ Component previews support the bundled React, Tailwind, Lucide and Recharts libr
 
 ## Install
 
-1. **Windows x64:** run the [complete installer](https://github.com/hassanradwannn/OneCode/releases/download/v1.4.20/OneCode-Setup-x64.exe). **Linux x64:** download the [complete AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v1.4.20/OneCode-Linux-x64.AppImage) or [complete DEB](https://github.com/hassanradwannn/OneCode/releases/download/v1.4.20/OneCode-Linux-x64.deb). AppImage installations can use OneCode’s internal updater. Full DEB and native upgrades use the package manager.
+1. **Windows x64:** run the [complete installer](https://github.com/hassanradwannn/OneCode/releases/download/v1.6.7/OneCode-Setup-x64.exe). **Linux x64:** download the [complete AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v1.6.7/OneCode-Linux-x64.AppImage) or [complete DEB](https://github.com/hassanradwannn/OneCode/releases/download/v1.6.7/OneCode-Linux-x64.deb). AppImage installations can use OneCode’s internal updater. Full DEB and native upgrades use the package manager.
 2. Choose Tailscale or Cloudflare in Setup. For Tailscale, install it from [Tailscale's official download page](https://tailscale.com/download) and sign in with your own account. Linux authorizes the desktop user through the normal polkit/operator flow when OneCode needs to publish its owned route.
 3. Open OneCode → **Settings → Setup** and select the browser where you use the provider. Installations on other drives are detected automatically when registered with Windows, on PATH or running. If a portable or custom installation is missed, choose **Locate browser executable…** and select that browser's `.exe`. Follow the connection checks and wait for **Public HTTPS** to pass before copying this PC's connector URL. Public DNS/TLS propagation varies; OneCode retries readiness checks automatically.
 4. Load the bundled **OneCode Companion** in Chrome, Edge or Brave using Setup's instructions. Firefox detection/staging does not supply a signed package; see its [availability status](docs/WINDOWS-SETUP.md#firefox). The optional OneCode browser uses the same adapters.

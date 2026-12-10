@@ -2605,7 +2605,7 @@ async function stopUserAnchor(sessionId: string, turnId: string): Promise<string
 /** Stop is a request against one exact live turn, never a predicted final boundary. */
 export async function stopSessionTurn(sessionId: string, expectedTurnId: string, continuationInputId?: string): Promise<SessionControlsView> {
   const id = await controlledConversation(sessionId);
-  if (chatProviderForConversation(id) === 'openrouter') {
+  if (!isBrowserChatProvider(chatProviderForConversation(id))) {
     if (continuationInputId || !expectedTurnId || (await getSession(sessionId))?.activeTurnId !== expectedTurnId)
       throw new Error('active_turn_changed');
     const { stopOpenRouterTurn } = await import('./openrouter/runner.js');

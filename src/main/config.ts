@@ -337,6 +337,7 @@ const configSchema = z.object({
     defaultChatModelAffinity: chatModelAffinitySchema,
     defaultChatReasoning: z.enum(REASONING_EFFORTS).optional().catch(undefined),
     chatProvider: z.enum(CHAT_PROVIDERS).optional().default('gemini'),
+    ollama: z.object({ enabled: z.boolean(), port: z.number().int().min(1).max(65535), contextTokens: z.number().int().min(4096).max(262144) }).strict().optional().catch(undefined),
     chatBrowser: z.enum(CHAT_BROWSERS).optional().default('chrome'),
     browserExecutables: z.object({ chrome: z.string().max(4096).optional(), edge: z.string().max(4096).optional(), brave: z.string().max(4096).optional(), firefox: z.string().max(4096).optional() }).strict().optional().catch(undefined),
     /** Where a minimized built-in browser window goes. */

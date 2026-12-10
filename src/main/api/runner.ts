@@ -1,5 +1,6 @@
 /** OneCode-owned API turns: durable Send receipt, bounded model loop and no browser. */
 import { randomUUID } from "node:crypto";
+import { chatProviderForConversation } from '../../shared/chat-provider.js';
 import { setTimeout as wait } from 'node:timers/promises';
 import { getConfig } from "../config.js";
 import { flushDurableName, readDurable, writeDurableNow } from "../durable.js";
@@ -185,7 +186,7 @@ export async function requestApiCompaction(sessionId: string, expectedConversati
   const work=previous.catch(()=>undefined).then(async()=>{
     const session=await getSession(sessionId);
     if(!accepting || !getConfig().sessions.record || !session || session.conversationId!==expectedConversation || isChatBlocked(expectedConversation))throw new ApiError('API_TURN_NOT_CURRENT');
-    const provider=apiProvider('openrouter');if(!provider)throw new ApiError('API_PROVIDER_UNAVAILABLE');
+    const provider=apiProvider(chatProviderForConversation(expectedConversation));if(!provider)throw new ApiError('API_PROVIDER_UNAVAILABLE');
     const controller=new AbortController(),key='compact:'+sessionId;
     const workflowId='api-'+randomUUID(),progress=apiCompactionProgress(sessionId,workflowId,true);
     const active:ActiveApiTurn={sessionId,turnId:null,controller,compactionOnly:true,activity:{phase:'compacting',since:Date.now()}};
@@ -296,7 +297,7 @@ async function perform(entry: InputEntry): Promise<void> {
       throw new ApiError("CORE_TOOLS_UNAVAILABLE");
     const reasoning = model.reasoningEfforts?.find(effort => effort === entry.reasoningEffort);
     if (entry.reasoningEffort && !reasoning) throw new ApiError('MODEL_REASONING_UNAVAILABLE');
-    let desiredOutput = 65_536, truncatedRounds = 0;
+    let desiredOutput = provider.id === 'ollama' ? 8192 : 65_536, truncatedRounds = 0;
     const refusals = new ApiRefusalWatch();
     const system = SYSTEM + "\n" + WORKSPACE_OUTPUT_INSTRUCTIONS + "\nPresent interactive web deliverables in OneCode by default. " + ARTIFACT_IMPORT_INSTRUCTIONS +
       " Follow this workflow over older saved artifact guidance that asks you to copy a file into create. After compaction, resume from the exact source path and pending presentation ID. For a new independent project with no assigned directory, inspect the workspace and create an unused directory even when another project has the same name. Build and start the app with exec_command workdir set to that actual project folder. Keep the server as an owned background command and use its actual bound loopback URL from startup output. For an explicitly requested Vite port use --strictPort and report a collision before switching ports. Confirm the owned process is still running and verify a project-specific page marker or response from the files you just built. An HTTP 200 by itself cannot prove that your server started. For a server-backed site, use browser_tabs action=new with the verified URL and test the returned Workbench tab. If Workbench reports a port conflict, use a different port for this chat’s server. For an offline artifact, import the actual HTML file or build with artifact action=import. Do not read, transcribe, simplify, or rewrite the build to fit tool output. Describe the presentation only when confirmed.\n" + provider.modelInstruction(model.id);
@@ -431,6 +432,16 @@ async function perform(entry: InputEntry): Promise<void> {
       assertApiInputSupported(model, requestMessages);
       let { output, maximum } = apiOutputBudget(model, requestMessages, declarations, desiredOutput);
       let dispatchedAt = 0;
+      let thinkingText = '', lastThinkingAt = 0;
+      const publishThinking = () => {
+        if (!accepted || !thinkingText || controller.signal.aborted) return;
+        lastThinkingAt = Date.now();
+        const text = thinkingText.slice(0, 64000), progressId = `api-thinking:${turn.turnId}:${answerId}`;
+        const chars = thinkingText.length;
+        painting = painting.then(() => appendEvent(turn.sessionId, { kind: 'progress', source: 'app', time: Date.now(),
+          turnId: turn.turnId, progressId, message: { text, chars, truncated: chars > text.length } })).then(() => notifyChanged(turn.sessionId));
+        void painting.catch(error => controller.abort(error));
+      };
       const complete = () => provider.complete({ model: model.id, sessionId: turn.conversationId,
         messages: requestMessages, inputModalities: model.inputModalities, tools: declarations, maxCompletionTokens: output, signal: controller.signal,
         reasoningEffort: reasoning, onAccepted: async () => {
@@ -444,6 +455,10 @@ async function perform(entry: InputEntry): Promise<void> {
                 ...(checkpoint.summary?{summary:{text:checkpoint.summary,chars:checkpoint.summary.length,truncated:false}}:{})});
           }
         }, onText: paint,
+        ...(provider.id === 'ollama' ? { onThinking: (addition: string) => {
+          thinkingText += addition;
+          if (Date.now() - lastThinkingAt >= 750) publishThinking();
+        } } : {}),
         onDispatch: requestBytes => {
           networkAttempted = true;
           dispatchedAt = Date.now();
@@ -468,8 +483,9 @@ async function perform(entry: InputEntry): Promise<void> {
       };
       for (let attempt = 0; ; attempt++) {
         controller.signal.throwIfAborted();
-        try { response = await complete(); noteFreeRequests(); break; }
+        try { thinkingText = ''; lastThinkingAt = 0; response = await complete(); publishThinking(); noteFreeRequests(); break; }
         catch (error) {
+          publishThinking();
           noteFreeRequests();
           controller.signal.throwIfAborted();
           // Storage/receipt failures and tool execution never enter an inference retry.

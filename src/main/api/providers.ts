@@ -5,6 +5,10 @@ import { getSecret, storedSecretsUnreadable } from '../secrets.js';
 import { FREE_ROUTER_MODEL, OpenRouterClient, type OpenRouterFreeRequests } from '../openrouter/client.js';
 import { ApiError, type ApiModel, type ApiCompleteOptions, type ApiCompletion } from './types.js';
 import { cachedOpenRouterApiModel, loadOpenRouterApiModels } from '../openrouter/catalog.js';
+import { getConfig } from '../config.js';
+import { DEFAULT_OLLAMA } from '../../shared/ollama.js';
+import { OllamaClient } from '../ollama/client.js';
+import { cachedOllamaModel } from '../ollama/catalog.js';
 export type { OpenRouterFreeRequests };
 
 export interface ApiProvider {
@@ -69,6 +73,25 @@ export async function readOpenRouterUsage(): Promise<OpenRouterUsage> {
 
 /** Add an API transport here; the harness never borrows browser credentials or receipts. */
 export function apiProvider(provider: ChatProvider): ApiProvider | null {
+  if (provider === 'ollama') {
+    const settings = { ...DEFAULT_OLLAMA, ...getConfig().ui.ollama };
+    const client = new OllamaClient(settings);
+    return {
+      id: provider,
+      // No fabricated default model; admission requires a detected explicit model.
+      defaultModel: { id: '', name: '', contextLength: settings.contextTokens, maxCompletionTokens: 8192,
+        supportsTools: false, inputModalities: ['text'], supportedParameters: [], pricing: { prompt: '0', completion: '0' } },
+      cachedModel: cachedOllamaModel,
+      models: signal => client.models(signal),
+      complete: input => {
+        const current = { ...DEFAULT_OLLAMA, ...getConfig().ui.ollama };
+        if (!current.enabled) throw new ApiError('OLLAMA_DISABLED');
+        if (current.port !== settings.port || current.contextTokens !== settings.contextTokens) throw new ApiError('MODEL_CATALOG_CHANGED');
+        return client.complete(input);
+      },
+      modelInstruction: model => 'Model identity: the exact detected local Ollama model is ' + model + '. Use only the OneCode tools declared for this request. Never claim Internet access or tool results that were not actually obtained.'
+    };
+  }
   if (provider !== 'openrouter') return null;
   const client = new OpenRouterClient();
   const key = async () => {

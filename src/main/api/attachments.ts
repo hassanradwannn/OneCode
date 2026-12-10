@@ -37,6 +37,7 @@ export function assertApiAttachmentsSupported(model: ApiModel, entry: Pick<Input
     if (file.mimeType.startsWith('image/')) requireInput(model, 'image');
     if (file.mimeType.startsWith('audio/')) requireInput(model, 'audio');
     if (file.mimeType.startsWith('video/')) requireInput(model, 'video');
+    if (model.localContext && file.mimeType === 'application/pdf' && !model.inputModalities?.includes('file')) throw new ApiError('MODEL_FILE_UNAVAILABLE');
   }
 }
 

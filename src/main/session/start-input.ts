@@ -168,6 +168,8 @@ export async function sendDesktopInput(input: InputArgs, scheduleId?: string, im
     // Steer is applied at the next model/tool boundary; explicit Queue waits for task completion.
     const sendModel = input.model || (existing?.conversationId
       ? existing.selectedModel?.model : null) || api.defaultModel.id;
+    if (selected === 'ollama' && (!getConfig().ui.ollama?.enabled || !sendModel))
+      throw new Error('Enable Ollama and select a detected local model in Models & providers.');
     const knownModel = api.cachedModel?.(sendModel) ?? (sendModel === api.defaultModel.id ? api.defaultModel : undefined);
     if (knownModel) {
       try { assertApiAttachmentsSupported(knownModel, input); }
@@ -202,7 +204,7 @@ export function stopInputStartup(): void {
 }
 export async function retryQueuedInputBrowser(id: string): Promise<InputEntry | null> {
   if (stopped || starting.has(id)) return null;
-  const apiEntry = (await listInputs()).find(entry => entry.id === id && entry.chatProvider === 'openrouter');
+  const apiEntry = (await listInputs()).find(entry => entry.id === id && entry.chatProvider && apiProvider(entry.chatProvider));
   if (apiEntry) {
     if (apiEntry.state !== 'queued' || apiEntry.sendAuthorizedAt !== undefined) return null;
     await steerApiInput(apiEntry);

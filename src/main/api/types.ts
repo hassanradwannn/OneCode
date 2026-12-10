@@ -15,6 +15,9 @@ export type ApiModel = {
   reasoningMandatory?: boolean;
   reasoningEfforts?: ApiReasoningEffort[];
   pricing: { prompt: string; completion: string };
+  /** Local model windows need extra prompt/template headroom. */
+  localContext?: true;
+  ollamaThinking?: { values: Array<boolean | string>; default?: boolean | string };
 };
 export type ApiTool = { type: "function"; function: { name: string; description: string; parameters: object } };
 export type ApiToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -49,6 +52,8 @@ export type ApiCompleteOptions = {
   reasoningEffort?: ApiReasoningEffort;
   signal?: AbortSignal;
   onText?: (increment: string) => void;
+  /** Explicit thinking output emitted by a local model, separate from final text. */
+  onThinking?: (increment: string) => void;
   /** A streamed function name is preparation evidence only, never execution authority. */
   onToolCall?: (name: string) => void;
   /** Metadata-only requests can explicitly disable model reasoning where supported. */
@@ -66,4 +71,3 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 }
-

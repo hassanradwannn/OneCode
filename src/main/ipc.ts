@@ -252,6 +252,7 @@ const settingsPatch = z.object({
     defaultChatModelAffinity: chatModelAffinity,
     defaultChatReasoning: z.enum(REASONING_EFFORTS).optional(),
     chatProvider: z.enum(CHAT_PROVIDERS).optional(),
+    ollama: z.object({ enabled: z.boolean(), port: z.number().int().min(1).max(65535), contextTokens: z.number().int().min(4096).max(262144) }).strict().optional(),
     chatBrowser: z.enum(CHAT_BROWSERS).optional(),
     browserExecutables: z.object({ chrome: z.string().max(4096).optional(), edge: z.string().max(4096).optional(), brave: z.string().max(4096).optional(), firefox: z.string().max(4096).optional() }).strict().optional(),
     cosBrowserMinimize: z.enum(['taskbar', 'tray']).optional(),
@@ -471,6 +472,7 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       defaultChatModelAffinity: pickAffinity(current.ui.defaultChatModelAffinity, base.ui.defaultChatModelAffinity, wanted.ui.defaultChatModelAffinity, ordinaryModel),
       defaultChatReasoning: pick(current.ui.defaultChatReasoning, base.ui.defaultChatReasoning, wanted.ui.defaultChatReasoning),
       chatProvider,
+      ollama: JSON.stringify(base.ui.ollama) === JSON.stringify(wanted.ui.ollama) ? current.ui.ollama : wanted.ui.ollama,
       chatBrowser: pick(current.ui.chatBrowser, base.ui.chatBrowser, wanted.ui.chatBrowser),
       // Only the local file picker owns these paths; a stale settings snapshot cannot erase them.
       browserExecutables: current.ui.browserExecutables,
@@ -739,8 +741,8 @@ export async function openSessionChat(id: string): Promise<void> {
   if (!isChatProviderConversationId(conversationId)) {
     throw new Error('This session has no valid provider conversation');
   }
-  if (chatProviderForConversation(conversationId) === 'openrouter')
-    throw new Error('OpenRouter API chats live in OneCode; there is no provider browser page.');
+  if (['openrouter', 'ollama'].includes(chatProviderForConversation(conversationId)))
+    throw new Error('API chats live in OneCode; there is no provider browser page.');
   await openManagedConversation(conversationId, chatUrl(conversationId));
 }
 
@@ -841,6 +843,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
         throw new Error('Browser bridge port is controlled by CLF_BRIDGE_PORTS.');
       }
       const proposed = { ...config, ...mergeSettings(config, request.base, request.patch) };
+      if (proposed.ui.chatProvider === 'ollama' && !proposed.ui.ollama?.enabled) {
+        proposed.ui = { ...proposed.ui, chatProvider: 'gemini', defaultChatModel: undefined, defaultChatReasoning: undefined, defaultChatModelAffinity: undefined };
+      }
       if (!config.agentApi.enabled && proposed.agentApi.enabled && !(await isEncryptionAvailable())) {
         throw new Error('Secure operating-system credential storage is required before enabling the OneCode API.');
       }
@@ -920,6 +925,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     if (browserExtensionRequired(next)) await startBridge();
     else await stopBridge();
     if (before.ui.chatBrowser !== next.ui.chatBrowser) await syncCosBrowser();
+    if (JSON.stringify(before.ui.ollama) !== JSON.stringify(next.ui.ollama)) {
+      const { invalidateOllamaModels, startOllamaModelDiscovery } = await import('./ollama/catalog.js');
+      invalidateOllamaModels();
+      if (next.ui.ollama?.enabled) void startOllamaModelDiscovery(true);
+    }
     if ((before.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER) !== (next.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER)) {
       await setChatModelProvider(next.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
       logInfo(`chat provider: new chats now use ${next.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER}; existing chats keep their provider`);

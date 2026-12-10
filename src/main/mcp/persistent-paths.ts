@@ -11,7 +11,7 @@
  */
 import { clearSecret, getSecret, setSecret, type SecretKey } from '../secrets.js';
 import { SURFACE_IDS, type SurfaceId } from './surfaces.js';
-import { CHAT_PROVIDERS, type ChatProvider } from '../../shared/chat-provider.js';
+import { MCP_CHAT_PROVIDERS, type ChatProvider } from '../../shared/chat-provider.js';
 
 export type SurfaceTokens = Partial<Record<SurfaceId, string>>;
 
@@ -50,6 +50,6 @@ export async function rememberSurfaceTokens(urls: Record<SurfaceId, string>, pro
 }
 
 export async function forgetSurfaceTokens(): Promise<void> {
-  for (const provider of CHAT_PROVIDERS)
+  for (const provider of MCP_CHAT_PROVIDERS)
     for (const id of SURFACE_IDS) await clearSecret(key(id, provider)).catch(() => undefined);
 }

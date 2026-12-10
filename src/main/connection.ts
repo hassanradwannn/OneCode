@@ -24,7 +24,7 @@ import { desktopAutomationSupported } from './platform.js';
 import { publishPluginSurface, unpublishPluginSurface } from './plugin-refresh.js';
 import { pluginManager } from './plugins/manager.js';
 import { startProviderMcpServers, type ProviderEndpoints } from './mcp/provider-servers.js';
-import { CHAT_PROVIDERS, DEFAULT_CHAT_PROVIDER, type ChatProvider } from '../shared/chat-provider.js';
+import { MCP_CHAT_PROVIDERS, DEFAULT_CHAT_PROVIDER, type ChatProvider } from '../shared/chat-provider.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import { canRestartTailscale, restartSystemTailscale } from './tunnel/tailscale-repair.js';
 
@@ -294,7 +294,7 @@ export function liveSurfaceToolNames(id: SurfaceId, provider?: ChatProvider): st
   // Use the endpoint's real exposure projection, not the pre-connection preview
   // catalog. New tools such as save_handoff must enter approval policy with
   // exactly the same enabled declarations that the provider receives.
-  const owner = provider ? endpoint?.providers[provider] : endpoint;
+  const owner = provider === 'ollama' ? undefined : provider ? endpoint?.providers[provider] : endpoint;
   owner?.publication?.(id, (_name, _version, _instructions, tools) => names.push(...tools.map(tool => tool.name)));
   return [...new Set(names)];
 }
@@ -428,7 +428,7 @@ async function connectImpl(current: () => boolean = () => true): Promise<void> {
     // Opt-in stable URLs for a tunnel of the user's own (#924): the stored tokens, else fresh ones.
     const persistentTransport = config.tunnel.kind === 'tailscale' || config.tunnel.kind === 'onecode' || config.tunnel.kind === 'srv-us';
     const keepUrls = persistentTransport || getConfig().mcp?.persistentUrls === true;
-    const kept = keepUrls ? Object.fromEntries(await Promise.all(CHAT_PROVIDERS.map(async provider =>
+    const kept = keepUrls ? Object.fromEntries(await Promise.all(MCP_CHAT_PROVIDERS.map(async provider =>
       [provider, await loadSurfaceTokens(provider).catch(() => ({}))]))) : {};
     const startedEndpoint = await startProviderMcpServers(() => {
       const live = getConfig();
@@ -440,7 +440,7 @@ async function connectImpl(current: () => boolean = () => true): Promise<void> {
         privacyScreenshots: live.ui.privacyScreenshots
       };
     }, kept, () => getConfig().ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
-    if (keepUrls && !(await Promise.all(CHAT_PROVIDERS.map(provider =>
+    if (keepUrls && !(await Promise.all(MCP_CHAT_PROVIDERS.map(provider =>
       rememberSurfaceTokens(startedEndpoint.providers[provider].urls, provider)))).every(Boolean)) {
       if (persistentTransport) {
         await startedEndpoint.stop();
@@ -485,7 +485,7 @@ async function connectImpl(current: () => boolean = () => true): Promise<void> {
         if (generation !== connectionGeneration || !startupCurrent()) return;
         if (persistentTransport && report.publicUrl !== undefined) {
           setConnectorPublicRoute(setupProfileId, report.state === 'connected' ? report.publicUrl : null,
-            Object.fromEntries(CHAT_PROVIDERS.map(provider => [provider, startedEndpoint.providers[provider].urls])));
+            Object.fromEntries(MCP_CHAT_PROVIDERS.map(provider => [provider, startedEndpoint.providers[provider].urls])));
         }
         setStatus({
           state: report.state,
@@ -736,7 +736,7 @@ async function disconnectResources(endpointForceAfterMs?: number): Promise<void>
 
 /** Keeps the running connector URLs from now on (the option was just turned on); false if it could not. */
 export async function rememberRunningSurfaceTokens(): Promise<boolean> {
-  return endpoint ? (await Promise.all(CHAT_PROVIDERS.map(provider =>
+  return endpoint ? (await Promise.all(MCP_CHAT_PROVIDERS.map(provider =>
     rememberSurfaceTokens(endpoint!.providers[provider].urls, provider)))).every(Boolean) : true;
 }
 

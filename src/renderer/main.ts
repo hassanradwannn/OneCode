@@ -3,7 +3,8 @@ import { displayBuildVersion } from '../shared/release-version.js';
 import { PRODUCT_LABEL } from '../shared/build-channel.js';
 document.title = PRODUCT_LABEL;
 document.querySelector('.sidebar-brand strong')?.replaceChildren(PRODUCT_LABEL);
-import { initProviderCopy, initProviderSettings } from './provider-settings.js';
+import { initProviderCopy, initProviderSettings, setOllamaPickerAvailability } from './provider-settings.js';
+import { DEFAULT_OLLAMA } from '../shared/ollama.js';
 import { initRemoteSettings } from './remote-settings.js';
 import { providerCopy } from '../shared/provider-copy.js';
 import { initBrowserSetup } from './setup-browser.js';
@@ -763,7 +764,11 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; appearance?:
     capabilities[capability] = input.checked;
   }
   const readOnly = over.readOnly ?? previous.readOnly;
-  const chatProvider = $<HTMLSelectElement>('chatProvider').value as ChatProvider;
+  const ollama = { enabled: $<HTMLInputElement>('ollamaEnabled').checked,
+    port: Number($<HTMLInputElement>('ollamaPort').value), contextTokens: Number($<HTMLSelectElement>('ollamaContext').value) };
+  if (!Number.isInteger(ollama.port) || ollama.port < 1 || ollama.port > 65535) { toast('Enter a valid local Ollama port.'); return Promise.resolve(); }
+  const requestedProvider = $<HTMLSelectElement>('chatProvider').value as ChatProvider;
+  const chatProvider = requestedProvider === 'ollama' && !ollama.enabled ? DEFAULT_CHAT_PROVIDER : requestedProvider;
   const defaultChatModel = $<HTMLSelectElement>('defaultChatModel').value || undefined;
   const chatPatch = chatSettingsPatch(previous, chatProvider);
   const selectedBridgePort = $<HTMLSelectElement>('browserBridgePort').value;
@@ -787,6 +792,7 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; appearance?:
       defaultChatModelAffinity: settingsModelAffinity(defaultChatModel ?? '', previous.ui.defaultChatModelAffinity, chatProvider, 'defaultChatModel'),
       defaultChatReasoning: ($<HTMLSelectElement>('defaultChatReasoning').value || undefined) as Config['ui']['defaultChatReasoning'],
       chatProvider,
+      ollama,
       chatBrowser: $<HTMLSelectElement>('chatBrowser').value as ChatBrowser,
       cosBrowserMinimize: $<HTMLSelectElement>('cosBrowserMinimize').value === 'tray' ? 'tray' : 'taskbar',
       finishTool: $<HTMLInputElement>('finishTool').checked,
@@ -968,6 +974,7 @@ function missingStep(
   if (config.roots.length === 0 && requiresApprovedFilesystemRoot(config)) {
     return { step: 'folder', text: t("Choose a folder to share — step {0}.", [setupStepNumber('folder')]) };
   }
+  if (config.ui.chatProvider === 'ollama') return config.ui.ollama?.enabled ? null : { step: 'browser', text: 'Enable local Ollama in Models & providers.' };
   if ((config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER) === 'openrouter') {
     if (next.secureStorage?.available === false) return { step: 'browser', text: next.secureStorage.detail || t('Secure credential storage is unavailable.') };
     return next.hasGoalKey ? null : { step: 'browser', text: t('Add an OpenRouter API key.') };
@@ -1821,6 +1828,14 @@ function apply(next: AppState): void {
   applyValue($<HTMLInputElement>('binaryPath'), config.tunnel.binaryPath, previousState?.config.tunnel.binaryPath);
   const provider = config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
   const previousProvider = previousState?.config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
+  const ollama = { ...DEFAULT_OLLAMA, ...config.ui.ollama };
+  const previousOllama = { ...DEFAULT_OLLAMA, ...previousState?.config.ui.ollama };
+  setOllamaPickerAvailability(ollama.enabled);
+  applyChecked($<HTMLInputElement>('ollamaEnabled'), ollama.enabled, previousOllama.enabled);
+  applyValue($<HTMLInputElement>('ollamaPort'), String(ollama.port), String(previousOllama.port));
+  applyValue($<HTMLSelectElement>('ollamaContext'), String(ollama.contextTokens), String(previousOllama.contextTokens));
+  $<HTMLButtonElement>('ollamaRefresh').disabled = !ollama.enabled;
+  if (!ollama.enabled) paintOllamaCatalog(null);
   applyValue($<HTMLSelectElement>('chatProvider'), provider, previousProvider);
   applyValue($<HTMLSelectElement>('setupChatProvider'), provider, previousProvider);
   applyValue($<HTMLSelectElement>('chatBrowser'), requestedSettings?.ui.chatBrowser ?? config.ui.chatBrowser ?? 'chrome', previousState?.config.ui.chatBrowser ?? 'chrome');
@@ -1931,7 +1946,7 @@ function apply(next: AppState): void {
   }
 
   const openai = config.tunnel.kind === 'openai';
-  const apiOnly = provider === 'openrouter';
+  const apiOnly = provider === 'openrouter' || provider === 'ollama';
   step('tunnel').hidden = apiOnly || !openai;
   step('key').hidden = apiOnly || !openai;
   // This step also owns the provider picker and API-key form. It remains
@@ -1940,7 +1955,7 @@ function apply(next: AppState): void {
   step('connect').hidden = apiOnly;
   step('chatgpt').hidden = apiOnly;
   const browserRail = document.querySelector<HTMLElement>('[data-rail-step="browser"] .setup-rail-label');
-  if (browserRail) browserRail.textContent = provider === 'openrouter' ? 'API key' : 'Browser';
+  if (browserRail) browserRail.textContent = provider === 'ollama' ? 'Local models' : provider === 'openrouter' ? 'API key' : 'Browser';
   const cosBrowser = (config.ui.chatBrowser ?? 'chrome') === 'cos';
   const browserProgress = browserSetup.render(next);
   if (apiOnly) $('browserBack').hidden = true;
@@ -2881,6 +2896,27 @@ function chooseChatBrowser(browser: ChatBrowser): void {
   choice.dispatchEvent(new Event('change', { bubbles: true }));
 }
 initProviderSettings(() => { setupOpenStep = 'browser'; return save(); });
+function paintOllamaCatalog(catalog: import('../shared/chat-models.js').ChatModelCatalog | null): void {
+  const status = $('ollamaStatus'), details = $('ollamaModelDetails');
+  details.replaceChildren();
+  if (!catalog) { status.textContent = 'Enable Ollama to check for installed models.'; details.hidden = true; return; }
+  status.textContent = catalog.state === 'pending' ? 'Checking the local server…' :
+    catalog.state === 'ready' ? `${catalog.models.length} verified local model(s). Cloud models are excluded.` :
+    catalog.error ?? 'Detect models to check the local server.';
+  details.hidden = !catalog.models.length;
+  for (const model of catalog.models) {
+    const row = document.createElement('div'), name = document.createElement('b'), info = document.createElement('p');
+    name.textContent = model.label; info.className = 'hint'; info.textContent = model.description ?? '';
+    row.append(name, info); details.append(row);
+  }
+}
+api.onChatModelsChanged(catalog => { if (catalog.provider === 'ollama') paintOllamaCatalog(catalog); });
+$('ollamaRefresh').addEventListener('click', async () => {
+  await save();
+  const result = await api.requestChatModels('ollama');
+  if (result.ok && result.data) paintOllamaCatalog(result.data);
+});
+for (const id of ['ollamaEnabled', 'ollamaPort', 'ollamaContext']) $(id).addEventListener('change', () => void save());
 initRemoteSettings();
 initChatSchedules();
 $('pickBinary').addEventListener('click', async () => {
