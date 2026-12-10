@@ -209,6 +209,8 @@ const unifiedExecOutputSchema = z
   .object({
     chunk_id: z.string().optional().describe('Output chunk identifier.'),
     wall_time_seconds: z.number().describe('Seconds spent waiting for output.'),
+    process_status: z.enum(['running', 'completed', 'expected_nonzero', 'process_failed', 'outcome_unknown']).optional()
+      .describe('Observed local process outcome, not an authorization or a provider policy decision. A failed exit can follow partial side effects.'),
     exit_code: z.number().optional().describe('Process exit code when the command finished during this call.'),
     session_id: z
       .number()
@@ -217,6 +219,9 @@ const unifiedExecOutputSchema = z
     completed_session_id: z.number().optional().describe('Use as write_stdin session_id to reread completed output.'),
     expected_exit: z.boolean().optional().describe('Non-zero exit is an expected result, not a failure.'),
     output_replayed: z.boolean().optional().describe('Retained output; command was not run again.'),
+    terminal_storage_pending: z.boolean().optional().describe('Completed result is still in memory; durable storage is pending.'),
+    terminal_output_interrupted: z.boolean().optional().describe('Process output capture is incomplete.'),
+    terminal_output_checkpointed: z.boolean().optional().describe('Only a restart checkpoint is retained; the final process outcome is unknown.'),
     original_token_count: z.number().optional().describe('Approximate token count before output truncation.'),
     output: z.string().describe('Command output text, possibly truncated.'),
     supplemental_context: z.string().optional().describe('App context, not process output.')

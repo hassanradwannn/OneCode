@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { API_REASONING_EFFORTS, ApiError, type ApiCompleteOptions, type ApiCompletion, type ApiMessage, type ApiModel, type ApiToolCall } from '../api/types.js';
 import type { OllamaSettings } from '../../shared/ollama.js';
 import { DEFAULT_OLLAMA } from '../../shared/ollama.js';
+import { setTimeout as wait } from 'node:timers/promises';
+import { withOllamaLease } from './residency.js';
 
 /** Only a loopback daemon, no redirects, no registry or cloud inference endpoint. */
 export function ollamaEndpoint(port: number): string {
@@ -110,8 +112,12 @@ export class OllamaClient {
   }
   async complete(input: ApiCompleteOptions): Promise<ApiCompletion> {
     const signal = input.signal ?? new AbortController().signal;
+    return withOllamaLease(this.settings.port, signal, () => this.completeLeased(input, signal));
+  }
+  private async completeLeased(input: ApiCompleteOptions, signal: AbortSignal): Promise<ApiCompletion> {
     const check = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-    const row = (await this.tags(check)).find(row => row.name === input.model);
+    const tags = await this.tags(check);
+    const row = tags.find(row => row.name === input.model);
     if (!row || this.digests.has(input.model) && this.digests.get(input.model) !== row.digest) throw new ApiError('MODEL_UNAVAILABLE');
     const model = await this.show(row.name, check);
     if (!model) throw new ApiError('MODEL_UNAVAILABLE');
@@ -129,9 +135,14 @@ export class OllamaClient {
       options: { num_ctx: model.contextLength, num_predict: Math.min(input.maxCompletionTokens ?? 8192, model.maxCompletionTokens ?? 8192) } };
     const bytes = Buffer.byteLength(JSON.stringify(body));
     if (bytes > 16 * 1024 * 1024) throw new ApiError('REQUEST_TOO_LARGE');
+    await this.releaseOtherModels(row, tags, signal);
     signal.throwIfAborted(); input.onDispatch?.(bytes);
     const response = await this.response('/api/chat', signal, body);
     await input.onAccepted?.();
+    if (signal.aborted) {
+      await response.body?.cancel().catch(() => undefined);
+      signal.throwIfAborted();
+    }
     let content = '', thinking = '', done = false, finishReason: string | null = null;
     let usage: ApiCompletion['usage'] = null;
     const toolCalls: ApiToolCall[] = [];
@@ -160,10 +171,13 @@ export class OllamaClient {
       if (!response.body) throw new ApiError('EMPTY_STREAM');
       const reader = response.body.getReader(), decoder = new TextDecoder();
       let pending = '';
+      const abort = () => { void reader.cancel().catch(() => undefined); };
+      signal.addEventListener('abort', abort, { once: true });
       try {
         for (;;) {
           signal.throwIfAborted();
           const next = await reader.read();
+          signal.throwIfAborted();
           if (next.done) break;
           pending += decoder.decode(next.value, { stream: true });
           if (pending.length > 16 * 1024 * 1024) throw new ApiError('REQUEST_TOO_LARGE');
@@ -172,12 +186,45 @@ export class OllamaClient {
         }
         pending += decoder.decode();
         if (pending.trim()) consume(JSON.parse(pending));
-      } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+      } finally { signal.removeEventListener('abort', abort); await reader.cancel().catch(() => undefined); reader.releaseLock(); }
     }
+    signal.throwIfAborted();
     if (!done) throw new ApiError('STREAM_INCOMPLETE');
     if (!content.trim() && !toolCalls.length && finishReason !== 'length') throw new ApiError('EMPTY_COMPLETION');
     return { id: randomUUID(), model: input.model, content, toolCalls,
       reasoningDetails: thinking ? [{ type: 'ollama.thinking', text: thinking }] : [],
       finishReason: finishReason === 'length' ? 'length' : toolCalls.length ? 'tool_calls' : finishReason, usage };
+  }
+
+  /** Ollama's normal unload operation, never killing the daemon or its runners.
+   * Verify eviction before asking it to allocate a different model. */
+  private async releaseOtherModels(target: Json, tags: Json[], signal: AbortSignal): Promise<void> {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+    const running = async () => {
+      const data = object(await (await this.response('/api/ps', deadline)).json());
+      if (!Array.isArray(data.models)) throw new ApiError('OLLAMA_RESIDENCY_UNVERIFIED');
+      return data.models.map(object);
+    };
+    const others = (rows: Json[]) => rows.filter(row => row.digest !== target.digest || row.name !== target.name);
+    const old = others(await running());
+    if (!old.length) return;
+    // Only known, positively local installed weights may be addressed. A
+    // foreign/unknown resident is a blocker, not permission to kill processes.
+    for (const row of old) {
+      const known = tags.find(tag => tag.name === row.name && tag.digest === row.digest);
+      if (!known || !await this.show(known.name, deadline)) throw new ApiError('OLLAMA_RESIDENCY_UNVERIFIED');
+    }
+    for (const row of old) {
+      const result = object(await (await this.response('/api/chat', deadline, {
+        model: row.name, messages: [], stream: false, keep_alive: 0
+      })).json());
+      if (result.done !== true) throw new ApiError('OLLAMA_RESIDENCY_UNVERIFIED');
+    }
+    try {
+      while (others(await running()).length) await wait(200, undefined, { signal: deadline });
+    } catch (error) {
+      signal.throwIfAborted();
+      throw new ApiError('OLLAMA_RESIDENCY_UNVERIFIED');
+    }
   }
 }

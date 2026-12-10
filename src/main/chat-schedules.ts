@@ -11,17 +11,43 @@ import { listInputs, type InputArgs, type InputEntry } from './session/input.js'
 import { sendDesktopInput, cancelDesktopInput } from './session/start-input.js';
 import { conversationAccessRefusal } from './session/conversation-access.js';
 import { logWarn } from './logger.js';
+import { nextCronRun } from './cron-expression.js';
+import { REASONING_EFFORTS } from '../shared/session.js';
+import type { ChatModelCatalog } from '../shared/chat-models.js';
+import { getChatModels } from './chat-models.js';
 
 const STATE = 'chat-schedules';
 const runSchema = z.object({ inputId: z.string().uuid(), dueAt: z.number().int().nonnegative(), text: z.string().min(1).max(18000),
   state: z.enum(['reserved', 'queued', 'sent', 'failed', 'cancelled']), detail: z.string().max(1000).optional() }).strict();
 const scheduleSchema = z.object({ id: z.string().uuid(), key: z.string().min(1).max(100), sessionId: z.string().min(8).max(64),
   provider: z.enum(CHAT_PROVIDERS), title: z.string().min(1).max(160), message: z.string().min(1).max(16000),
-  intervalMinutes: z.number().int().min(1).max(525600), enabled: z.boolean(), createdAt: z.number().int().nonnegative(),
-  nextRunAt: z.number().int().nonnegative(), lastError: z.string().max(1000).optional(), runs: z.array(runSchema).max(20) }).strict();
+  intervalMinutes: z.number().int().min(1).max(525600).optional(), cron: z.string().trim().min(1).max(120).optional(),
+  runProvider: z.enum(CHAT_PROVIDERS).optional(), model: z.string().min(1).max(200).nullable().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+  modelSurface: z.enum(['chat', 'work']).optional(), projectId: z.string().uuid().nullable().optional(),
+  enabled: z.boolean(), createdAt: z.number().int().nonnegative(),
+  nextRunAt: z.number().int().nonnegative(), lastError: z.string().max(1000).optional(), runs: z.array(runSchema).max(20) }).strict()
+  .refine(row => (row.intervalMinutes !== undefined) !== (row.cron !== undefined) && (!row.runProvider || !!row.cron), 'Choose exactly one cadence; only calendar jobs have an independent provider');
 const stateSchema = z.array(scheduleSchema).max(200);
 type Owner = Pick<ChatSchedule, 'sessionId' | 'provider'>;
-type Create = Pick<ChatSchedule, 'key' | 'title' | 'message' | 'intervalMinutes'>;
+type Create = Pick<ChatSchedule, 'key' | 'title' | 'message' | 'intervalMinutes' | 'cron' | 'runProvider' | 'model' | 'reasoningEffort' | 'modelSurface'>;
+type RunChoice = Pick<ChatSchedule, 'provider' | 'runProvider' | 'model' | 'reasoningEffort' | 'modelSurface'>;
+export function validateCronChoice(choice: RunChoice, catalog: ChatModelCatalog): void {
+  const provider = choice.runProvider ?? choice.provider;
+  if (catalog.provider && catalog.provider !== provider) throw new Error('Model catalog belongs to another provider.');
+  if (!choice.model) throw new Error('Choose an explicit model for this calendar job.');
+  const model = catalog.state === 'ready' ? catalog.models.find(option => option.id === choice.model) : undefined;
+  if (!model) throw new Error('Refresh the selected provider and choose an available model.');
+  if (choice.reasoningEffort && !model.efforts.includes(choice.reasoningEffort))
+    throw new Error('The selected model does not advertise this effort.');
+  if (choice.modelSurface && choice.modelSurface !== model.nativeSurface)
+    throw new Error('The selected model surface is unavailable.');
+}
+function nextRun(row: Pick<ChatSchedule, 'cron' | 'intervalMinutes'>, now: number, previous = now): number {
+  if (row.cron) return nextCronRun(row.cron, now);
+  if (!row.intervalMinutes) throw new Error('Specify an interval or calendar expression.');
+  const period = row.intervalMinutes * 60000;
+  return previous + (Math.floor(Math.max(0, now - previous) / period) + 1) * period;
+}
 export interface ChatScheduleDeps {
   now(): number;
   revision?(): number;
@@ -32,6 +58,7 @@ export interface ChatScheduleDeps {
   send(args: InputArgs, scheduleId: string): Promise<InputEntry>;
   cancel(inputId: string): Promise<boolean>;
   refusal(session: SessionSummary): Promise<string | null>;
+  catalog?(provider: ChatSchedule['provider']): ChatModelCatalog;
 }
 
 export class ChatScheduler {
@@ -71,30 +98,46 @@ export class ChatScheduler {
   }
   create(owner: Owner, input: Create): Promise<ChatSchedule> {
     return this.serial(async () => {
-      await this.owner(owner);
+      const source = await this.owner(owner);
+      const provider = input.runProvider ?? owner.provider;
+      const selection = provider === owner.provider && source.selectedModel?.conversationId === source.conversationId ? source.selectedModel : undefined;
+      const choice = { provider: owner.provider, runProvider: provider, model: input.model ?? selection?.model ?? null,
+        reasoningEffort: input.reasoningEffort !== undefined ? input.reasoningEffort : input.model ? null : selection?.reasoningEffort ?? null,
+        modelSurface: input.modelSurface ?? (!input.model ? selection?.modelSurface : undefined) };
+      if (input.cron) {
+        if (!this.deps.catalog) throw new Error('Calendar model catalog is unavailable.');
+        validateCronChoice(choice, this.deps.catalog(provider));
+      } else if (input.runProvider || input.model || input.reasoningEffort || input.modelSurface)
+        throw new Error('Existing-chat checks retain their chat provider and model.');
       const rows = await this.load();
       const existing = rows.find(row => row.sessionId === owner.sessionId && row.key === input.key);
       if (existing) {
-        if (existing.provider !== owner.provider || existing.message !== input.message || existing.intervalMinutes !== input.intervalMinutes)
+        if (existing.provider !== owner.provider || existing.message !== input.message || existing.intervalMinutes !== input.intervalMinutes || existing.cron !== input.cron ||
+            (input.cron && (existing.runProvider !== choice.runProvider || existing.model !== choice.model ||
+              existing.reasoningEffort !== choice.reasoningEffort || existing.modelSurface !== choice.modelSurface)))
           throw new Error('This schedule key already exists with different settings; update its returned id');
         return structuredClone(existing);
       }
       if (rows.length >= 200 || rows.filter(row => row.sessionId === owner.sessionId && row.enabled).length >= 20)
         throw new Error('Schedule limit reached; cancel or update an existing schedule');
       const now = this.deps.now();
-      const row = scheduleSchema.parse({ ...owner, ...input, id: randomUUID(), enabled: true, createdAt: now,
-        nextRunAt: now + input.intervalMinutes * 60000, runs: [] });
+      const row = scheduleSchema.parse({ ...owner, ...input, ...(input.cron ? {
+        ...choice, projectId: source.projectId ?? null } : {}),
+        id: randomUUID(), enabled: true, createdAt: now, nextRunAt: nextRun(input, now), runs: [] });
       await this.commit([...rows, row]); return structuredClone(row);
     });
   }
-  change(id: string, patch: Partial<Pick<ChatSchedule, 'message' | 'title' | 'intervalMinutes' | 'enabled'>>, owner?: Owner): Promise<ChatSchedule> {
+  change(id: string, patch: Partial<Pick<ChatSchedule, 'message' | 'title' | 'intervalMinutes' | 'cron' | 'enabled'>>, owner?: Owner): Promise<ChatSchedule> {
     return this.serial(async () => {
       const rows = await this.load(), row = rows.find(candidate => candidate.id === id && (!owner ||
         candidate.sessionId === owner.sessionId && candidate.provider === owner.provider));
       if (!row) throw new Error('Schedule not found in this chat');
       if (patch.enabled === true) await this.owner(row);
-      const next = scheduleSchema.parse({ ...row, ...patch, lastError: undefined,
-        ...((patch.intervalMinutes !== undefined || patch.enabled === true) ? { nextRunAt: this.deps.now() + (patch.intervalMinutes ?? row.intervalMinutes) * 60000 } : {}) });
+      if (patch.cron !== undefined && !row.cron || patch.intervalMinutes !== undefined && row.cron)
+        throw new Error('Create a separate job to change the delivery type.');
+      const updated = { ...row, ...patch };
+      const next = scheduleSchema.parse({ ...updated, lastError: undefined,
+        ...((patch.intervalMinutes !== undefined || patch.cron !== undefined || patch.enabled === true) ? { nextRunAt: nextRun(updated, this.deps.now()) } : {}) });
       // Withdraw future authority first. Cancellation then uses the original outbox owner.
       await this.commit(rows.map(candidate => candidate === row ? next : candidate));
       if (patch.enabled === false) {
@@ -142,6 +185,11 @@ export class ChatScheduler {
           }
         }
         if (!row.enabled || this.stopped) continue;
+        if (row.cron && run?.state === 'sent') {
+          const priorInput = inputs.find(input => input.id === run!.inputId);
+          const priorSession = priorInput?.sessionId ? await this.deps.session(priorInput.sessionId) : null;
+          if (priorSession?.activeTurnId) continue;
+        }
         const reserved = row.runs.at(-1)?.state === 'reserved' ? row.runs.at(-1)! : null;
         if (!reserved && row.nextRunAt > this.deps.now()) continue;
         let session: SessionSummary;
@@ -149,13 +197,21 @@ export class ChatScheduler {
         catch { await this.setError(row, 'The scheduled chat is unavailable. No message was sent.'); continue; }
         const refusal = await this.deps.refusal(session);
         if (refusal) { await this.setError(row, refusal); continue; }
+        if (row.cron && (session.projectId ?? null) !== row.projectId) {
+          await this.setError(row, 'Source project changed. Recreate the job in the intended project.'); continue;
+        }
+        if (row.cron) {
+          try {
+            if (!this.deps.catalog) throw new Error('Model catalog unavailable.');
+            validateCronChoice(row, this.deps.catalog(row.runProvider ?? row.provider));
+          } catch (error) { await this.setError(row, (error as Error).message); continue; }
+        }
         // Persist one exact input id before admission. Crash recovery retries admission of
         // that same id; the durable outbox decides whether it was already accepted/sent.
         const currentRun: ChatScheduleRun = reserved ?? { inputId: randomUUID(), dueAt: row.nextRunAt, state: 'reserved',
-          text: `[OneCode scheduled check: ${row.title}]\n${row.message}\n\nThis is the user's saved recurring check. Inspect actual current results with OneCode tools. Report failures; do not assume completion. The schedule continues until cancelled.` };
+          text: row.cron ? row.message : `[OneCode scheduled check: ${row.title}]\n${row.message}\n\nThis is the user's saved recurring check. Inspect actual current results with OneCode tools. Report failures; do not assume completion. The schedule continues until cancelled.` };
         if (!reserved) {
-          const period = row.intervalMinutes * 60000;
-          const nextRunAt = row.nextRunAt + (Math.floor(Math.max(0, this.deps.now() - row.nextRunAt) / period) + 1) * period;
+          const nextRunAt = nextRun(row, this.deps.now(), row.nextRunAt);
           row = { ...row, nextRunAt, lastError: undefined, runs: [...row.runs, currentRun].slice(-20) };
           await this.commit((await this.load()).map(candidate => candidate.id === row.id ? row : candidate));
         }
@@ -164,9 +220,11 @@ export class ChatScheduler {
           const latest = await this.owner(row);
           if (latest.conversationId !== session.conversationId) continue;
           if (this.stopped) return;
-          await this.deps.send({ id: currentRun.inputId, sessionId: row.sessionId, provider: row.provider,
+          await this.deps.send({ id: currentRun.inputId, sessionId: row.cron ? null : row.sessionId, provider: row.runProvider ?? row.provider,
             text: currentRun.text,
-            mode: 'after-turn', dueAt: currentRun.dueAt, model: null, reasoningEffort: null, authoredSource: 'none' }, row.id);
+            mode: row.cron ? 'auto' : 'after-turn', dueAt: currentRun.dueAt, model: row.model ?? null,
+            reasoningEffort: row.reasoningEffort ?? null, ...(row.modelSurface ? { modelSurface: row.modelSurface } : {}),
+            ...(row.cron ? { projectId: row.projectId ?? null } : {}), authoredSource: 'none' }, row.id);
           const next = { ...row, lastError: undefined, runs: [...row.runs.slice(0, -1), { ...currentRun, state: 'queued' as const }] };
           await this.commit((await this.load()).map(candidate => candidate.id === row.id ? next : candidate));
         } catch (error) {
@@ -192,6 +250,6 @@ export class ChatScheduler {
 
 export const chatScheduler = new ChatScheduler({ now: () => Date.now(), revision: () => durableRevision(STATE),
   load: () => readDurable(STATE, { strict: true }), save: rows => writeDurableNow(STATE, rows),
-  session: getSession, inputs: listInputs, send: sendDesktopInput, cancel: cancelDesktopInput,
+  session: getSession, inputs: listInputs, send: sendDesktopInput, cancel: cancelDesktopInput, catalog: getChatModels,
   refusal: async session => getConfig().readOnly ? 'Scheduled messages are waiting while Read-only mode is enabled.'
     : conversationAccessRefusal(session.conversationId) });

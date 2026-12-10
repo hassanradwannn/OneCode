@@ -38,9 +38,10 @@ function ScheduledChecks() {
     refresh(); const timer = setInterval(refresh, 5000);
     return () => { clearInterval(timer); controller.abort(); };
   }, []);
-  return <section><h2>Scheduled checks</h2><p className="muted">Ask ChatGPT or Gemini to repeat a message at an interval until cancelled. Keep OneCode running, the PC awake and the provider signed in.</p>
+  return <section><h2>Scheduled checks and cron jobs</h2><p className="muted">Interval checks repeat in an existing chat; cron jobs start a fresh chat each time. Create cron jobs in Desktop Settings or ask the agent. Keep OneCode running, the PC awake and the provider available.</p>
     {error && <p role="alert">{error}</p>}{!rows.length && <p>No scheduled checks.</p>}
-    {rows.map(row => <div className="setting" key={row.id}><span>{row.title}<small>{chatProviderLabel(row.provider)} · {row.intervalMinutes} min · {row.enabled ? new Date(row.nextRunAt).toLocaleString() : 'Cancelled'}</small>
+    {rows.map(row => <div className="setting" key={row.id}><span>{row.title}<small>{chatProviderLabel(row.runProvider ?? row.provider)} · {row.cron ? 'Cron: ' + row.cron + ' · Fresh chat' : row.intervalMinutes + ' min'} · {row.enabled ? new Date(row.nextRunAt).toLocaleString() : 'Cancelled'}</small>
+      {row.cron && <small>{row.model} · {row.reasoningEffort ?? 'Model default'}</small>}
       <small>{row.lastError || row.runs.at(-1)?.detail || (row.runs.length ? `Last scheduled message: ${row.runs.at(-1)!.state}` : '')}</small><small>{row.message}</small></span>
       {row.enabled && <button disabled={cancelling === row.id} onClick={async () => { setCancelling(row.id); try {
         const changed = await action<ChatSchedule>({action:'cancelSchedule',id:crypto.randomUUID(),scheduleId:row.id});
@@ -280,12 +281,13 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     if (modelEdited || !catalog) return;
     const observed = currentDetail?.selection;
     const saved = !selected && actualProvider === bootstrap?.preferences.chatProvider ? bootstrap.preferences : null;
-    const nextModel = observed?.model ?? saved?.defaultChatModel ?? '';
+    const preferredLocal = !selected && actualProvider === 'ollama' ? catalog.models.preferredModel : undefined;
+    const nextModel = observed?.model ?? preferredLocal ?? saved?.defaultChatModel ?? '';
     const affinity = saved?.defaultChatModelAffinity;
-    setModel(nextModel); setEffort(observed?.reasoningEffort ?? saved?.defaultChatReasoning ?? '');
+    setModel(nextModel); setEffort(observed?.reasoningEffort ?? (preferredLocal ? '' : saved?.defaultChatReasoning ?? ''));
     setModelSurface(observed?.modelSurface ?? (affinity?.provider === actualProvider && affinity.model === nextModel ? affinity.surface :
       !selected ? resolveChatModel(catalog.models.models, nextModel)?.nativeSurface : undefined));
-  }, [selected, currentDetail?.selection?.model, currentDetail?.selection?.reasoningEffort, currentDetail?.selection?.modelSurface, actualProvider, catalog?.models.observedAt, modelEdited, bootstrap?.preferences.defaultChatModelAffinity]);
+  }, [selected, currentDetail?.selection?.model, currentDetail?.selection?.reasoningEffort, currentDetail?.selection?.modelSurface, actualProvider, catalog?.models.observedAt, catalog?.models.preferredModel, modelEdited, bootstrap?.preferences.defaultChatModelAffinity]);
   const activePlan = plan?.key === (composerKey) ? plan : null;
   const planInvalid = !!activePlan?.stages && (!activePlan.stages.length || activePlan.stages.some(stage => !stage.trim()) || JSON.stringify(activePlan.stages).length > 12000);
   const queuedFollowups = inputs.filter(row => !!selected && (row.deliveredSessionId ?? row.sessionId) === selected &&
@@ -293,7 +295,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const delivering = inputs.some(row => !!selected && (row.deliveredSessionId ?? row.sessionId) === selected &&
     row.authored && row.delivery === 'pending' && !queuedFollowups.includes(row));
   const verifyModelSurface = actualProvider === 'chatgpt' && !!model && !!modelSurface && currentModel?.nativeSurface !== modelSurface;
-  const modelProblem = verifyModelSurface ? '' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
+  const modelProblem = verifyModelSurface ? '' : actualProvider === 'ollama' && !model ? 'Choose a detected local model.' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
     : effort && currentModel?.effortsObserved !== false && !currentModel?.efforts.includes(effort as ReasoningEffort) ? 'Choose a supported thinking effort.' : '';
   const send = async (event: FormEvent) => {
     event.preventDefault(); if (!connected || !draft.trim() || submission.current || uploading || activePlan?.busy || activePlan?.unconfirmed || planInvalid || !actualProvider || (selected && !currentDetail)) return;
@@ -501,6 +503,8 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
               const observed = resolveChatModel(catalog?.models.models ?? [], nextModel);
               setModelSurface(observed?.nativeSurface ?? (nextModel === model ? modelSurface : undefined));
               setModel(nextModel); setEffort(nextEffort); setModelEdited(true);
+              if (actualProvider === 'ollama' && observed && nextModel !== model)
+                void mutate({ action: 'rememberOllamaModel', model: nextModel }).catch(error => setError((error as Error).message));
             }} refresh={async () => { await mutate({ action: 'refreshModels', provider: actualProvider }); await refreshBootstrap(); }}
               requestEfforts={async model => { await mutate({ action: 'refreshModels', provider: actualProvider, model }); await refreshBootstrap(); }} loadingEfforts={catalog?.models.state === 'pending'} />
             {verifyModelSurface && <small role="status">This previously observed choice will be checked in the browser.</small>}

@@ -168,6 +168,11 @@ export function scheduleApiInput(entry: InputEntry): void {
  * an HTTP response stream cannot accept extra input while it is being generated. */
 export async function steerApiInput(entry: InputEntry): Promise<void> {
   scheduleApiInput(entry);
+  if (entry.chatProvider === 'ollama' && entry.steerReady && entry.steerTurnId) {
+    const active = [...controllers.values()].find(item => item.sessionId === entry.sessionId &&
+      item.turnId === entry.steerTurnId && !item.controller.signal.aborted);
+    active?.interruptInference?.(entry);
+  }
 }
 
 /** Manual compaction joins the same session queue. A live task consumes its
@@ -450,8 +455,10 @@ async function perform(entry: InputEntry): Promise<void> {
           turnId: turn.turnId, progressId, message: { text, chars, truncated: chars > text.length } })).then(() => notifyChanged(turn.sessionId));
         void painting.catch(error => controller.abort(error));
       };
+      let inference: AbortController | null = null;
       const complete = () => provider.complete({ model: model.id, sessionId: turn.conversationId,
-        messages: requestMessages, inputModalities: model.inputModalities, tools: declarations, maxCompletionTokens: output, signal: controller.signal,
+        messages: requestMessages, inputModalities: model.inputModalities, tools: declarations, maxCompletionTokens: output,
+        signal: inference ? AbortSignal.any([controller.signal, inference.signal]) : controller.signal,
         reasoningEffort: reasoning, onAccepted: async () => {
           if (dispatchedAt) logInfo(`api timing input=${entry.id} round=${round} header_wait_ms=${Date.now() - dispatchedAt}`);
           await firstAccepted(); active.activity = { phase: 'responding', since: Date.now() }; notifyChanged(turn.sessionId);
@@ -462,6 +469,10 @@ async function perform(entry: InputEntry): Promise<void> {
               'Task resumed in the same chat from the saved handoff.',{state:'resumed',beforeTokens:checkpoint.beforeTokens,afterTokens:checkpoint.afterTokens,
                 ...(checkpoint.summary?{summary:{text:checkpoint.summary,chars:checkpoint.summary.length,truncated:false}}:{})});
           }
+          // A direction can be queued while the initial Send receipt is being
+          // committed. Recheck it before consuming the response stream.
+          if (provider.id === 'ollama' && inference && await pendingDirection())
+            inference.abort(new Error('Direction updated'));
         }, onText: paint,
         ...(provider.id === 'ollama' ? { onThinking: (addition: string) => {
           thinkingText += addition;
@@ -491,13 +502,44 @@ async function perform(entry: InputEntry): Promise<void> {
       };
       for (let attempt = 0; ; attempt++) {
         controller.signal.throwIfAborted();
-        try { thinkingText = ''; lastThinkingAt = 0; response = await complete(); publishThinking(); noteFreeRequests(); break; }
+        try {
+          thinkingText = ''; lastThinkingAt = 0;
+          inference = provider.id === 'ollama' ? new AbortController() : null;
+          const request = inference;
+          if (request) {
+            // An accepted, durable Steer for this exact question can preempt
+            // inference; partially streamed tool proposals never dispatch.
+            active.interruptInference = row => {
+              if (accepted && row.sessionId === turn.sessionId && row.conversationId === turn.conversationId &&
+                  row.state === 'queued' && !row.owner && row.steerReady && row.steerTurnId === turn.turnId &&
+                  row.directTurn?.questionId === turn.messageId && row.dueAt <= Date.now() && !row.cancelledByUser)
+                request.abort(new Error('Direction updated'));
+            };
+            if (accepted && await yieldToDirection()) {
+              delete active.interruptInference;
+              return;
+            }
+          }
+          try { response = await complete(); }
+          finally { delete active.interruptInference; }
+          publishThinking(); noteFreeRequests(); break;
+        }
         catch (error) {
+          delete active.interruptInference;
           publishThinking();
           noteFreeRequests();
           controller.signal.throwIfAborted();
           // Storage/receipt failures and tool execution never enter an inference retry.
           if (accepted && await yieldToDirection()) return;
+          if (inference?.signal.aborted) {
+            // The user may cancel the queued direction after the stream was
+            // interrupted. Preserve partial visible text and retry inference
+            // from the durable thread, not any previously dispatched tool.
+            clearPaintTimer(); await painting;
+            if (displayed) await upsertMessageEvent(turn.sessionId, assistantRow(displayed, answerId, messageId, turn.turnId, model.id, false));
+            displayed = ''; answerId = randomUUID(); paintedAt = 0;
+            continue;
+          }
           if(getConfig().compaction.auto && error instanceof ApiError && error.code==='CONTEXT_LIMIT' && contextRecoveries++<2){
             clearPaintTimer();await painting;
             if(accepted && displayed)await upsertMessageEvent(turn.sessionId,assistantRow(displayed,answerId,messageId,turn.turnId,model.id,false));

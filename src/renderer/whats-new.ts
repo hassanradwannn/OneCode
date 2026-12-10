@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.10': {
+    lead: () => 'Fresh-chat cron jobs, faster local steering and more predictable Ollama memory usage.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Interrupt local inference', text: () => 'Steer an active local response without manually stopping the chat.' },
+      { icon: 'i-pulse', title: () => 'Remember and switch models', text: () => 'New chats remember your last local model; switching inference verifies previous model eviction.' },
+      { icon: 'i-clock', title: () => 'Fresh-chat cron jobs', text: () => 'Schedule separate chats with an independent provider, model and reasoning effort.' }
+    ]
+  },
   '1.6.9': {
     lead: () => 'More reliable steering and tool execution, with less repeated model context.',
     highlights: [

@@ -22,6 +22,8 @@ export interface ActiveApiTurn {
   deliveryPending?: boolean;
   compactionRequested?: boolean;
   compactionOnly?: boolean;
+  /** Inference-only cancellation; never abort a running tool or the task owner. */
+  interruptInference?: (entry: import('../session/input.js').InputEntry) => void;
 }
 export const apiTurns = new Map<string, ActiveApiTurn>();
 export function apiTurnStatus(sessionId: string, turnId: string | null): 'running' | 'stopping' | null {

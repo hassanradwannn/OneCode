@@ -32,6 +32,7 @@ export function currentModelChoiceLabel(provider?: import('./chat-provider.js').
   return provider === 'claude' ? 'Current model' : 'Automatic';
 }
 export function currentEffortChoiceLabel(provider?: import('./chat-provider.js').ChatProvider): string {
+  if (provider === 'ollama') return 'Model default';
   return provider === 'claude' ? 'Current effort' : provider === 'openrouter' ? 'Provider default' : 'Automatic';
 }
 /** Native label identifiers are opaque; syntax alone never proves account availability. */
@@ -108,6 +109,8 @@ export type ChatModelCatalog = {
   requestedAt: number | null;
   observedAt: number | null;
   models: ChatModelOption[];
+  /** Last deliberately chosen local model, only published when currently detected. */
+  preferredModel?: string;
   /** Request progress is not an account observation and never grants Send permission. */
   waiting?: string;
   error?: string;

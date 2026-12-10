@@ -1930,6 +1930,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return requestSessionFinishGoal(id, expectedTurnId);
   });
   handle('chatModels:get', async payload => getChatModels(z.enum(CHAT_PROVIDERS).optional().parse(payload)));
+  handle('chatModels:rememberOllama', async payload => {
+    const model = z.string().min(1).max(200).parse(payload);
+    await (await import('./ollama/catalog.js')).rememberOllamaModel(model);
+    return true;
+  });
   handle('browser:preferences', async (payload) => requestBrowserPreferences(payload));
   handle('chatModels:request', async payload => {
     const parsed = z.union([z.enum(CHAT_PROVIDERS), z.object({ provider: z.enum(CHAT_PROVIDERS).optional(),
@@ -1988,6 +1993,18 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return accepted;
   });
   handle('schedules:list', async () => chatScheduler.list());
+  handle('schedules:createCron', async payload => {
+    if (getConfig().readOnly) throw new Error('Read-only mode prevents creating schedules.');
+    const draft = z.object({ key: z.string().uuid(), sourceSessionId: z.string().min(8).max(64),
+      title: z.string().trim().min(1).max(160), message: z.string().trim().min(1).max(16000), cron: z.string().trim().min(1).max(120),
+      runProvider: z.enum(CHAT_PROVIDERS), model: z.string().min(1).max(200),
+      reasoningEffort: z.enum(REASONING_EFFORTS).nullable(), modelSurface: z.enum(['chat', 'work']).optional() }).strict().parse(payload);
+    const session = await getSession(draft.sourceSessionId);
+    const provider = chatProviderForStoredConversation(session?.conversationId);
+    if (!session?.conversationId || !provider) throw new Error('Choose a bound source chat.');
+    const { sourceSessionId, ...job } = draft;
+    return chatScheduler.create({ sessionId: sourceSessionId, provider }, job);
+  });
   handle('schedules:cancel', async payload => chatScheduler.change(z.object({ id: z.string().uuid() }).strict().parse(payload).id, { enabled: false }));
   handle('sessions:outbox', async () => (await listInputs()).filter((row) => row.purpose !== 'decision'));
   handle('sessions:reorderInputs', async (payload) => {

@@ -1,4 +1,4 @@
-import type { ChatSchedule } from '../shared/chat-schedules.js';
+import type { ChatSchedule, CronJobDraft } from '../shared/chat-schedules.js';
 import type { WorkspaceTerminalEvent, WorkspaceTerminalInfo } from '../shared/workspace-terminal.js';
 import type { RemoteStatus } from '../shared/remote.js';
 import type { TailscaleSetupStep } from '../shared/tailscale-setup.js';
@@ -406,6 +406,7 @@ const api = {
   releaseSessionFinish: (id: string, expectedTurnId: string) => call<SessionControlsView>('sessions:releaseFinish', { id, expectedTurnId }),
   generateFinishGoal: (id: string, expectedTurnId: string) => call<string>('sessions:generateFinishGoal', { id, expectedTurnId }),
   getChatModels: (provider?: import('../shared/chat-provider.js').ChatProvider) => call<ChatModelCatalog>('chatModels:get', provider),
+  rememberOllamaModel: (model: string) => call<boolean>('chatModels:rememberOllama', model),
   browserPreferences: (patch: Partial<BrowserPreferences> = {}) => call<BrowserPreferences>('browser:preferences', patch),
   companionDiagnostics: () => call<CompanionDiagnostics | null>('bridge:diagnostics'),
   requestChatModels: (provider?: import('../shared/chat-provider.js').ChatProvider, model?: string) =>
@@ -441,6 +442,7 @@ const api = {
   remoteRevoke: (id: string) => call<RemoteStatus>('remote:revoke', id),
   retryInputBrowser: (id: string) => call<InputEntry | null>('sessions:retryBrowser', { id }),
   listSchedules: () => call<ChatSchedule[]>('schedules:list'),
+  createCronJob: (draft: CronJobDraft) => call<ChatSchedule>('schedules:createCron', draft),
   cancelSchedule: (id: string) => call<ChatSchedule>('schedules:cancel', { id }),
   listInputs: () => call<InputEntry[]>('sessions:outbox'),
   listPausedHelpers: () => call<Array<{ id: string; sourceSessionId: string }>>('sessions:pausedHelpers'),

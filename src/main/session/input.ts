@@ -1024,10 +1024,12 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     const input = inputArgs.parse(raw);
     if (input.modelSurface && !input.model) throw new Error('A native model surface requires an explicit model');
     const requestedMode = input.mode;
-    if (scheduleId !== undefined && (!z.string().uuid().safeParse(scheduleId).success || !input.sessionId ||
-        input.mode !== 'after-turn' || finishOwner || input.delivery || input.attachmentDelivery || input.steerTurnId ||
+    const calendarOpening = scheduleId !== undefined && input.sessionId === null;
+    if (scheduleId !== undefined && (!z.string().uuid().safeParse(scheduleId).success ||
+        (calendarOpening ? input.mode !== 'auto' : input.mode !== 'after-turn') ||
+        finishOwner || input.delivery || input.attachmentDelivery || input.steerTurnId ||
         input.images?.length || input.attachments?.length || input.stages?.length || input.automation || input.objective))
-      throw new Error('Scheduled input requires an existing chat and a native after-turn message');
+      throw new Error('Scheduled input requires an ordinary after-turn message or a verified calendar opening');
     if (input.stages !== undefined && JSON.stringify([input.text, ...input.stages]).length > 12000)
       throw new Error('Keep the complete plan below 12,000 characters');
     const current = await load();
@@ -1045,7 +1047,8 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
         chatProviderForConversation(immediateSteerConversation) !== 'chatgpt' || !input.steerTurnId ||
         finishOwner || scheduleId || await conversationWasSuperseded(immediateSteerConversation)))
       throw new Error('The provider chat changed before Steer could be queued.');
-    if (scheduleId && (!requestedSession?.conversationId || requestedSession.origin?.kind === 'worker'))
+    if (calendarOpening) await (await import('../cron-admission.js')).verifyCalendarOpening(scheduleId!, input);
+    else if (scheduleId && (!requestedSession?.conversationId || requestedSession.origin?.kind === 'worker'))
       throw new Error('Scheduled input requires a bound normal chat');
     if (input.provider && requestedSession?.conversationId && chatProviderForConversation(requestedSession.conversationId) !== input.provider)
       throw new Error('An existing chat keeps its provider');

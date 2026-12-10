@@ -42,6 +42,7 @@ export const remoteActionSchema = z.discriminatedUnion('action', [send,
     expectedTurnId: z.string().min(1).max(256).nullable() }).strict(),
   z.object({ action: z.literal('refreshModels'), id: z.string().uuid(), provider: z.enum(CHAT_PROVIDERS),
     model: z.string().min(1).max(200).regex(/^[^\u0000-\u001f\u007f]+$/).optional() }).strict(),
+  z.object({ action: z.literal('rememberOllamaModel'), id: z.string().uuid(), model: z.string().min(1).max(200) }).strict(),
   z.object({ action: z.literal('preferences'), id: z.string().uuid(), expectedRevision: z.string().regex(/^[0-9a-f]{64}$/), changes: z.unknown() }).strict()
 ]);
 export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Promise<unknown> {
@@ -58,6 +59,10 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   if (body.action === 'cancelSchedule') return chatScheduler.change(body.scheduleId, { enabled: false });
   if (body.action === 'cancelPlan') return { cancelled: cancelTaskRequest(body.requestId) };
   if (body.action === 'preferences') return saveRemotePreferences({ expectedRevision: body.expectedRevision, changes: body.changes });
+  if (body.action === 'rememberOllamaModel') {
+    await (await import('../ollama/catalog.js')).rememberOllamaModel(body.model);
+    return { remembered: true };
+  }
   if (body.action === 'refreshModels') return body.model === undefined ? startChatModelDiscovery(true, body.provider)
     : startChatModelDiscovery(true, body.provider, body.model);
   if (body.action === 'cancel') return { cancelled: await cancelDesktopInput(body.inputId) };

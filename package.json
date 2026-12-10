@@ -1,7 +1,7 @@
 {
   "name": "onecode",
-  "version": "1.6.9",
-  "shortVersionWindows": "1.6.9.0",
+  "version": "1.6.10",
+  "shortVersionWindows": "1.6.10.0",
   "description": "Desktop workspace for AI providers with local MCP tools, managed chats and parallel agents.",
   "license": "MIT",
   "author": "OneCode contributors",
@@ -56,6 +56,7 @@
     "test:kill": "node scripts/kill-stray-vitest.mjs",
     "test:build-channel": "node scripts/verify-build-channel.mjs",
     "release:hotfix": "node scripts/write-hotfix-package.mjs",
+    "release:review": "node scripts/review-release.mjs",
     "release:hotfix:linux": "node scripts/write-linux-hotfix-package.mjs",
     "release:prepare:linux": "node scripts/prepare-linux-release.mjs"
   },

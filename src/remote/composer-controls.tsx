@@ -77,7 +77,7 @@ export function ModelMenu({ models, catalog, model, effort, disabled, provider, 
         {effortUnavailable ? <p className="hint">This model no longer offers the saved effort. Choose an available level or Provider default.</p>
           : selected?.effortHints?.[effort as ReasoningEffort] && <p className="hint model-effort-hint">{selected.effortHints[effort as ReasoningEffort]}</p>}
         <button type="button" className="effort-default" data-effort="" aria-pressed={!effort} disabled={disabled}
-          onClick={() => choose(selected!.id, '')}>{provider === 'claude' || provider === 'openrouter' ? currentEffortChoiceLabel(provider) : 'Automatic effort'}</button>
+          onClick={() => choose(selected!.id, '')}>{provider === 'claude' || provider === 'openrouter' || provider === 'ollama' ? currentEffortChoiceLabel(provider) : 'Automatic effort'}</button>
       </div>}
     </div>
   </details>;

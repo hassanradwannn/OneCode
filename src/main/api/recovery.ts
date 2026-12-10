@@ -35,6 +35,7 @@ export function apiFailureDescription(error: unknown): string {
     MODEL_UNAVAILABLE: 'The selected model is unavailable.',
     OLLAMA_DISABLED: 'Ollama is disabled. Enable it in Models & providers.',
     OLLAMA_ENDPOINT_INVALID: 'The local Ollama port is invalid.',
+    OLLAMA_RESIDENCY_UNVERIFIED: 'Ollama could not confirm the previous model was unloaded. No new inference was started. Check the running models in Ollama before retrying.',
     MODEL_FILE_UNAVAILABLE: 'This local model cannot accept PDF directly. Extract its text or attach supported text or images.',
     MODEL_IMAGE_UNAVAILABLE: 'The selected model does not advertise vision. Choose an image-capable model for this chat.',
     MODEL_AUDIO_UNAVAILABLE: 'The selected model does not advertise audio input. Choose an audio-capable model for this chat.',

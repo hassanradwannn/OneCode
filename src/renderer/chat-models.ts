@@ -43,7 +43,7 @@ let discovery: Promise<void> | null = null;
 let discoveryModel: string | undefined;
 let catalogSubscribed = false;
 type ObservedSelection = { model: string; reasoningEffort?: ReasoningEffort; observedAt: number; modelSurface?: NativeModelSurface };
-let composerContext: { scope: string | null; observation: ObservedSelection | null; edited: boolean; automatic?: boolean; affinity?: ChatModelAffinity } | null = null;
+let composerContext: { scope: string | null; observation: ObservedSelection | null; edited: boolean; automatic?: boolean; affinity?: ChatModelAffinity; localModel?: string; localEffort?: string } | null = null;
 let ordinaryDefaults: { model: string; reasoningEffort: string; affinity?: ChatModelAffinity } = { model: '', reasoningEffort: '' };
 /**
  * Automatic: send with whatever model Gemini already has selected, switching nothing.
@@ -132,6 +132,11 @@ function rememberComposerModel(model: string, changed = true): void {
   composerContext.edited = true;
   if (model) composerContext.automatic = false;
   composerContext.affinity = model && surface ? { provider: activeProvider, model, surface } : undefined;
+  if (activeProvider === 'ollama' && catalog.models.some(choice => choice.id === model)) {
+    composerContext.localModel = model;
+    composerContext.localEffort = changed ? '' : $<HTMLSelectElement>('composerReasoning').value;
+    if (changed) void window.api.rememberOllamaModel(model).catch(() => undefined);
+  }
 }
 
 /**
@@ -144,9 +149,19 @@ export function chatModelName(model: string, reasoningEffort: string | undefined
 }
 
 function paintComposerContext(): void {
-  if (!composerContext || composerContext.edited) return;
+  if (!composerContext && activeProvider === 'ollama') {
+    paintPair('composerModel', 'composerReasoning', catalog.preferredModel ?? ordinaryDefaults.model,
+      catalog.preferredModel ? '' : ordinaryDefaults.reasoningEffort);
+    return;
+  }
+  if (!composerContext || composerContext.edited) {
+    if (activeProvider === 'ollama' && composerContext?.localModel)
+      paintPair('composerModel', 'composerReasoning', composerContext.localModel, composerContext.localEffort ?? '');
+    return;
+  }
   if (composerContext.scope === null) {
-    paintPair('composerModel', 'composerReasoning', ordinaryDefaults.model, ordinaryDefaults.reasoningEffort);
+    const preferred = activeProvider === 'ollama' ? catalog.preferredModel : undefined;
+    paintPair('composerModel', 'composerReasoning', preferred ?? ordinaryDefaults.model, preferred ? '' : ordinaryDefaults.reasoningEffort);
     return;
   }
   const observed = composerContext.observation;
@@ -159,7 +174,7 @@ function paintComposerContext(): void {
   const match = observed && observedModel(observed.model);
   // An unknown session model must not inherit the previous chat's valid Send choice.
   paintPair('composerModel', 'composerReasoning', match?.id ?? observed?.model ?? 'not-observed',
-    observed?.reasoningEffort ?? (activeProvider === 'openrouter' || match && !match.efforts.length ? '' : 'not-observed'));
+    observed?.reasoningEffort ?? (activeProvider === 'openrouter' || activeProvider === 'ollama' || match && !match.efforts.length ? '' : 'not-observed'));
 }
 
 /** Scope comes from the caller's session + selection generation; no browser mutation.
@@ -181,7 +196,10 @@ export function applyComposerSessionModel(scope: string | null, observation: Obs
     }
     composerContext = { scope, observation, edited: Boolean(carried), ...(carried ? { automatic: carried.automatic,
       ...(!carried.automatic && carried.modelSurface ? { affinity: { provider: activeProvider, model: carried.model, surface: carried.modelSurface } } : {}) } : {}) };
-    if (carried) paintPair('composerModel', 'composerReasoning', carried.automatic ? '' : carried.model, carried.automatic ? '' : carried.effort);
+    if (carried) {
+      if (activeProvider === 'ollama') { composerContext.localModel = carried.model; composerContext.localEffort = carried.effort; }
+      paintPair('composerModel', 'composerReasoning', carried.automatic ? '' : carried.model, carried.automatic ? '' : carried.effort);
+    }
   } else if (observation && (!composerContext.observation || observation.observedAt >= composerContext.observation.observedAt)) {
     composerContext.observation = observation;
   }
@@ -190,6 +208,7 @@ export function applyComposerSessionModel(scope: string | null, observation: Obs
     composerContext.automatic = inputSelection.model === null || inputSelection.model === 'gemini-current';
     composerContext.affinity = !composerContext.automatic && inputSelection.model && inputSelection.modelSurface
       ? { provider: activeProvider, model: inputSelection.model, surface: inputSelection.modelSurface } : undefined;
+    if (activeProvider === 'ollama') { composerContext.localModel = inputSelection.model ?? ''; composerContext.localEffort = inputSelection.reasoningEffort ?? ''; }
     paintPair('composerModel', 'composerReasoning', composerContext.automatic ? '' : inputSelection.model ?? '',
       composerContext.automatic ? '' : inputSelection.reasoningEffort ?? '');
   }
@@ -491,12 +510,17 @@ function paintComposerChoices(): void {
     if (subtitle) ui(subtitle, 'textContent', () => t("Sent without choosing a model"));
     return;
   }
-  if (title) ui(title, 'textContent', () => (!supported.length || activeProvider === 'claude') && !effort.value
+  if (title) ui(title, 'textContent', () => (!supported.length || activeProvider === 'claude' || activeProvider === 'ollama') && !effort.value
     ? currentEffortLabel() : current < 0 ? t('Previous selection unavailable') : effortLabel(effort.value));
   const selectedLabel = distinctModelChoices(choices).find(choice => choice.id === selected.value)?.label;
   if (subtitle) ui(subtitle, 'textContent', () => typeof selectedLabel === 'function' ? selectedLabel() : selectedLabel ?? t('Select model'));
   const choice = choices.find(choice => choice.id === selected.value);
   const control = nativeReasoningControl(choice, activeProvider);
+  if (activeProvider === 'ollama' && !choice) {
+    powers.hidden = true;
+    if (title) ui(title, 'textContent', () => t('Local models'));
+    return;
+  }
   if (!control && choice && activeProvider === 'claude') {
     powers.hidden = true;
     if (title) ui(title, 'textContent', () => t('Model'));
@@ -513,8 +537,8 @@ function paintComposerChoices(): void {
   };
   paintHint(); powers.append(hint);
   const choose = (power: ReasoningEffort | string): void => {
-    rememberComposerModel(selected.value, false);
     effort.value = power;
+    rememberComposerModel(selected.value, false);
     powers.querySelector('[data-effort=""]')?.setAttribute('aria-pressed', String(!power));
     paintHint();
     if (title) ui(title, 'textContent', () => control?.label ?? (power ? effortLabel(power) : currentEffortLabel()));
@@ -899,7 +923,7 @@ export function initChatModels(onPaint?: () => void): void {
       const provider = modelId === 'composerModel' ? activeProvider : settingsProvider;
       const choices = modelId === 'composerModel' ? catalog : catalogs[settingsProvider] ?? (settingsProvider === activeProvider ? catalog : undefined);
       const supported = choices?.models.find(item => item.id === model.value)?.efforts ?? [];
-      const nextEffort = provider === 'claude' || provider === 'openrouter' ? '' : allowEmpty
+      const nextEffort = provider === 'claude' || provider === 'openrouter' || provider === 'ollama' ? '' : allowEmpty
         ? supported.includes(effort.value as ReasoningEffort) ? effort.value : ''
         : model.value ? supported.includes('high') ? 'high' : supported[0] ?? '' : '';
       paintPair(modelId, effortId, model.value, nextEffort, allowEmpty);

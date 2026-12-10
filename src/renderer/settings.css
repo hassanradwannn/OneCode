@@ -253,6 +253,10 @@
 .settings-advanced > .worktree-cleanup-section { padding: 0 16px 14px; }
 .settings-advanced .worktree-cleanup-section .settings-section-head { margin-top: 14px; }
 .settings-schedule-list { padding: 4px 16px; }
+.settings-cron-form { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.settings-cron-form select, .settings-cron-form input, .settings-cron-form textarea { width: min(100%, 340px); min-width: 0; }
+.settings-cron-form textarea { resize: vertical; }
+.settings-cron-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding: 8px 0; }
 .automation-content #swarmList + .step-actions { justify-content: flex-end; margin: 0; padding: 12px 0 4px; border-top: 1px solid var(--line); }
 /* Retained worker checkouts are a separate Settings group, not scrollable agent cards.
    Every row shares the same content edge, spacing and divider as the other settings. */

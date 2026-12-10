@@ -726,6 +726,14 @@ export function truncatedOutput(output: ExecCommandToolOutput, maxTokens: number
 }
 
 /** `ExecCommandToolOutput::response_text` — exactly what the model is handed. */
+export function execResultStatus(output: ExecCommandToolOutput): 'running' | 'completed' | 'expected_nonzero' | 'process_failed' | 'outcome_unknown' {
+  if (output.terminalOutputCheckpointed) return 'outcome_unknown';
+  if (output.processId !== null) return 'running';
+  if (output.exitCode === null) return 'outcome_unknown';
+  if (output.exitCode === 0) return 'completed';
+  return output.benignExit ? 'expected_nonzero' : 'process_failed';
+}
+
 export function execCommandResponseText(output: ExecCommandToolOutput): string {
   const sections: string[] = [];
   if (output.chunkId !== '') sections.push(`Chunk ID: ${output.chunkId}`);
@@ -733,6 +741,7 @@ export function execCommandResponseText(output: ExecCommandToolOutput): string {
   if (output.exitCode !== null) sections.push(`Process exited with code ${output.exitCode}`);
   if (output.processId !== null) sections.push(`Process running with session ID ${output.processId}`);
   if (output.completedSessionId !== undefined) sections.push(`Completed session ID: ${output.completedSessionId}`);
+  if (execResultStatus(output) === 'outcome_unknown') sections.push('Process outcome is unknown; inspect retained evidence before deciding what remains. Do not automatically rerun an uncertain mutation.');
   if (output.replayed) sections.push('Retained output (already completed; command was not run again):');
   if (output.terminalStoragePending) sections.push('Warning: completed terminal output is still held in memory because durable storage failed. No command was rerun; retry this session read after storage is available.');
   if (output.terminalOutputInterrupted) sections.push('Warning: output streams stayed open past the close-wait limit. Captured bytes are retained, but the output is incomplete.');
@@ -749,6 +758,7 @@ export function execCommandStructuredOutput(output: ExecCommandToolOutput): Reco
   return {
     ...(output.chunkId === '' ? {} : { chunk_id: output.chunkId }),
     wall_time_seconds: output.wallTimeMs / 1000,
+    process_status: execResultStatus(output),
     ...(output.exitCode === null ? {} : { exit_code: output.exitCode }),
     ...(output.processId === null ? {} : { session_id: output.processId }),
     ...(output.completedSessionId === undefined ? {} : { completed_session_id: output.completedSessionId }),

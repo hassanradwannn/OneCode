@@ -161,13 +161,17 @@ export async function sendDesktopInput(input: InputArgs, scheduleId?: string, im
   const selected = input.provider ?? chatProviderForConversation(existing?.conversationId,
     getConfig().ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
   const api = apiProvider(selected);
+  if ((selected === 'ollama' || selected === 'openrouter') && !api)
+    throw new Error('The selected API provider is unavailable.');
   if (api) {
     if (input.mode === 'finish' || input.delivery ||
-        input.attachmentDelivery || input.stages?.length || scheduleId)
-      throw new Error('API chats support messages with attachments through Send or After this turn. Scheduled sends, Inject now and Goal stages require a browser chat.');
-    // Steer is applied at the next model/tool boundary; explicit Queue waits for task completion.
+        input.attachmentDelivery || input.stages?.length || (scheduleId && (input.sessionId !== null || !input.model)))
+      throw new Error('API chats support Send and After this turn. Scheduled API messages require a fresh chat with a saved model. Inject now and Goal stages require a browser chat.');
+    // Ollama can preempt inference; tool work settles before a Steer. Explicit
+    // Queue still waits for task completion.
+    const localCatalog = selected === 'ollama' ? (await import('../ollama/catalog.js')).getOllamaModels() : null;
     const sendModel = input.model || (existing?.conversationId
-      ? existing.selectedModel?.model : null) || api.defaultModel.id;
+      ? existing.selectedModel?.model : localCatalog?.preferredModel) || api.defaultModel.id;
     if (selected === 'ollama' && (!getConfig().ui.ollama?.enabled || !sendModel))
       throw new Error('Enable Ollama and select a detected local model in Models & providers.');
     const knownModel = api.cachedModel?.(sendModel) ?? (sendModel === api.defaultModel.id ? api.defaultModel : undefined);
@@ -176,8 +180,11 @@ export async function sendDesktopInput(input: InputArgs, scheduleId?: string, im
       catch (error) { throw new Error(apiFailureDescription(error)); }
     }
     const safeInput: InputArgs = { ...input, model: sendModel };
-    const entry = await enqueueInput(safeInput);
+    const entry = await enqueueInput(safeInput, undefined, scheduleId);
     if (entry.state === 'queued') await steerApiInput(entry);
+    if (selected === 'ollama' && knownModel && !scheduleId && !entry.apiWorker && (!entry.purpose || entry.purpose === 'user')) {
+      await (await import('../ollama/catalog.js')).rememberOllamaModel(sendModel).catch(() => undefined);
+    }
     return entry;
   }
   if (input.mode === 'finish' || starting.has(input.id)) return enqueueInput(input, undefined, scheduleId, immediateSteerConversation);
