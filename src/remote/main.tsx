@@ -1,4 +1,4 @@
-import type { ChatSchedule } from '../shared/chat-schedules.js';
+import { scheduleCadence, type ChatSchedule } from '../shared/chat-schedules.js';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { RemoteBootstrap, RemotePreferences, RemoteSession, RemoteSessionDetail, RemoteSessionList } from '../shared/remote.js';
@@ -40,13 +40,13 @@ function ScheduledChecks() {
   }, []);
   return <section><h2>Scheduled checks and cron jobs</h2><p className="muted">Interval checks repeat in an existing chat; cron jobs start a fresh chat each time. Create jobs from Cron jobs in the Desktop sidebar or ask the agent. Keep OneCode running, the PC awake and the provider available.</p>
     {error && <p role="alert">{error}</p>}{!rows.length && <p>No scheduled checks.</p>}
-    {rows.map(row => <div className="setting" key={row.id}><span>{row.title}<small>{chatProviderLabel(row.runProvider ?? row.provider)} · {row.cron ? 'Cron: ' + row.cron + ' · Fresh chat' : row.intervalMinutes + ' min'} · {row.enabled ? new Date(row.nextRunAt).toLocaleString() : 'Cancelled'}</small>
+    {rows.map(row => <div className="setting" key={row.id}><span>{row.title}<small>{chatProviderLabel(row.runProvider ?? row.provider)} · {scheduleCadence(row)} · {row.enabled ? new Date(row.nextRunAt).toLocaleString() : 'Paused'}</small>
       {row.cron && <small>{row.model} · {row.reasoningEffort ?? 'Model default'}</small>}
       <small>{row.lastError || row.runs.at(-1)?.detail || (row.runs.length ? `Last scheduled message: ${row.runs.at(-1)!.state}` : '')}</small><small>{row.message}</small></span>
       {row.enabled && <button disabled={cancelling === row.id} onClick={async () => { setCancelling(row.id); try {
         const changed = await action<ChatSchedule>({action:'cancelSchedule',id:crypto.randomUUID(),scheduleId:row.id});
         setRows(rows => rows.map(item => item.id === changed.id ? changed : item));
-      } catch (error) { setError((error as Error).message); } finally { setCancelling(null); } }}>Cancel schedule</button>}</div>)}
+      } catch (error) { setError((error as Error).message); } finally { setCancelling(null); } }}>Pause</button>}</div>)}
     <p className="muted">A queued or sent message is not proof the check succeeded.</p></section>;
 }
 

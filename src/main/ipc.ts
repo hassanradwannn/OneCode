@@ -1995,17 +1995,22 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('schedules:list', async () => chatScheduler.list());
   handle('schedules:createCron', async payload => {
     if (getConfig().readOnly) throw new Error('Read-only mode prevents creating schedules.');
-    const draft = z.object({ key: z.string().uuid(), sourceSessionId: z.string().min(8).max(64),
+    const draft = z.object({ key: z.string().uuid(), sourceSessionId: z.string().min(8).max(64).optional(),
+      sourceProjectId: z.string().uuid().optional(),
       title: z.string().trim().min(1).max(160), message: z.string().trim().min(1).max(16000), cron: z.string().trim().min(1).max(120),
       runProvider: z.enum(CHAT_PROVIDERS), model: z.string().min(1).max(200),
-      reasoningEffort: z.enum(REASONING_EFFORTS).nullable(), modelSurface: z.enum(['chat', 'work']).optional() }).strict().parse(payload);
-    const session = await getSession(draft.sourceSessionId);
+      reasoningEffort: z.enum(REASONING_EFFORTS).nullable(), modelSurface: z.enum(['chat', 'work']).optional() }).strict()
+      .refine(row => !!row.sourceSessionId !== !!row.sourceProjectId, 'Choose either a project or a source chat.').parse(payload);
+    const { sourceSessionId, sourceProjectId, ...job } = draft;
+    if (sourceProjectId) return chatScheduler.create({ sessionId: null, projectId: sourceProjectId, provider: job.runProvider }, job);
+    const session = sourceSessionId ? await getSession(sourceSessionId) : null;
     const provider = chatProviderForStoredConversation(session?.conversationId);
-    if (!session?.conversationId || !provider) throw new Error('Choose a bound source chat.');
-    const { sourceSessionId, ...job } = draft;
-    return chatScheduler.create({ sessionId: sourceSessionId, provider }, job);
+    if (!session?.conversationId || !provider) throw new Error('Choose an available source chat.');
+    return chatScheduler.create({ sessionId: session.id, provider }, job);
   });
   handle('schedules:cancel', async payload => chatScheduler.change(z.object({ id: z.string().uuid() }).strict().parse(payload).id, { enabled: false }));
+  handle('schedules:resume', async payload => chatScheduler.change(z.object({ id: z.string().uuid() }).strict().parse(payload).id, { enabled: true }));
+  handle('schedules:delete', async payload => chatScheduler.delete(z.object({ id: z.string().uuid() }).strict().parse(payload).id));
   handle('sessions:outbox', async () => (await listInputs()).filter((row) => row.purpose !== 'decision'));
   handle('sessions:reorderInputs', async (payload) => {
     const { sessionId, ids } = z.object({ sessionId: z.string().min(8).max(64), ids: z.array(z.string().uuid()).min(1).max(10000) }).parse(payload);

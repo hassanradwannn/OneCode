@@ -252,14 +252,44 @@
 .settings-advanced > .settings-surface { border: 0; border-top: 1px solid var(--line); border-radius: 0 0 var(--r-lg) var(--r-lg); }
 .settings-advanced > .worktree-cleanup-section { padding: 0 16px 14px; }
 .settings-advanced .worktree-cleanup-section .settings-section-head { margin-top: 14px; }
-.settings-schedule-list { padding: 4px 16px; }
-.settings-cron-form { padding: 12px 0; border-bottom: 1px solid var(--line); }
-.cron-jobs-panel .settings-schedule-list { overflow: visible; gap: 0; }
-.cron-jobs-panel .setting { flex-wrap: wrap; min-width: 0; }
-.cron-jobs-panel .setting-text { min-width: 0; overflow-wrap: anywhere; }
-.settings-cron-form select, .settings-cron-form input, .settings-cron-form textarea { width: min(100%, 340px); min-width: 0; }
-.settings-cron-form textarea { resize: vertical; }
-.settings-cron-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding: 8px 0; }
+.cron-jobs-head { flex-wrap: wrap; align-items: flex-end; }
+.cron-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.cron-jobs-head .cron-actions { margin-inline-start: auto; }
+.cron-list { display: grid; gap: 10px; padding-bottom: 20px; }
+.cron-list-heading { margin: 14px 0 0; font-size: 1rem; }
+.cron-job, .cron-empty { padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); }
+.cron-empty { padding-block: 36px; text-align: center; }
+.cron-empty p { margin: 6px 0 0; color: var(--soft); }
+.cron-job-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.cron-job-summary { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.cron-job h3, .cron-job p { margin: 0; }
+.cron-job h3 { font-size: 1rem; }
+.cron-job-summary p { margin-top: 4px; }
+.cron-job details { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--soft); }
+.cron-job details > p { margin-top: 8px; }
+.cron-job summary { cursor: pointer; }
+.cron-job-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cron-hint { margin: 0; color: var(--soft); }
+.cron-status { margin: 0 0 10px; color: var(--red); overflow-wrap: anywhere; }
+.cron-job .cron-status { margin-top: 8px; }
+.cron-dialog { width: min(620px, calc(100vw - 32px)); }
+.cron-dialog .plugin-dialog-head h2 { margin: 0; font-size: 1.15rem; }
+.cron-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; padding: 18px 24px 22px; }
+.cron-span { grid-column: 1 / -1; }
+.cron-form label { display: grid; gap: 6px; min-width: 0; font-weight: 600; }
+.cron-form [hidden], .cron-status[hidden] { display: none; }
+.cron-form :is(input, select, textarea) { width: 100%; min-width: 0; min-height: 36px; padding: 7px 10px; border: 1px solid var(--edge); border-radius: var(--r-md); background: var(--sunk); color: var(--ink); font: inherit; font-weight: 400; }
+.cron-form textarea { resize: vertical; }
+.cron-form .cron-status { margin: 0; }
+.cron-model-actions { align-self: end; }
+#cronMoreChats { margin-top: 8px; }
+.cron-delete-dialog { max-width: 460px; }
+.cron-delete-body { padding: 16px 24px 20px; overflow-wrap: anywhere; }
+.cron-delete-body p { margin: 0 0 16px; }
+@media (max-width: 540px) {
+  .cron-form { grid-template-columns: minmax(0, 1fr); padding-inline: 16px; }
+  .cron-jobs-head .cron-actions { margin-inline-start: 0; }
+}
 .automation-content #swarmList + .step-actions { justify-content: flex-end; margin: 0; padding: 12px 0 4px; border-top: 1px solid var(--line); }
 /* Retained worker checkouts are a separate Settings group, not scrollable agent cards.
    Every row shares the same content edge, spacing and divider as the other settings. */

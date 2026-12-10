@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.12': {
+    lead: () => 'Set up and manage scheduled jobs in the Cron jobs sidebar.',
+    highlights: [
+      { icon: 'i-clock', title: () => 'Pick a schedule', text: () => 'Choose when a job repeats and which project or chat it uses.' },
+      { icon: 'i-steps', title: () => 'Manage your jobs', text: () => 'See upcoming runs and pause, resume or delete a job from the list.' }
+    ]
+  },
   '1.6.11': {
     lead: () => 'Open and manage cron jobs directly from the sidebar.',
     highlights: [

@@ -5,6 +5,13 @@ import { getConfig } from './config.js';
 import { getSession } from './session/store.js';
 import { readDurable } from './durable.js';
 import { conversationAccessRefusal } from './session/conversation-access.js';
+import { getProject, projectWorkspace } from './projects.js';
+
+export async function verifyCalendarProject(projectId: string): Promise<void> {
+  const project = await getProject(projectId);
+  if (!project || project.ungrouped) throw new Error('The scheduled project is unavailable.');
+  await projectWorkspace(projectId);
+}
 
 /** Check only a previously persisted calendar run. No implicit schedule creation,
  * credential minting, trust inheritance or modification of execution permissions. */
@@ -21,6 +28,13 @@ export async function verifyCalendarOpening(scheduleId: string, input: InputArgs
       input.modelSurface !== job.modelSurface || (input.projectId ?? null) !== (job.projectId ?? null) ||
       input.authoredSource !== 'none')
     throw new Error('Calendar opening does not match a saved pending run.');
+  if (getConfig().readOnly) throw new Error('Calendar job paused by Read-only mode.');
+  if (job.sessionId === null) {
+    if (!job.projectId) throw new Error('The scheduled project is unavailable.');
+    await verifyCalendarProject(job.projectId);
+    if (getConfig().readOnly) throw new Error('Calendar job paused by Read-only mode.');
+    return;
+  }
   const owner = await getSession(job.sessionId);
   if (getConfig().readOnly || !owner?.conversationId ||
       chatProviderForStoredConversation(owner.conversationId) !== job.provider ||

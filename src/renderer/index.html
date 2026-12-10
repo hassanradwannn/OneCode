@@ -393,13 +393,58 @@
           </div>
         </section>
         <section class="panel plugins-panel cron-jobs-panel" data-panel="cron-jobs" aria-labelledby="cronJobsTitle">
-          <div class="plugins-content settings-page-content automation-content">
-            <header class="plugin-page-head"><div><h1 id="cronJobsTitle">Cron jobs</h1><p>Schedule messages in fresh chats with your chosen provider, model and reasoning effort.</p></div></header>
-            <section class="settings-schedules" aria-labelledby="chatSchedulesTitle">
-              <header class="settings-section-head automation-section-head"><div><h2 id="chatSchedulesTitle">Scheduled checks and cron jobs</h2><p>Keep OneCode running, your computer awake, and the provider available.</p></div><button class="btn" id="refreshChatSchedules" type="button"><i class="ico ph ph-arrow-clockwise" aria-hidden="true"></i>Refresh</button></header>
-              <div class="settings-surface pane settings-schedule-list"><div id="chatSchedules" aria-live="polite"></div></div>
-            </section>
+          <div class="plugins-content settings-page-content">
+            <header class="plugin-page-head cron-jobs-head">
+              <div><h1 id="cronJobsTitle">Cron jobs</h1><p>Keep OneCode running, your computer awake, and the provider available.</p></div>
+              <div class="cron-actions">
+                <button class="btn" id="refreshChatSchedules" type="button"><i class="ico ph ph-arrow-clockwise" aria-hidden="true"></i>Refresh</button>
+                <button class="btn btn-solid is-primary" id="addCronJob" type="button"><i class="ico ph ph-plus" aria-hidden="true"></i>Add cron job</button>
+              </div>
+            </header>
+            <p id="cronListStatus" class="cron-status" role="status" hidden></p>
+            <p id="cronActionStatus" class="cron-status" role="alert" hidden></p>
+            <div id="chatSchedules" class="cron-list" aria-live="polite"></div>
           </div>
+          <dialog id="cronJobDialog" class="plugin-dialog cron-dialog" aria-labelledby="cronDialogTitle">
+            <header class="plugin-dialog-head"><h2 id="cronDialogTitle">Add cron job</h2></header>
+            <form id="cronJobForm" class="cron-form">
+              <label class="cron-span">Name<input id="cronName" type="text" maxlength="160" required autofocus></label>
+              <label>Source<select id="cronSourceKind"><option value="project">Project</option><option value="chat">Existing chat</option></select></label>
+              <label><span id="cronProjectLabel">Project</span><select id="cronProject" required></select></label>
+              <div id="cronChatField" class="cron-span" hidden>
+                <label>Source chat<select id="cronSourceChat"></select></label>
+                <button class="btn" id="cronMoreChats" type="button" hidden>Load older chats</button>
+              </div>
+              <p class="cron-span cron-hint" id="cronSourceStatus" role="status"></p>
+              <label>Repeat<select id="cronFrequency"><option value="daily">Daily</option><option value="weekdays">Weekdays</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="hourly">Hourly</option></select></label>
+              <label id="cronTimeField">Time<input id="cronTime" type="time" value="09:00" required></label>
+              <label id="cronMinuteField" hidden>Minute past the hour<input id="cronMinute" type="number" min="0" max="59" value="0"></label>
+              <label id="cronWeekdayField" hidden>Day of the week<select id="cronWeekday">
+                <option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option>
+                <option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option>
+              </select></label>
+              <label id="cronMonthDayField" hidden>Day of the month<input id="cronMonthDay" type="number" min="1" max="31" value="1"></label>
+              <p id="cronPreview" class="cron-span cron-hint" aria-live="polite"></p>
+              <label>Provider<select id="cronProvider"></select></label>
+              <label>Model<select id="cronModel" required></select></label>
+              <label>Reasoning effort<select id="cronEffort"></select></label>
+              <div class="cron-model-actions"><button class="btn" id="cronRefreshModels" type="button">Refresh models</button></div>
+              <p id="cronModelStatus" class="cron-span cron-hint" role="status" hidden></p>
+              <label class="cron-span">Message<textarea id="cronMessage" rows="4" maxlength="16000" required></textarea></label>
+              <p id="cronFormError" class="cron-span cron-status" role="alert" hidden></p>
+              <div class="cron-actions cron-span">
+                <button class="btn" id="closeCronJob" type="button">Cancel</button>
+                <button class="btn btn-solid is-primary" id="saveCronJob" type="submit">Create cron job</button>
+              </div>
+            </form>
+          </dialog>
+          <dialog id="deleteCronDialog" class="plugin-dialog cron-dialog cron-delete-dialog" aria-labelledby="deleteCronTitle">
+            <header class="plugin-dialog-head"><h2 id="deleteCronTitle">Delete scheduled job?</h2></header>
+            <div class="cron-delete-body">
+              <p id="deleteCronDescription"></p>
+              <div class="cron-actions"><button class="btn" id="keepCronJob" type="button" autofocus>Keep job</button><button class="btn btn-solid plugin-destructive" id="confirmDeleteCron" type="button">Delete job</button></div>
+            </div>
+          </dialog>
         </section>
         <section class="panel usage-panel" data-panel="usage">
           <div class="settings-page-content usage-content">
