@@ -18,6 +18,7 @@
  */
 
 import { admissionStream } from './admission-stream.js';
+import { normalizeCoreToolArguments } from './tool-guidance.js';
 import { noteConnectorUse } from '../connector-proof.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createInboundTiming, formatInboundTiming, requestIdFromHeader, withInboundRequestId } from './inbound.js';
@@ -535,7 +536,8 @@ export async function startMcpServer(getContext: () => ToolContext, kept: Partia
             request.signal.throwIfAborted();
             if (stopping || res.destroyed) throw new Error('Request closed');
             markIngress('admitted');
-            const body = { ...message, params: { ...message.params, arguments: authenticated.args } };
+            const body = { ...message, params: { ...message.params, arguments: route.id === 'core'
+              ? normalizeCoreToolArguments(message.params?.name, authenticated.args) : authenticated.args } };
             markIngress('dispatch');
             return await withMcpProvider(provider, () => withInboundRequestId(authenticated.evidence ? null : requestId, () => route.toolWebHandler.fetch(request, { ...options, parsedBody: body }), timing, publication, !selfTest && !tunnelProbe, authenticated.evidence));
           } catch (error) {
@@ -545,7 +547,7 @@ export async function startMcpServer(getContext: () => ToolContext, kept: Partia
             // Never log credentials, arguments or journal contents. A failed proof
             // read preserves the grant; reporting it as revoked hides recovery.
             logWarn(`${provider === 'chatgpt' ? 'ChatGPT' : 'Provider'} MCP admission refused${provider === 'claude' ? ' (claude)' : ''}: ${storage ? `session storage ${error.code}` :
-              error instanceof LocalBindingError ? `task authorization unavailable (${error.admissionReason})` : 'task authorization unavailable'}`);
+              error instanceof LocalBindingError ? `task authorization unavailable (${error.admissionReason}${error.receiptStage ? `; ${error.receiptStage}` : ''})` : 'task authorization unavailable'}`);
             const prefix = provider === 'claude' ? 'CLAUDE' : 'CHATGPT';
             const text = storage
               ? `${prefix}_SESSION_STORAGE_UNAVAILABLE: no local tool ran. ${error.message} The existing task grant is retained; this is a storage failure, not evidence of revoked authorization.`
@@ -579,7 +581,9 @@ export async function startMcpServer(getContext: () => ToolContext, kept: Partia
           try {
             markIngress('admission');
             const binding = await authenticateGeminiBinding(message.params?.arguments);
-            const body = { ...message, params: { ...message.params, arguments: stripGeminiRoutingArgs(message.params?.arguments) } };
+            const args = stripGeminiRoutingArgs(message.params?.arguments);
+            const body = { ...message, params: { ...message.params, arguments: route.id === 'core'
+              ? normalizeCoreToolArguments(message.params?.name, args) : args } };
             request.signal.throwIfAborted();
             if (stopping || res.destroyed) throw new Error('Request closed');
             markIngress('admitted');
@@ -613,7 +617,9 @@ export async function startMcpServer(getContext: () => ToolContext, kept: Partia
           }) }));
           return;
         }
-        dispatch(parsed.body);
+        dispatch(route.id === 'core' && message?.method === 'tools/call'
+          ? { ...message, params: { ...message.params, arguments: normalizeCoreToolArguments(message.params?.name, message.params?.arguments) } }
+          : parsed.body);
       });
       return;
     }

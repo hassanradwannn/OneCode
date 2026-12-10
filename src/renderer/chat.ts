@@ -3781,11 +3781,9 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
     }
     case 'progress': {
       if (event.progressId?.startsWith('api-thinking:')) {
-        const details = el('details', 'tool local-model-thinking');
-        const summary = el('summary', '', 'Local model reasoning');
-        const body = el('div', 'meta', event.message.text);
+        const body = el('div', 'meta local-model-thinking', event.message.text);
         body.style.whiteSpace = 'pre-wrap'; body.style.overflowWrap = 'anywhere';
-        details.append(summary, body); return details;
+        return body;
       }
       if (event.presentation) {
         const owner = context?.id ?? selectedId, generation = selectionGeneration;
@@ -6586,6 +6584,7 @@ function apiPendingInputStatus(entry: InputEntry): string | null {
   if (!activity && entry.steerTurnId && controlledUnfinishedTurnId === entry.steerTurnId) return t('Waiting for the current step to finish');
   if (activity?.phase === 'catalog') return t('Loading model information…');
   if (activity?.phase === 'requesting') {
+    if (entry.chatProvider === 'ollama') return 'Model loading…';
     const free = activity.freeRequests;
     return t('Waiting for provider acceptance…') +
       (free ? t(' {0} free requests left ({1} of {2} used)', [String(free.remaining), String(free.used), String(free.limit)]) : '');

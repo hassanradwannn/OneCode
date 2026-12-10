@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.8': {
+    lead: () => 'More reliable steering and tool execution, with less repeated model context.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Recover exact ChatGPT turns', text: () => 'Repeated steering reconciles the accepted native question without relaxing tool authorization.' },
+      { icon: 'i-pulse', title: () => 'Smarter tool guidance', text: () => 'Discover tools only when relevant, correct encoded arguments and stop stalled API tool loops. Local model reasoning appears inline.' }
+    ]
+  },
   '1.6.7': {
     lead: () => 'Run locally installed Ollama models with OneCode.',
     highlights: [

@@ -305,7 +305,7 @@ export function Transcript({ events, sessionId, conversationId, openRequestId }:
     const changes = answerTurn ? summarizeTurnChanges(changeCalls.get(answerTurn) ?? []) : [];
     const readDocuments = answerTurn ? documentReads.get(answerTurn) : undefined;
     if (row.kind === 'assistant_message' && !text.trim() && !row.nativeMarkup && !resolvedCapture(row.referenceMarkup)) return null;
-    if (row.localModelThinking) return <details key={row.position} className="activity-row"><summary>Local model reasoning</summary><div style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{text}</div></details>;
+    if (row.localModelThinking) return <div key={row.position} className="muted local-model-thinking" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{text}</div>;
     if (!row.presentation && ['progress', 'page_tool'].includes(row.kind)) return <div className="activity-row" key={row.position}><Icon name="check-circle" /><span>{text || row.label || 'Working'}</span></div>;
     return <article key={row.position} className={row.kind === 'user_message' ? 'human' : row.kind === 'chat_error' ? 'chat-error' : 'message'}>
       {row.presentation || row.kind === 'native_image' || row.kind === 'native_video'

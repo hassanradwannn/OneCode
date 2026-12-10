@@ -22,6 +22,7 @@ import { generateApiTopicTitle, stopApiTitles, apiTitleEligible, API_TITLE_VERSI
 import { apiRetryDelay, apiFailureDescription, API_RETRY_LIMIT } from './recovery.js';
 import { apiOutputBudget } from './budget.js';
 import { ApiRefusalWatch } from './refusals.js';
+import { TOOL_USE_GUIDANCE, toolInventoryOnly, FailedToolRounds } from '../mcp/tool-guidance.js';
 import type { OutputPublication } from '../codex/unified-exec.js';
 import { logInfo } from '../logger.js';
 import { compactApiContext, apiContextNeedsCompaction, contextTokens, type ApiThread } from './compaction.js';
@@ -295,11 +296,18 @@ async function perform(entry: InputEntry): Promise<void> {
     let declarations = model.supportsTools ? tools.declarations : [];
     if (model.supportsTools && declarations.length === 0)
       throw new ApiError("CORE_TOOLS_UNAVAILABLE");
+    const inventory = !entry.apiWorker && toolInventoryOnly(entry.text);
+    const inventoryText = inventory
+      ? '\nThe latest request is only a tool inventory. No tool will run for this response. The actual model-facing Core tools at admission are: ' +
+        (declarations.map(tool => tool.function.name).join(', ') || 'none for this model') + '. Explain capabilities and permissions; do not invent plugin names or execute tools.'
+      : '';
+    if (inventory) declarations = [];
     const reasoning = model.reasoningEfforts?.find(effort => effort === entry.reasoningEffort);
     if (entry.reasoningEffort && !reasoning) throw new ApiError('MODEL_REASONING_UNAVAILABLE');
     let desiredOutput = provider.id === 'ollama' ? 8192 : 65_536, truncatedRounds = 0;
     const refusals = new ApiRefusalWatch();
-    const system = SYSTEM + "\n" + WORKSPACE_OUTPUT_INSTRUCTIONS + "\nPresent interactive web deliverables in OneCode by default. " + ARTIFACT_IMPORT_INSTRUCTIONS +
+    const failedRounds = new FailedToolRounds();
+    const system = SYSTEM + "\n" + TOOL_USE_GUIDANCE + inventoryText + "\n" + WORKSPACE_OUTPUT_INSTRUCTIONS + "\nPresent interactive web deliverables in OneCode by default. " + ARTIFACT_IMPORT_INSTRUCTIONS +
       " Follow this workflow over older saved artifact guidance that asks you to copy a file into create. After compaction, resume from the exact source path and pending presentation ID. For a new independent project with no assigned directory, inspect the workspace and create an unused directory even when another project has the same name. Build and start the app with exec_command workdir set to that actual project folder. Keep the server as an owned background command and use its actual bound loopback URL from startup output. For an explicitly requested Vite port use --strictPort and report a collision before switching ports. Confirm the owned process is still running and verify a project-specific page marker or response from the files you just built. An HTTP 200 by itself cannot prove that your server started. For a server-backed site, use browser_tabs action=new with the verified URL and test the returned Workbench tab. If Workbench reports a port conflict, use a different port for this chat’s server. For an offline artifact, import the actual HTML file or build with artifact action=import. Do not read, transcribe, simplify, or rewrite the build to fit tool output. Describe the presentation only when confirmed.\n" + provider.modelInstruction(model.id);
     const prompt = entry.apiWorker ? entry.deliveryText ?? entry.text : thread.messages.length
       ? await prepareSkillFollowup(entry.text, entry.text, undefined, { sessionId: entry.sessionId, chatProvider: provider.id })
@@ -419,7 +427,7 @@ async function perform(entry: InputEntry): Promise<void> {
       if (round > 0) { displayed = ''; answerId = randomUUID(); paintedAt = 0; responseSaved = false; }
       active.activity = { phase: 'preparing', inputId: entry.id, since: preparationBeganAt }; notifyChanged(turn.sessionId);
       if (round > 0 && !await currentApiTurn(turn)) throw new ApiError("API_TURN_NOT_CURRENT");
-      declarations = model.supportsTools ? tools.declarations : [];
+      declarations = model.supportsTools && !inventory ? tools.declarations : [];
       thread.toolContextTokens=contextTokens([],declarations)-contextTokens([]);
       thread.systemContextTokens=contextTokens([{role:'system',content:system}])-contextTokens([]);
       thread.contextWindow=model.contextLength;
@@ -572,9 +580,9 @@ async function perform(entry: InputEntry): Promise<void> {
           generateApiTopicTitle(turn.sessionId, conversationId, question ?? entry.text, resultContent, provider, model);
         }
       } catch { /* Optional naming cannot fail task execution or replay tools. */ }
-      const skipUndispatched = async (remaining: ApiToolCall[]) => {
+      const skipUndispatched = async (remaining: ApiToolCall[], reason = 'The user supplied a new direction before this tool was dispatched.') => {
         for (const call of remaining) thread.messages.push({ role: 'tool', tool_call_id: call.id,
-          content: 'NOT_EXECUTED: The user supplied a new direction before this tool was dispatched. No action ran for this call.' });
+          content: 'NOT_EXECUTED: ' + reason + ' No action ran for this call.' });
         if (remaining.length) await saveThread(thread);
       };
       if (await pendingDirection()) {
@@ -582,6 +590,10 @@ async function perform(entry: InputEntry): Promise<void> {
         if (await yieldToDirection()) return;
         // A cancellation between the reads cannot turn the skipped calls into executable work.
         continue;
+      }
+      if (inventory && calls.length) {
+        await skipUndispatched(calls, 'This request is only a tool inventory.');
+        throw new ApiError('TOOL_INVENTORY_ONLY');
       }
       if (!calls.length) {
         if(active.compactionRequested)await compactContext();
@@ -599,8 +611,15 @@ async function perform(entry: InputEntry): Promise<void> {
         notifyChanged(turn.sessionId);
         return;
       }
-      if (calls.length > 16 || invocations + calls.length > MAX_CALLS) throw new ApiError("TOOL_LIMIT");
-      if (!model.supportsTools) throw new ApiError("MODEL_TOOLS_UNAVAILABLE");
+      if (calls.length > 16 || invocations + calls.length > MAX_CALLS) {
+        await skipUndispatched(calls, 'The tool-call budget was exhausted.');
+        throw new ApiError("TOOL_LIMIT");
+      }
+      if (!model.supportsTools) {
+        await skipUndispatched(calls, 'This model does not support tools.');
+        throw new ApiError("MODEL_TOOLS_UNAVAILABLE");
+      }
+      let allFailed = true;
       for (const [index, call] of (calls as ApiToolCall[]).entries()) {
         controller.signal.throwIfAborted();
         if (await pendingDirection()) {
@@ -615,17 +634,20 @@ async function perform(entry: InputEntry): Promise<void> {
         const publication: OutputPublication = { completedAt: null, failed: false, maxTextBytes: MAX_TOOL_RESULT_CHARS - 64 };
         publications.add(publication);
         const result = await tools.invoke(call.function.name, argumentsJson, publication);
+        if (failedRounds.usefulResult(call.function.name, argumentsJson, result)) allFailed = false;
         invocations += 1;
-        const schema = result.isError && JSON.stringify(result.content).includes('INVALID_ARGUMENTS:')
-          ? tools.declarations.find(tool => tool.function.name === call.function.name)?.function.parameters : null;
-        const rendered = toolOutput({ ...result, content: [...result.content,
-          ...(schema ? [{ type: 'text', text: '\nExact current input schema for ' + call.function.name + ': ' + JSON.stringify(schema) }] : [])] });
+        // The exact declarations are already supplied on every inference.
+        // Repeating a potentially large schema on each refusal bloats history.
+        const rendered = toolOutput(result);
         if (rendered.clipped) { publication.failed = true; publications.delete(publication); }
         const repeated = refusals.observe(rendered.text, round);
         const toolMessage:ApiMessage={ role: "tool", tool_call_id: call.id, content: rendered.text + repeated.guidance };
         thread.messages.push(toolMessage);publicationMessages.set(publication,toolMessage);
         await saveThread(thread);
-        if (repeated.stalled) throw new ApiError('EXEC_RECOVERY_STALLED');
+        if (repeated.stalled) {
+          await skipUndispatched(calls.slice(index + 1), 'Repeated terminal-output recovery stalled.');
+          throw new ApiError('EXEC_RECOVERY_STALLED');
+        }
         // An explicit worker finish ends its generation locally; no extra paid request or new tool.
         const worker = entry.apiWorker && agentInfoForOwnedConversation(conversationId);
         if (worker && ['sleeping', 'finished'].includes(worker.state)) {
@@ -637,6 +659,12 @@ async function perform(entry: InputEntry): Promise<void> {
           return;
         }
       }
+      const recovery = failedRounds.observe(allFailed);
+      if (recovery.guidance) {
+        thread.messages.push({ role: 'system', content: recovery.guidance.trim() });
+        await saveThread(thread);
+      }
+      if (recovery.stalled) throw new ApiError('TOOL_RECOVERY_STALLED');
     }
     throw new ApiError("ITERATION_LIMIT");
   } catch (error) {

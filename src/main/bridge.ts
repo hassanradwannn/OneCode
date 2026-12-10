@@ -4446,6 +4446,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
           ]
         : []
     );
+    // The bounded/incremental activity page need not contain the accepted
+    // question. Its exact durable receipt still needs its ordering anchor for
+    // Companion reconciliation; never synthesize a turn or a Send from it.
+    if (deliveredSteer && !userAnchors.some(anchor => anchor.messageId === deliveredSteer.questionId)) {
+      const question = await readLatestUserMessage(live.sessionId);
+      if (question?.messageId === deliveredSteer.questionId && summary?.nativeQuestion?.origin === positionOf(question))
+        userAnchors.push({ seq: positionOf(question), time: question.time, messageId: question.messageId });
+    }
 
     // Legacy tool-only view, kept only while the old native-row relabeller is still a
     // fallback. It is derived from the same stream cursor and contains no raw args/result.

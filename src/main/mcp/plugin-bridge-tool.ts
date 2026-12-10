@@ -56,7 +56,7 @@ const CORE_METHODS = new Set(['skills', 'automations', 'artifact', 'read', 'view
 
 /** Discovery alone is bounded; actual tool results keep their existing contracts. */
 export const PLUGIN_DISCOVERY_RESULT_BYTES = 8 * 1024;
-const DISCOVERY_USAGE = 'Summary only. Fetch plugins {action:"schema",name:"exact_name"} before an unfamiliar call. Follow next_cursor with the same action/query/name. For fragmented schemas concatenate tool_json in offset order, verify sha256, then JSON.parse only when complete; never execute a partial declaration.';
+const DISCOVERY_USAGE = 'Metadata only; this list is enough to report available tools. Do not test or execute them merely to verify availability. For relevant unfamiliar calls, fetch plugins {action:"schema",name:"exact_name"}. Follow next_cursor with the same action/query/name. For fragmented schemas concatenate tool_json in offset order, verify sha256, then JSON.parse only when complete; never execute a partial declaration.';
 const BUILT_IN_USAGE = 'Local Core methods: call directly, through exec tools.<name>(arguments), or plugins {action:"call",name,arguments}. Nested calls inherit the admitted caller; omit routing credentials. Live permissions and approved folders still apply.';
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value), 'utf8');

@@ -14,6 +14,7 @@ import { listSkillLibrary, SKILL_DISCOVERY_INSTRUCTIONS } from '../skill-library
 import { SESSION_HISTORY_INSTRUCTIONS } from './history-files.js';
 import { pluginManager } from '../plugins/manager.js';
 import { pluginDiscoveryInstructions } from '../mcp/plugin-discovery.js';
+import { TOOL_USE_GUIDANCE } from '../mcp/tool-guidance.js';
 import { configuredConnectorName } from '../mcp/surfaces.js';
 import { ARTIFACT_FLOW_REMINDER } from '../mcp/artifact-discovery.js';
 import { WORKSPACE_OUTPUT_INSTRUCTIONS } from '../../shared/workspace-link.js';
@@ -28,7 +29,7 @@ type ProjectInstructions = { directory: string; text: string; truncated: boolean
 const limits: PromptLimits = { maxChars: MAX_BROWSER_MESSAGE_CHARS, maxBytes: Infinity };
 const cutNotice = '\n\n[Cut off because of the message limit. Read AGENTS.md yourself for the remaining instructions.]';
 /** Applied only to an app-authored opening, never a follow-up or recovery Send. */
-const FIRST_TURN_TOOLS = 'First-turn tool access: check tools actually exposed now. Use available OneCode tools for approved work; if missing, say so. Do not invent execution or replay uncertain calls.';
+const FIRST_TURN_TOOLS = TOOL_USE_GUIDANCE;
 
 const promptFolder = (scope: PromptScope) => scope.sessionId ? getSessionProject(scope.sessionId)
   : scope.projectId ? projectWorkspace(scope.projectId) : Promise.resolve(null);
@@ -40,11 +41,11 @@ function userStepInstructions(provider: ChatProvider): string {
 }
 
 /** Native invocation and live references only; MCP initialization owns the reusable manual. */
-function geminiOpeningInstructions(useNativeSkill: boolean): string {
+function geminiOpeningInstructions(useNativeSkill: boolean, greeting = false): string {
   const config = getConfig();
   return [
-    useNativeSkill ? '@onecode-gemini' : 'Use the connected OneCode tools. Their schemas carry usage rules; plugins action=list discovers enabled MCPs. Verify results; do not replay uncertain mutations.',
-    ...(effectiveCapabilities(config).create ? [ARTIFACT_FLOW_REMINDER] : []),
+    useNativeSkill ? '@onecode-gemini' : 'Use OneCode tool schemas; discover missing relevant integrations with plugins action=list. Verify results.',
+    ...(!greeting && effectiveCapabilities(config).create ? [ARTIFACT_FLOW_REMINDER] : []),
     ...(pluginManager.tools().length ? [pluginDiscoveryInstructions(configuredConnectorName('core'), 'gemini')] : []),
     `Platform: ${process.platform}. Approved roots now: ${config.roots.map(root => `/${root.name} (${root.path})`).join(', ') || 'none'}. Folder grants apply immediately; cached lists may be stale.`,
     'Recurring checks: Core automations; set interval_minutes and message, verify the returned schedule id.',
@@ -61,7 +62,7 @@ function chatgptSkillInstructions(): string {
     `Use the onecode-chatgpt skill installed in the ChatGPT browser backend; do not look for it in the local /skills catalog. Current OneCode connector: ${JSON.stringify(configuredConnectorName('core'))}.`,
     `Platform: ${process.platform}. Approved roots now: ${config.roots.map(root => `/${root.name} (${root.path})`).join(', ') || 'none'}. Folder-picker grants apply immediately to existing chats and workers; an older prompt or cached tool description is not the current root list.`,
     ...(effectiveCapabilities(config).read ? ['Live local references: /skills/.catalog.json and /sessions/.catalog.json; read only relevant entries.'] : []),
-    ...(pluginManager.tools().length ? ['Use tools.plugins({action:"list"}) inside Core exec with the current task authorization. Use the returned schemas and the live plugin bridge for Computer use.'] : []),
+    ...(pluginManager.tools().length ? ['When the task needs a missing integration, use tools.plugins({action:"list",query:"relevant capability"}) inside Core exec with the current task authorization. Use the returned schemas and the live plugin bridge for Computer use.'] : []),
     ...(config.mcp.instructions.trim() ? ["The user's current standing instructions:", config.mcp.instructions.trim()] : [])
   ].join('\n\n');
 }
@@ -70,7 +71,7 @@ function chatgptSkillInstructions(): string {
 function claudeOpeningInstructions(): string {
   const config = getConfig();
   return [
-    'Use the connected OneCode tools through their declared schemas. Discover enabled integrations with Core plugins {action:"list"}. Verify results and never replay an uncertain mutation.',
+    'Use OneCode tool schemas. Discover missing relevant integrations with Core plugins {action:"list"}. Verify results.',
     `Current Core connector: ${JSON.stringify(configuredConnectorName('core'))}.`,
     `Platform: ${process.platform}. Approved roots now: ${config.roots.map(root => `/${root.name} (${root.path})`).join(', ') || 'none'}. Folder grants apply immediately; cached roots may be stale.`,
     ...(effectiveCapabilities(config).create ? [ARTIFACT_FLOW_REMINDER] : []),
@@ -88,7 +89,7 @@ function openRouterOpeningInstructions(): string {
     `Platform: ${process.platform}. Approved roots now: ${config.roots.map(root => `/${root.name} (${root.path})`).join(', ') || 'none'}. Use the selected project or inspect these roots before choosing a working directory. Do not assume a file exists because an earlier response described it.`,
     ...(effectiveCapabilities(config).read ? ['Read the selected project instructions through available OneCode tools. Local references: /skills/.catalog.json and /sessions/.catalog.json.'] : []),
     ...(effectiveCapabilities(config).create ? [ARTIFACT_FLOW_REMINDER] : []),
-    ...(pluginManager.tools().length ? ['Discover installed integrations through plugins {action:"list"}; inspect the returned schema before invoking a method.'] : []),
+    ...(pluginManager.tools().length ? ['Only when relevant, discover a missing integration through plugins {action:"list",query:"relevant capability"}; inspect its schema before invoking it.'] : []),
     ...(config.mcp.instructions.trim() ? ["The user's current standing instructions:", config.mcp.instructions.trim()] : [])
   ].join('\n\n');
 }
@@ -208,9 +209,10 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   // Gemini does not need an unselected local catalog in every opening. Explicit
   // selections still resolve through the same scoped library and revision checks.
   const library = compact ? undefined : await listSkillLibrary(scope.autoSkills !== undefined ? { ...skillScope, managedFromCatalog: true } : skillScope);
+  const greeting = /^(?:hi|hello|hey|thanks|thank you)[!.?]*$/i.test(authored.trim());
   const core = [provider === 'chatgpt' ? scope.routingInstructions : null,
-    compact ? (provider === 'claude' ? claudeOpeningInstructions() : provider === 'openrouter' || provider === 'ollama' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions(!scope.opening && config.mcp.useGeminiWebSkill === true)) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
-    ...(compact ? [FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record ? userStepInstructions(provider) : null] : []), related,
+    compact ? (provider === 'claude' ? claudeOpeningInstructions() : provider === 'openrouter' || provider === 'ollama' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions(!scope.opening && config.mcp.useGeminiWebSkill === true, greeting)) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
+    ...(compact ? [provider === 'openrouter' || provider === 'ollama' ? null : FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record && !greeting ? userStepInstructions(provider) : null] : []), related,
     provider !== 'chatgpt' ? scope.routingInstructions : null].filter(Boolean).join('\n\n');
   const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills);
   fitSessionPrompt(text, core, null, budget, [], scope.workingDirectory, compact); // Only Core/task overflow is mandatory.
@@ -230,6 +232,7 @@ export async function prepareSkillFollowup(text: string, authored: string, budge
   const compactSkill = provider === 'chatgpt' && getConfig().mcp.useChatgptWebSkill === true || provider === 'claude' || provider === 'openrouter' || provider === 'ollama';
   const discovery = [
     ...(scope.routingInstructions ? [scope.routingInstructions] : []),
+    ...(provider === 'openrouter' || provider === 'ollama' ? [] : [TOOL_USE_GUIDANCE]),
     ...(related ? [related] : []),
     WORKSPACE_OUTPUT_INSTRUCTIONS,
     ...(getConfig().sessions.record ? [userStepInstructions(provider)] : []),
@@ -239,8 +242,8 @@ export async function prepareSkillFollowup(text: string, authored: string, budge
       : [SKILL_DISCOVERY_INSTRUCTIONS, SESSION_HISTORY_INSTRUCTIONS] : []),
     ...(pluginManager.tools().length ? [compactSkill
       ? provider === 'chatgpt'
-        ? `Current Core: ${JSON.stringify(configuredConnectorName('core'))}. Run tools.plugins({action:"list"}) through Core exec with the current task authorization.`
-        : `Current Core: ${JSON.stringify(configuredConnectorName('core'))}; discover enabled tools through plugins {action:"list"}.`
+        ? `Current Core: ${JSON.stringify(configuredConnectorName('core'))}. If the task requires a missing integration, run tools.plugins({action:"list",query:"relevant capability"}) through Core exec with the current task authorization.`
+        : `Current Core: ${JSON.stringify(configuredConnectorName('core'))}; discover missing relevant tools through plugins {action:"list",query:"relevant capability"}.`
       : pluginDiscoveryInstructions(configuredConnectorName('core'), provider)] : [])
   ].join('\n\n');
   return skills.length || discovery ? fitSessionPrompt(text, discovery, null, budget, skills) : text;

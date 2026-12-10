@@ -47,6 +47,8 @@ export function apiFailureDescription(error: unknown): string {
     TOOL_ARGUMENTS_TOO_LARGE: 'The model proposed a tool call that exceeded OneCode’s 1 MiB argument limit. No tool in that response ran. Continue from saved results and ask the model to split large edits into smaller calls.',
     OUTPUT_RECOVERY_LIMIT: 'The model repeatedly exhausted its per-response output limit despite automatic continuation. Completed work and running tasks are retained; choose a different reasoning setting or model to continue.',
     EXEC_RECOVERY_STALLED: 'Terminal output recovery made no progress after repeated identical refusals. Completed results remain saved; command permission was not revoked. Inspect the listed results before continuing.',
+    TOOL_RECOVERY_STALLED: 'Repeated tool rounds made no new progress. Saved results and permissions are unchanged. Continue from the specific blocker rather than trying unrelated tools.',
+    TOOL_INVENTORY_ONLY: 'The model proposed a tool during a read-only inventory question. No proposed tool ran.',
     CONTEXT_LIMIT: 'This conversation reached the selected model’s context limit.',
     CONTEXT_PINNED_TOO_LARGE: 'The original/latest user request and current tool definitions leave too little context to compact safely. Saved history and running tasks are retained; choose a model with a larger context window.',
     COMPACTION_SUMMARY_FAILED: 'The context summary was empty, truncated or invalid. Original history and running tasks are retained; retry Compact context or choose another model.',

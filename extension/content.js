@@ -2873,9 +2873,14 @@
       const id = row.rawMessageId || row.messageId;
       return row.role === 'user' && row.stable === true && id !== question && !isPrior(id);
     }) || (view.currentBranch && view.currentBranch.user.messageId !== question && !isPrior(view.currentBranch.user.messageId)))) return null;
-    const ownedViews = views.filter(view => (view.question === question || view.question === receipt.sourceQuestionId) &&
-      (view.currentBranch ? view.currentBranch.user.messageId === question :
-        (view.messages || []).some(row => row.role === 'user' && row.stable === true && (row.rawMessageId || row.messageId) === question)));
+    // Repeated native Steers can keep the original assistant section/header.
+    // Its currentBranch names the exact latest accepted question; an earlier
+    // recorded header is not a competing question. Without that branch proof,
+    // retain the stricter immediate-predecessor check.
+    const ownedViews = views.filter(view => view.currentBranch
+      ? view.currentBranch.user.messageId === question && (view.question === question || isPrior(view.question))
+      : (view.question === question || view.question === receipt.sourceQuestionId) &&
+        (view.messages || []).some(row => row.role === 'user' && row.stable === true && (row.rawMessageId || row.messageId) === question));
     if (ownedViews.length > 1 || (!ownedViews.length && newest?.id !== question)) return null;
     const native = ownedViews[0];
     const body = native?.currentBranch?.user.rawText ?? native?.messages.find(row =>
@@ -2886,7 +2891,7 @@
       const prior = reportedUserMessages.get(question);
       reportedUserMessages.set(question, { ...prior, conversationId, receiptAccepted: true, receiptId: question,
         receiptEpoch: epoch, receiptText: body, receiptSection: new WeakRef(sections[0]),
-        receiptParentQuestion: receipt.sourceQuestionId, receiptPriorIds: [...userAnchorByMessage.keys()].filter(isPrior) });
+        receiptParentQuestion: native.question || receipt.sourceQuestionId, receiptPriorIds: [...userAnchorByMessage.keys()].filter(isPrior) });
     }
     deliveredSteer = null;
     userSendReceipt = null;
@@ -3125,7 +3130,7 @@
             conversationId: accepted.conversationId, model: null });
         }
         userSendReceipt = null;
-        newUserMessage = { messageId: accepted.messageId, baseline: receipt.baseline, acceptedReceipt: true };
+        newUserMessage = { messageId: accepted.messageId, baseline: receipt.baseline, acceptedReceipt: true, acceptedSteer: acceptedNativeSteer };
       }
     }
     return newUserMessage || recoverDeliveredSteer(rendered);
@@ -3539,7 +3544,7 @@
       // what keeps the app's `turn_start` the only one — repeating it would clear the very
       // state the resume exists to keep, since recorder.ts empties `progress`, `pageTools`
       // and the pending sightings on every turn_start.
-      emit({ kind: 'turn_start', turnId, ...(submission?.recoveredSteer ? { messageId: newUserMessage } : {}) });
+      emit({ kind: 'turn_start', turnId, ...(submission?.recoveredSteer || submission?.acceptedSteer ? { messageId: newUserMessage } : {}) });
       if (submission?.acceptedReceipt === true) {
         try { console.info('[OneCode input lifecycle] ' + JSON.stringify({ stage: 'accepted-turn-published',
           sameQuestion: openedUserMessageId === submission.messageId, turnOpened: generating === true })); }
@@ -8667,6 +8672,10 @@
       // Checked again: refreshFiber() talks to the page context, so the tab can move
       // between the check above and the painting below.
       if (!current()) return;
+      if (deliveredSteer) {
+        observe();
+        void flush();
+      }
       paint();
       renderStreams();
       foldBootstrap();
@@ -16152,6 +16161,10 @@
         }
       }
       if (accepted) intakeStage('acknowledged');
+      // Fetch the same-browser durable Steer receipt promptly even when the
+      // visible question was remounted and the in-memory Send witness was lost.
+      if (accepted && CLF_DOM.provider === 'chatgpt' && message.directTurn?.questionId &&
+          !temporary && sendingTarget()) void pullActivity();
       if (accepted && ['claude', 'gemini'].includes(CLF_DOM.provider) && !temporary && sendingTarget()) {
         // Once the Send is acknowledged, start the native turn independently
         // of prompt cleanup and the next regular browser observation.

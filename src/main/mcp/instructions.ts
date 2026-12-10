@@ -13,6 +13,7 @@ import { withManagedSkills } from '../skill-access.js';
 import { canAddCodeMode, CODE_MODE_INSTRUCTIONS } from './code-mode-tool.js';
 import { pluginManager } from '../plugins/manager.js';
 import { pluginDiscoveryInstructions } from './plugin-discovery.js';
+import { TOOL_USE_GUIDANCE } from './tool-guidance.js';
 import { artifactDiscoveryInstructions } from './artifact-discovery.js';
 import { WORKSPACE_OUTPUT_INSTRUCTIONS } from '../../shared/workspace-link.js';
 import { mcpProvider } from './provider-context.js';
@@ -109,7 +110,8 @@ function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, skills: s
     ...(caps.read ? [SKILL_DISCOVERY_INSTRUCTIONS, SESSION_HISTORY_INSTRUCTIONS] : []),
     '',
     '# Local tools',
-    `Use ${surfaceDefinition('core').connectorName} for files, terminal, plans, workers, browser and desktop tools. Discover enabled external apps through plugins action=list, then action=call. One provider connector reaches all enabled OneCode capabilities; live permissions decide access.`,
+    TOOL_USE_GUIDANCE,
+    `Use ${surfaceDefinition('core').connectorName} for files, terminal, plans, workers, browser and desktop tools. Discover missing relevant integrations through plugins action=list, then action=schema and action=call. One provider connector reaches all enabled OneCode capabilities; live permissions decide access.`,
     'No separate @Plugins mention is needed. Use plugins action=install with installation for a user-requested integration; it requires Command execution and Create files. Configure sign-in/secrets in Settings. Calls use arguments, not args, and retain live binding, Block and Trust guards.',
     pluginDiscoveryInstructions(configuredConnectorName('core'), mcpProvider()),
     artifactDiscoveryInstructions(caps),

@@ -26,6 +26,7 @@ import { WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-compu
  */
 
 import { rawPromises as fs } from '../rawfs.js';
+import { normalizeCoreToolArguments } from './tool-guidance.js';
 import { randomUUID } from 'node:crypto';
 import { beginToolTiming, inboundRequestId, inboundPublication, inboundProviderRequest, inboundGeminiBinding } from './inbound.js';
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
@@ -1582,6 +1583,7 @@ export function createRegistrar(server: McpServer | null, ctx: ToolContext, surf
         if (parent.caller.geminiBinding?.attribution === 'gemini_session_capability')
           input = await consumeInheritedGeminiRouting(args, parent.caller.geminiBinding);
       } catch { return failIdentity('GEMINI_NESTED_BINDING_MISMATCH: nested tools inherit the outer call. Omit routing fields; no child action ran.'); }
+      if (surface === 'core') input = normalizeCoreToolArguments(name, input);
       return dispatch(name, input, parent.caller.transportKey, parent.caller.requestId, surface, async () => {
         const entry = handlers.get(name);
         return entry ? entry.run(input) : fail('UNKNOWN_TOOL: this tool is not available on this connector.');
@@ -1591,6 +1593,7 @@ export function createRegistrar(server: McpServer | null, ctx: ToolContext, surf
       if (!parent.localApiTurnId || parent.localApiCurrent !== current ||
           !parent.caller.sessionId || !parent.caller.conversationId || !await current())
         return fail('API_TURN_NOT_CURRENT: no local tool ran.');
+      if (surface === 'core') args = normalizeCoreToolArguments(name, args);
       return dispatch(name, args, null, null, surface, async () => {
         // Revalidate after all asynchronous policy checks, immediately before handler entry.
         if (!await current()) return fail('API_TURN_NOT_CURRENT: no local tool ran.');
@@ -1608,7 +1611,10 @@ export function createRegistrar(server: McpServer | null, ctx: ToolContext, surf
         const details = parsed.error.issues.slice(0, 3).map(issue =>
           `${issue.path.map(String).join('.').slice(0, 80) || 'arguments'}: ${issue.message.slice(0, 300)}`
         ).join('; ');
-        return fail(`INVALID_ARGUMENTS: ${details}. No action ran. Inspect this tool's ALL_TOOLS inputSchema and correct the rejected arguments before calling it again.`);
+        const correction = name === 'plugins'
+          ? ' For action=call, pass arguments as a JSON object, e.g. {"action":"call","name":"exact_tool","arguments":{}}. Use the target schema; do not execute tools just to inspect them.'
+          : ' Use the exact declared input schema; correct only the rejected arguments.';
+        return fail(`INVALID_ARGUMENTS: ${details}. No action ran.${correction}`);
       } });
       observe?.(name, config);
       // Native Gemini carries an explicit local capability. HTTP ingress authenticates

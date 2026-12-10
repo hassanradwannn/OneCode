@@ -48,14 +48,15 @@ const HASH = /^[a-f0-9]{64}$/;
 const MAX_GRANTS = 20_000;
 type AdmissionReason = 'proof-unavailable' | 'provider-mismatch' | 'credential-shape' | 'credential-unknown' |
   'proof-invalid' | 'blocked' | 'receipt-pending' | 'activation-changed' | 'request-and-credential-missing';
+type ReceiptStage = 'attachment-unresolved' | 'native-ack-pending' | 'accepted-receipt-awaiting-turn' | 'canonical-receipt-pending';
 /** Fixed diagnostic vocabulary only. Never retain a credential, digest or task. */
 export class LocalBindingError extends GeminiBindingError {
-  constructor(readonly provider: LocalCapabilityProvider, readonly admissionReason: AdmissionReason) {
+  constructor(readonly provider: LocalCapabilityProvider, readonly admissionReason: AdmissionReason, readonly receiptStage?: ReceiptStage) {
     super(provider === 'chatgpt' ? 'CHATGPT_SESSION_NOT_AUTHORIZED' : 'CLAUDE_SESSION_NOT_AUTHORIZED');
   }
 }
 export class ChatgptBindingError extends LocalBindingError {
-  constructor(reason: AdmissionReason) { super('chatgpt', reason); }
+  constructor(reason: AdmissionReason, stage?: ReceiptStage) { super('chatgpt', reason, stage); }
 }
 export function usesLocalTaskCapability(provider: ChatProvider): provider is LocalCapabilityProvider {
   return provider === 'chatgpt' || provider === 'claude';
@@ -72,8 +73,8 @@ function createLocalBindingOwner(provider: LocalCapabilityProvider) {
   let retirementCursor = 0;
   const attribution = provider === 'chatgpt' ? 'chatgpt_session_capability' : 'claude_session_capability';
   const ledgerName = `${provider}-bindings`;
-  const fail = (reason: AdmissionReason = 'proof-unavailable'): never => {
-    throw provider === 'chatgpt' ? new ChatgptBindingError(reason) : new LocalBindingError(provider, reason);
+  const fail = (reason: AdmissionReason = 'proof-unavailable', stage?: ReceiptStage): never => {
+    throw provider === 'chatgpt' ? new ChatgptBindingError(reason, stage) : new LocalBindingError(provider, reason, stage);
   };
 
   function validGrant(value: unknown): value is Grant {
@@ -308,7 +309,7 @@ function createLocalBindingOwner(provider: LocalCapabilityProvider) {
       // Block is a reversible policy fence, not proof that the task receipt vanished.
       // Refuse immediately without deleting the grant or dispatching a tool.
       if (current.state === 'blocked') fail('blocked');
-      if (current.state === 'unresolved' && performance.now() >= attachmentDeadline) fail('proof-unavailable');
+      if (current.state === 'unresolved' && performance.now() >= attachmentDeadline) fail('proof-unavailable', 'attachment-unresolved');
       if (current.state === 'ready') {
         const stripped = { ...input };
         delete stripped.onecode_session_key;
@@ -327,7 +328,9 @@ function createLocalBindingOwner(provider: LocalCapabilityProvider) {
         });
         return { args: stripped, evidence };
       }
-      if (performance.now() >= deadline) fail('receipt-pending');
+      if (performance.now() >= deadline) fail('receipt-pending',
+        'accepted' in current && current.accepted === true ? 'accepted-receipt-awaiting-turn' :
+        'awaitingLateReceipt' in current && current.awaitingLateReceipt === true ? 'native-ack-pending' : 'canonical-receipt-pending');
       await new Promise(resolve => setTimeout(resolve, 40));
     }
   }
