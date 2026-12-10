@@ -16,7 +16,7 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
-  '1.6.8': {
+  '1.6.9': {
     lead: () => 'More reliable steering and tool execution, with less repeated model context.',
     highlights: [
       { icon: 'i-chat', title: () => 'Recover exact ChatGPT turns', text: () => 'Repeated steering reconciles the accepted native question without relaxing tool authorization.' },

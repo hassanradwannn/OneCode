@@ -16161,10 +16161,6 @@
         }
       }
       if (accepted) intakeStage('acknowledged');
-      // Fetch the same-browser durable Steer receipt promptly even when the
-      // visible question was remounted and the in-memory Send witness was lost.
-      if (accepted && CLF_DOM.provider === 'chatgpt' && message.directTurn?.questionId &&
-          !temporary && sendingTarget()) void pullActivity();
       if (accepted && ['claude', 'gemini'].includes(CLF_DOM.provider) && !temporary && sendingTarget()) {
         // Once the Send is acknowledged, start the native turn independently
         // of prompt cleanup and the next regular browser observation.
