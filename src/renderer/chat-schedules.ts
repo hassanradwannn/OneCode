@@ -97,7 +97,7 @@ export function initChatSchedules(): void {
   const paint = (rows: ChatSchedule[]) => {
     const next = JSON.stringify(rows); if (next === signature) return; signature = next;
     host.replaceChildren();
-    if (!rows.length) { host.append(el('p', 'muted', () => t('No scheduled checks. Ask the agent to repeat a check at an interval.'))); return; }
+    if (!rows.length) { host.append(el('p', 'muted', () => t('No scheduled jobs yet. Create a cron job above or ask the agent to schedule a check.'))); return; }
     for (const schedule of rows) {
       const row = el('div', 'setting'); const text = el('span', 'setting-text');
       text.append(el('b', '', schedule.title));

@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.11': {
+    lead: () => 'Open and manage cron jobs directly from the sidebar.',
+    highlights: [
+      { icon: 'i-clock', title: () => 'Cron jobs manager', text: () => 'Use the alarm-clock sidebar entry to schedule fresh chats and manage your existing jobs.' }
+    ]
+  },
   '1.6.10': {
     lead: () => 'Fresh-chat cron jobs, faster local steering and more predictable Ollama memory usage.',
     highlights: [

@@ -270,7 +270,7 @@ function placePermissions(tab: string): void {
 function showTab(name: string): void {
   if (name === 'skills') openSkillsLibrary();
   placePermissions(name);
-  const library = name === 'plugins' || name === 'skills' || name === 'pets';
+  const library = name === 'plugins' || name === 'skills' || name === 'pets' || name === 'cron-jobs';
   const settings = name !== 'chat' && !library;
   // Opening Settings asks whether "Up to date" is still true (the check itself waits ten minutes).
   if (settings && document.querySelector<HTMLElement>('.app')!.dataset.screen !== 'settings') void api.refreshUpdate();
@@ -297,7 +297,12 @@ function showTab(name: string): void {
       else tab.removeAttribute('aria-current');
     }
   }
-  for (const item of document.querySelectorAll<HTMLElement>('[data-sidebar-page]')) item.classList.toggle('is-sel', item.dataset.sidebarPage === name);
+  for (const item of document.querySelectorAll<HTMLElement>('[data-sidebar-page]')) {
+    const selected = item.dataset.sidebarPage === name;
+    item.classList.toggle('is-sel', selected);
+    if (selected) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+  }
   for (const panel of document.querySelectorAll<HTMLElement>('.panel')) {
     panel.classList.toggle('is-active', panel.dataset.panel === (name === 'settings' ? 'chat' : name));
   }
@@ -308,6 +313,7 @@ function showTab(name: string): void {
   // The Chat panel is the only one that costs anything to keep fresh, so it only
   // reloads while it is on screen.
   chatVisible(name === 'chat' || name === 'settings');
+  if (name === 'cron-jobs') $('refreshChatSchedules').click();
   // A feed that was appended to while its panel was hidden could not be scrolled then —
   // a hidden element has no scroll height. Pin it now that it has one, so a panel always
   // opens on the newest line rather than on whatever was oldest in the buffer.
@@ -387,6 +393,8 @@ $('newChat').addEventListener('click', () => showTab('chat'));
 $('sidebarPlugins').addEventListener('click', () => showTab('plugins'));
 $('sidebarPets').addEventListener('click', () => showTab('pets'));
 $('sidebarSkills').addEventListener('click', () => showTab('skills'));
+$('sidebarCronJobs').addEventListener('click', () => showTab('cron-jobs'));
+$('automationCronJobsJump').addEventListener('click', () => showTab('cron-jobs'));
 api.onPetOverlayOpenOwner(screen => showTab(screen));
 $('addProject').addEventListener('click', () => showTab('chat'));
 $('composerFolder').addEventListener('click', () => void addFolder());

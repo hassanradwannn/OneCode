@@ -39,6 +39,7 @@
           <button class="btn sidebar-primary-link" id="sidebarPlugins" data-sidebar-page="plugins" type="button"><i class="ico ph ph-puzzle-piece" aria-hidden="true"></i>Plugins</button>
           <button class="btn sidebar-primary-link" id="sidebarSkills" data-sidebar-page="skills" type="button"><i class="ico ph ph-cube" aria-hidden="true"></i>Skills</button>
           <button class="btn sidebar-primary-link" id="sidebarPets" data-sidebar-page="pets" type="button"><i class="ico ph ph-paw-print" aria-hidden="true"></i>Pets</button>
+          <button class="btn sidebar-primary-link" id="sidebarCronJobs" data-sidebar-page="cron-jobs" type="button"><i class="ico ph ph-alarm" aria-hidden="true"></i>Cron jobs</button>
         </div>
       <!-- Settings search: while it holds a query, its results take the page list's place. -->
       <div class="settings-find" id="settingsFindBox" hidden>
@@ -389,6 +390,15 @@
             </section>
             <div class="plugin-section-head"><h2>Library <span id="petsCount" class="plugin-count">Loading…</span></h2></div>
             <div id="petsInstalled" class="pet-library-grid" aria-live="polite"></div>
+          </div>
+        </section>
+        <section class="panel plugins-panel cron-jobs-panel" data-panel="cron-jobs" aria-labelledby="cronJobsTitle">
+          <div class="plugins-content settings-page-content automation-content">
+            <header class="plugin-page-head"><div><h1 id="cronJobsTitle">Cron jobs</h1><p>Schedule messages in fresh chats with your chosen provider, model and reasoning effort.</p></div></header>
+            <section class="settings-schedules" aria-labelledby="chatSchedulesTitle">
+              <header class="settings-section-head automation-section-head"><div><h2 id="chatSchedulesTitle">Scheduled checks and cron jobs</h2><p>Keep OneCode running, your computer awake, and the provider available.</p></div><button class="btn" id="refreshChatSchedules" type="button"><i class="ico ph ph-arrow-clockwise" aria-hidden="true"></i>Refresh</button></header>
+              <div class="settings-surface pane settings-schedule-list"><div id="chatSchedules" aria-live="polite"></div></div>
+            </section>
           </div>
         </section>
         <section class="panel usage-panel" data-panel="usage">
@@ -1432,10 +1442,7 @@
                   <label class="setting"><span class="setting-text"><b>Plan generation</b><em>Turn a request into a plan you can review.</em></span><select id="planBackend"><option value="chatgpt">Provider chat</option><option value="api">API</option></select></label>
                   <div class="setting" id="automationApiSettings" hidden><span class="setting-text"><b>API for automation</b><em>Choose the API model and connection for the modes set to API.</em></span><button class="btn" type="button" id="automationApiJump">Configure API</button></div>
                 </div>
-                <section class="settings-schedules" aria-labelledby="chatSchedulesTitle">
-                  <header class="settings-section-head automation-section-head"><div><h2 id="chatSchedulesTitle">Scheduled checks and cron jobs</h2><p>Scheduled messages need OneCode running, your computer awake, and the provider available.</p></div><button class="btn" id="refreshChatSchedules" type="button">Refresh</button></header>
-                  <div class="settings-surface pane settings-schedule-list"><div id="chatSchedules" aria-live="polite"></div></div>
-                </section>
+                <div class="settings-surface pane"><div class="setting"><span class="setting-text"><b>Scheduled checks and cron jobs</b><em>Create and manage scheduled messages in Cron jobs.</em></span><button class="btn" id="automationCronJobsJump" type="button"><i class="ico ph ph-alarm" aria-hidden="true"></i>Open cron jobs</button></div></div>
                 <details class="settings-advanced">
                   <summary>Advanced automation</summary>
                   <div class="settings-surface pane">

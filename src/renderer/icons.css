@@ -38,6 +38,7 @@
 
 
 .ph.ph-activity::before { content: '\e000'; }
+.ph.ph-alarm::before { content: '\e006'; }
 .ph.ph-arrow-clockwise::before { content: '\e036'; }
 .ph.ph-arrow-counter-clockwise::before { content: '\e038'; }
 .ph.ph-arrow-down::before { content: '\e03e'; }
@@ -64,6 +65,7 @@
 .ph.ph-download-simple::before { content: '\e20c'; }
 .ph.ph-eye::before { content: '\e220'; }
 .ph.ph-file::before { content: '\e230'; }
+.ph.ph-file-code::before { content: '\e914'; }
 .ph.ph-file-text::before { content: '\e23a'; }
 .ph.ph-folder::before { content: '\e24a'; }
 .ph.ph-gear-six::before { content: '\e272'; }
@@ -72,6 +74,7 @@
 .ph.ph-house::before { content: '\e2c2'; }
 .ph.ph-image::before { content: '\e2ca'; }
 .ph.ph-lightning::before { content: '\e2de'; }
+.ph.ph-link::before { content: '\e2e2'; }
 .ph.ph-browser::before { content: '\e0f4'; }
 .ph.ph-brain::before { content: '\e74e'; }
 .ph.ph-list::before { content: '\e2f0'; }
@@ -94,6 +97,7 @@
 .ph.ph-puzzle-piece::before { content: '\e596'; }
 .ph.ph-robot::before { content: '\e762'; }
 .ph.ph-sidebar-simple::before { content: '\ec24'; }
+.ph.ph-shield::before { content: '\e40a'; }
 .ph.ph-sliders-horizontal::before { content: '\e434'; }
 .ph.ph-sparkle::before { content: '\e6a2'; }
 .ph.ph-stack::before { content: '\e466'; }
