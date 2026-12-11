@@ -7,6 +7,7 @@ export type { ApiModel as OpenRouterModel, ApiTool as OpenRouterTool, ApiToolCal
   ApiMessage as OpenRouterMessage, ApiCompletion as OpenRouterCompletion } from "../api/types.js";
 export type CompleteOptions = ApiCompleteOptions & { apiKey: string };
 import { apiTransportError } from '../api/recovery.js';
+import { OPENROUTER_ATTRIBUTION_HEADERS } from './attribution.js';
 import { API_INPUT_MODALITIES } from '../../shared/chat-models.js';
 import type { OpenRouterFreeRequests } from '../../shared/usage.js';
 export type { OpenRouterFreeRequests };
@@ -19,7 +20,8 @@ export const MAX_API_REQUEST_BYTES = 16 * 1024 * 1024;
 // pre-header wait so a silent connection advances the runner retry loop.
 export const DEFAULT_HEADER_TIMEOUT_MS = 120_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-const MAX_TOOL_ARGUMENTS = 64 * 1024;
+// Large patches and file payloads need more room than ordinary tool arguments.
+const MAX_TOOL_ARGUMENT_BYTES = 1024 * 1024;
 
 /** OpenRouter's documented free router, even when /models omits this virtual model. */
 export const FREE_ROUTER_MODEL: OpenRouterModel = {
@@ -40,7 +42,8 @@ const count = (value: unknown): number | null =>
 
 function authHeaders(apiKey: string): HeadersInit {
   if (!apiKey || apiKey.length > 512 || /[\r\n]/.test(apiKey)) throw new OpenRouterApiError("INVALID_KEY");
-  return { Authorization: "Bearer " + apiKey, "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+  return { ...OPENROUTER_ATTRIBUTION_HEADERS, Authorization: "Bearer " + apiKey,
+    "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
 }
 
 function apiFailure(status: number, retryAfterMs: number | null = null, error?: unknown): OpenRouterApiError {
@@ -56,18 +59,33 @@ function apiFailure(status: number, retryAfterMs: number | null = null, error?: 
   return new OpenRouterApiError(known[status] ?? (status >= 500 ? "PROVIDER_UNAVAILABLE" : "API_ERROR"), status, retryAfterMs);
 }
 
-function retryAfter(response: Response): number | null {
-  const value = response.headers.get('retry-after');
-  if (!value) return null;
-  const seconds = Number(value);
-  const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - Date.now();
-  return Number.isFinite(delay) ? Math.max(0, delay) : null;
+function rateLimitResetDelay(value: unknown, now: number): number | null {
+  const timestamp = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+  // OpenRouter sends an absolute Unix timestamp in milliseconds.
+  return /^\d{13}$/.test(timestamp) ? Math.max(0, Number(timestamp) - now) : null;
+}
+
+function retryAfter(status: number, headers?: Headers, error?: unknown): number | null {
+  const now = Date.now();
+  const value = headers?.get('retry-after');
+  if (value) {
+    const seconds = Number(value);
+    const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - now;
+    if (Number.isFinite(delay)) return Math.max(0, delay);
+  }
+  if (status !== 429) return null;
+  const fromHeader = rateLimitResetDelay(headers?.get('x-ratelimit-reset'), now);
+  if (fromHeader !== null) return fromHeader;
+  const metadata = isObject(error) && isObject(error.metadata) ? error.metadata : null;
+  if (!isObject(metadata?.headers)) return null;
+  const reset = Object.entries(metadata.headers).find(([name]) => name.toLowerCase() === 'x-ratelimit-reset');
+  return rateLimitResetDelay(reset?.[1], now);
 }
 
 function streamFailure(payload: Record<string, unknown>): OpenRouterApiError | null {
   if (!isObject(payload.error)) return null;
   const status = typeof payload.error.code === 'number' ? payload.error.code : 502;
-  return apiFailure(status,null,payload.error);
+  return apiFailure(status, retryAfter(status, undefined, payload.error), payload.error);
 }
 
 async function boundedText(response: Response): Promise<string> {
@@ -88,8 +106,10 @@ function validatedCall(value: unknown): OpenRouterToolCall {
   if (!isObject(value) || !isObject(value.function)) throw new OpenRouterApiError("INVALID_TOOL_CALL");
   const id = str(value.id), name = str(value.function.name), args = str(value.function.arguments);
   if (!id || id.length > 200 || !/^[A-Za-z0-9_-]+$/.test(id) ||
-      !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name) || args.length > MAX_TOOL_ARGUMENTS)
+      !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name))
     throw new OpenRouterApiError("INVALID_TOOL_CALL");
+  if (Buffer.byteLength(args) > MAX_TOOL_ARGUMENT_BYTES)
+    throw new OpenRouterApiError("TOOL_ARGUMENTS_TOO_LARGE");
   try { const parsed = JSON.parse(args); if (!isObject(parsed)) throw new Error("arguments are not an object"); }
   catch { throw new OpenRouterApiError("INVALID_TOOL_ARGUMENTS"); }
   return { id, type: "function", function: { name, arguments: args } };
@@ -148,7 +168,6 @@ async function streamCompletion(response: Response, onText?: (increment: string)
           if (typeof delta.function.name === "string") prior.name += delta.function.name;
           if (typeof delta.function.arguments === "string") prior.arguments += delta.function.arguments;
         }
-        if (prior.arguments.length > MAX_TOOL_ARGUMENTS) throw new OpenRouterApiError("TOOL_ARGUMENTS_TOO_LARGE");
         parts.set(index, prior);
         if (/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(prior.name)) onToolCall?.(prior.name);
       }
@@ -195,7 +214,7 @@ export class OpenRouterClient {
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
-      throw apiFailure(response.status, retryAfter(response));
+      throw apiFailure(response.status, retryAfter(response.status, response.headers));
     }
     let value: unknown;
     const raw = await boundedText(response);
@@ -237,7 +256,7 @@ export class OpenRouterClient {
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
-      throw apiFailure(response.status, retryAfter(response));
+      throw apiFailure(response.status, retryAfter(response.status, response.headers));
     }
     let value: unknown;
     const raw = await boundedText(response);
@@ -305,7 +324,7 @@ export class OpenRouterClient {
     if (!response.ok) {
       let error:unknown;
       try { const value:unknown=JSON.parse(await boundedText(response));if(isObject(value))error=value.error; } catch { /* Body is only typed classification evidence. */ }
-      throw apiFailure(response.status, retryAfter(response),error);
+      throw apiFailure(response.status, retryAfter(response.status, response.headers, error), error);
     }
     await input.onAccepted?.();
     // Await (not return) the stream so the caller-abort link above stays

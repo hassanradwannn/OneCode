@@ -493,6 +493,7 @@ async function perform(entry: InputEntry): Promise<void> {
       let retried = false;
       retryCount = 0;
       let contextRecoveries = 0;
+      let smallerToolCalls: ApiMessage | undefined;
       // The provider refreshes its free-request cache after every dispatched
       // attempt (provider wrapper); project it on the live activity so the
       // remaining budget is visible as soon as it changes.
@@ -500,7 +501,7 @@ async function perform(entry: InputEntry): Promise<void> {
         const free = provider.freeRequests?.();
         if (free) { active.activity = { ...active.activity, freeRequests: free }; notifyChanged(turn.sessionId); }
       };
-      for (let attempt = 0; ; attempt++) {
+      for (;;) {
         controller.signal.throwIfAborted();
         try {
           thinkingText = ''; lastThinkingAt = 0;
@@ -540,28 +541,43 @@ async function perform(entry: InputEntry): Promise<void> {
             displayed = ''; answerId = randomUUID(); paintedAt = 0;
             continue;
           }
+          if (accepted && error instanceof ApiError && error.code === 'TOOL_ARGUMENTS_TOO_LARGE' && !smallerToolCalls) {
+            smallerToolCalls = { role: 'system', content: 'OneCode rejected the last response because a tool call exceeded the argument limit. No tool in that response ran. Continue the task from saved tool results and running process IDs. Split large patches, file writes, or other payloads into smaller independent calls. Do not repeat completed actions.' };
+            clearPaintTimer(); await painting;
+            if (displayed) await upsertMessageEvent(turn.sessionId,
+              assistantRow(displayed, answerId, messageId, turn.turnId, model.id, false));
+            displayed = ''; answerId = randomUUID(); paintedAt = 0;
+            requestMessages = [...requestMessages, smallerToolCalls];
+            ({ output, maximum } = apiOutputBudget(model, requestMessages, declarations, output));
+            await recoveryNotice('A proposed tool call exceeded OneCode’s size limit. Retrying this step with smaller calls from saved results.');
+            if (await yieldToDirection()) return;
+            if (!await currentApiTurn(turn)) throw new ApiError('API_TURN_NOT_CURRENT');
+            preparationBeganAt = Date.now();
+            continue;
+          }
           if(getConfig().compaction.auto && error instanceof ApiError && error.code==='CONTEXT_LIMIT' && contextRecoveries++<2){
             clearPaintTimer();await painting;
             if(accepted && displayed)await upsertMessageEvent(turn.sessionId,assistantRow(displayed,answerId,messageId,turn.turnId,model.id,false));
             displayed='';answerId=randomUUID();paintedAt=0;
             if(!await compactContext(true))throw error;
             requestMessages=[{role:'system',content:system},...(!accepted?messages:thread.messages)];
+            if (smallerToolCalls) requestMessages.push(smallerToolCalls);
             ({output,maximum}=apiOutputBudget(model,requestMessages,declarations,Math.min(desiredOutput,8192)));
             continue;
           }
-          const delay = apiRetryDelay(error, attempt);
+          const delay = apiRetryDelay(error, retryCount);
           if (delay === null) throw error;
           retried = true;
-          retryCount = attempt + 1;
+          retryCount++;
           clearPaintTimer(); await painting;
           if (accepted && displayed) await upsertMessageEvent(turn.sessionId,
             assistantRow(displayed, answerId, messageId, turn.turnId, model.id, false));
           displayed = ''; answerId = randomUUID(); paintedAt = 0;
           const reason = apiFailureDescription(error), retryAt = Date.now() + delay;
-          active.activity = { phase: 'recovering', inputId: entry.id, since: Date.now(), attempt: attempt + 1, retryAt, reason };
+          active.activity = { phase: 'recovering', inputId: entry.id, since: Date.now(), attempt: retryCount, retryAt, reason };
           // A pre-header failure has no Send ACK yet. Keep its durable input queued/claimed
           // with a truthful startup notice rather than fabricating a turn receipt.
-          const notice = `${reason} Retrying model step ${attempt + 1}/${API_RETRY_LIMIT} in ${Math.ceil(delay / 1000)}s. Saved tool results and running tasks are retained.`;
+          const notice = `${reason} Retrying model step ${retryCount}/${API_RETRY_LIMIT} in ${Math.ceil(delay / 1000)}s. Saved tool results and running tasks are retained.`;
           if (accepted) await recoveryNotice(notice);
           else await noteApiInputRecovery(entry.id, apiInputOwner(provider.id), notice);
           await wait(delay, undefined, { signal: controller.signal });

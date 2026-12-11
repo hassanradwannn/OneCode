@@ -3392,6 +3392,25 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return json(res, 200, prepared ?? { ready: false }, origin);
   }
 
+  if (route === '/input/steers' && req.method === 'GET') {
+    // A wake received during unrelated Companion maintenance still owes the
+    // exact live Steer an offer. This narrow projection consumes no other
+    // status commands and creates no claim, tab or native Send authority.
+    const browser = browserOf(req);
+    if (!browser || staleCompanion(req) || tunnelRouteSettling()) return json(res, 200, { inputs: [] }, origin);
+    // Only a browser which has already reported this existing chat can use
+    // the shortcut. The worker still checks the actual registered document.
+    const knownChats = browserChats.get(browser);
+    if (!knownChats?.size) return json(res, 200, { inputs: [] }, origin);
+    const inputs = (await pendingBrowserInputs(true)).filter(input => input.conversationId &&
+      knownChats.has(input.conversationId) && !inputHeldElsewhere(input, browser));
+    for (const input of inputs) {
+      const entry = pendingContinuations().find(row => row.from === input.conversationId);
+      if (entry) await yieldUnsentCompactionToSteer(entry);
+    }
+    return json(res, 200, { inputs }, origin);
+  }
+
   if (route === '/status') {
     const live = liveConversations();
     let openConversations: string[] = [];
@@ -8713,25 +8732,31 @@ interface UnattributedIncident {
   lastUnknownStartedAt: number;
   ready: Promise<void>;
   requestId: string | null;
+  provider?: ChatProvider;
   /** Fixed opening cohort. Activity expiry is presentation, not a terminal verdict. */
   candidates: UnattributedCandidate[];
   proven: Set<string>;
   dismissed: Set<string>;
 }
 
+function unattributedRequestKey(requestId: string, provider?: ChatProvider): string {
+  return JSON.stringify([provider ?? null, requestId]);
+}
+
 /** Next fixed repair deadline, never an attribution claim for the anonymous caller. */
-export function unattributedRepairEta(now = Date.now(), requestId?: string | null): number | null {
-  if (!browserPresent() || (requestId && requestCorrelation(requestId))) return null;
-  const known = requestId ? unattributedIncidents.get(requestId) : undefined;
+export function unattributedRepairEta(now = Date.now(), requestId?: string | null, provider?: ChatProvider): number | null {
+  if ((provider && !isBrowserChatProvider(provider)) || !browserPresent() || (requestId && requestCorrelation(requestId))) return null;
+  const known = requestId ? unattributedIncidents.get(unattributedRequestKey(requestId, provider)) : undefined;
   const eligible = (incident: UnattributedIncident): boolean => incident.pass < 2 && pendingSuspects(incident).length > 0 &&
     (incident.pass === 0 || (incident.requestId !== null && incident.firstAttemptAt !== null &&
       incident.lastUnknownStartedAt > incident.firstAttemptAt));
   // A request-specific budget cannot borrow another incident's ETA or become fresh again.
   if (known && !eligible(known)) return null;
-  const pending = known ? [known] : requestId ? [] : [...unattributedIncidents.values()].filter(eligible);
+  const pending = known ? [known] : requestId ? [] : [...unattributedIncidents.values()]
+    .filter(incident => (!provider || incident.provider === provider) && eligible(incident));
   if (pending.length) return Math.max(0, Math.ceil((Math.min(...pending.map(incident =>
     incident.pass === 0 ? incident.firstDueAt : incident.startedAt + UNATTRIBUTED_FINAL_WINDOW_MS)) - now) / 1000));
-  const count = pendingSuspects(null).length;
+  const count = pendingSuspects(null, provider).length;
   return count ? (count === 1 ? UNATTRIBUTED_SINGLE_WINDOW_MS : UNATTRIBUTED_FIRST_WINDOW_MS) / 1000 : null;
 }
 
@@ -10865,7 +10890,7 @@ async function queueStalledTabRecovery(conversationId: string, now = Date.now())
  * mid-turn already filed its exact no-tab repair at `/closed`; treating every durable `detached`
  * agent as still mid-turn made completed Prime chats reopen merely because they owned a run.
  */
-function repairCandidates(): UnattributedCandidate[] {
+function repairCandidates(provider?: ChatProvider): UnattributedCandidate[] {
   // Deliberately read-only. `inspectSilentChats` is the ledger's sole owner and runs every
   // thirty seconds, forgetting each expired grant once its turn is closed or its one reload is
   // spent. A second expiry clock here used to delete a grant whose reload had been carried out
@@ -10878,6 +10903,7 @@ function repairCandidates(): UnattributedCandidate[] {
   // be one of the exact chats whose request-id join may have failed.
   for (const entry of live.values()) if (entry.activeTurnId) candidates.add(entry.conversationId);
   return [...candidates].flatMap((conversationId) => {
+    if (provider && !isChatProviderConversationId(conversationId, provider)) return [];
     const sessionId =
       live.get(conversationId)?.sessionId ?? activeUntil.get(conversationId)?.sessionId ?? null;
     return sessionId
@@ -10949,7 +10975,8 @@ function noteCallAttribution(
   requestId: string | null = null,
   reopenedTurnId: string | null = null,
   filedSession: SessionSummary | null = null,
-  filedCall?: ToolCallRecord
+  filedCall?: ToolCallRecord,
+  provider?: ChatProvider
 ): void {
   if (conversationId) {
     // MCP truth can grow while a Pro page emits no new observation. The just-filed
@@ -11053,7 +11080,7 @@ function noteCallAttribution(
       repairsInFlight.delete(conversationId);
     return;
   }
-  if (requestId && requestCorrelation(requestId)) return;
+  if ((provider && !isBrowserChatProvider(provider)) || (requestId && requestCorrelation(requestId))) return;
   // Successful installed-plugin enumeration is caller-independent metadata.
   // Its unknown record remains unknown, but supplies no broken task join for
   // which an active conversation should be reloaded. Scoped calls keep the
@@ -11063,8 +11090,9 @@ function noteCallAttribution(
     catch { /* An incomplete argument record cannot prove metadata-only work. */ }
   }
   retireSpentRepairs();
-  const opening = repairCandidates().filter(unattributedCandidateCurrent);
-  const key = requestId ?? `headerless:${opening.map(entry => `${entry.sessionId}:${entry.turnId}`).sort().join(',')}`;
+  const opening = repairCandidates(provider).filter(unattributedCandidateCurrent);
+  const key = requestId ? unattributedRequestKey(requestId, provider)
+    : JSON.stringify([provider ?? null, null, opening.map(entry => [entry.sessionId, entry.turnId]).sort()]);
   const heldIncident = unattributedIncidents.get(key);
   if (heldIncident) {
     heldIncident.lastUnknownStartedAt = Math.max(heldIncident.lastUnknownStartedAt, startedAt);
@@ -11080,7 +11108,7 @@ function noteCallAttribution(
   const openedAt = Date.now();
   const incident: UnattributedIncident = {
     startedAt: openedAt, firstDueAt: openedAt, pass: opening.length ? 0 : 2,
-    firstAttemptAt: null, lastUnknownStartedAt: startedAt, ready: Promise.resolve(), requestId,
+    firstAttemptAt: null, lastUnknownStartedAt: startedAt, ready: Promise.resolve(), requestId, provider,
     candidates: opening, proven: new Set(), dismissed: new Set()
   };
   unattributedIncidents.set(key, incident);
@@ -11117,9 +11145,9 @@ function unattributedCandidateCurrent(target: UnattributedCandidate): boolean {
     (!live || (live.sessionId === target.sessionId && live.endedTurns === target.endedTurns && live.activeTurnId === target.turnId));
 }
 
-function pendingSuspects(incident: UnattributedIncident | null): UnattributedCandidate[] {
+function pendingSuspects(incident: UnattributedIncident | null, provider?: ChatProvider): UnattributedCandidate[] {
   if (incident?.requestId && requestCorrelation(incident.requestId)) return [];
-  return (incident?.candidates ?? repairCandidates()).filter(entry =>
+  return (incident?.candidates ?? repairCandidates(provider)).filter(entry =>
     !incident?.proven.has(entry.conversationId) && !incident?.dismissed.has(entry.conversationId) &&
     unattributedCandidateCurrent(entry) && (incident !== null || !repairsInFlight.has(entry.conversationId)));
 }

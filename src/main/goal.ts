@@ -71,6 +71,7 @@ import { foldProgress } from '../shared/session.js';
 import { modelFacingText } from '../shared/content-reference.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
 import { BROWSER_PICKUP_MAX_ATTEMPTS } from '../shared/recovery.js';
+import { OPENROUTER_ATTRIBUTION_HEADERS } from './openrouter/attribution.js';
 
 /** A finish-only preference has authority only while the finish tool is available. */
 export async function astraFinishOnly(sessionId: string, conversationId: string): Promise<boolean> {
@@ -101,15 +102,6 @@ export type { GoalModel } from '../shared/goal-reasoning.js';
 
 /** Where OpenRouter lives. One host, both routes. */
 const OPENROUTER_BASE = 'https://openrouter.ai/api/v1';
-
-/**
- * Sent so a key's owner can see which application spent it, which OpenRouter asks for and
- * uses to attribute traffic. Neither header carries anything about the user or the chat.
- */
-const ATTRIBUTION_HEADERS: Record<string, string> = {
-  'HTTP-Referer': 'https://github.com/hassanradwannn/OneCode',
-  'X-Title': 'OneCode'
-};
 
 /** Which LLM endpoint the Goal/Loop second model runs on, resolved per call from config. */
 export interface GoalEndpoint {
@@ -2016,7 +2008,7 @@ async function requestGoalDecision(request: GoalRequest): Promise<GoalDecision |
     headers: {
       ...(request.key ? { authorization: `Bearer ${request.key}` } : {}),
       'content-type': 'application/json',
-      ...(custom ? {} : ATTRIBUTION_HEADERS)
+      ...(custom ? {} : OPENROUTER_ATTRIBUTION_HEADERS)
     },
     body: JSON.stringify(body),
     signal: request.signal
@@ -3207,7 +3199,7 @@ async function allGoalModels(): Promise<GoalModel[]> {
         // The listing is public; the key is sent when there is one so a key with a restricted
         // model set sees its own set rather than the catalogue.
         ...(key ? { authorization: `Bearer ${key}` } : {}),
-        ...(custom ? {} : ATTRIBUTION_HEADERS)
+        ...(custom ? {} : OPENROUTER_ATTRIBUTION_HEADERS)
       },
       signal: abort.signal
     });

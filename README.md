@@ -1,6 +1,6 @@
 # OneCode
 
-A desktop workspace for AI providers and local tools on Windows and Linux. Work with files, run commands, use MCP plugins and local skills, and keep chats and projects together.
+OneCode is an **agentic harness for Windows and Linux**: it connects AI providers to local files, commands, MCP plugins, skills and parallel agents. OneCode manages tool execution, permissions, chat history and worker coordination while your chosen provider runs the model.
 
 **Latest Stable [OneCode 1.6.12](https://github.com/hassanradwannn/OneCode/releases/tag/v1.6.12)** · [Release notes](docs/release-notes/v1.6.12.md)
 

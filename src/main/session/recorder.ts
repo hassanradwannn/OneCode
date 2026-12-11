@@ -1181,6 +1181,8 @@ export interface ToolContentPart {
 export interface ToolCallInput {
   /** Proven by dispatcher nesting, never inferred from request ids or timing. */
   nested?: boolean;
+  /** The receiving endpoint's provider scopes recovery without claiming a conversation. */
+  provider?: ChatProvider;
   tool: string;
   args: unknown;
   content: readonly ToolContentPart[];
@@ -1536,7 +1538,8 @@ async function fileToolCall(input: ToolCallInput, target: Target): Promise<ToolC
         input.requestId ?? null,
         reopenedTurnId,
         filed,
-        call
+        call,
+        input.provider
       );
     } catch (err) {
       logWarn(`call attribution listener failed: ${(err as Error).message}`);
@@ -1685,7 +1688,8 @@ let attributionListener:
       requestId: string | null,
       reopenedTurnId: string | null,
       filedSession: SessionSummary | null,
-      filedCall?: ToolCallRecord
+      filedCall?: ToolCallRecord,
+      provider?: ChatProvider
     ) => void)
   | null = null;
 
@@ -1702,7 +1706,8 @@ export function setCallAttributionListener(
         /** The turn this call reopened, when it proved the page's completed end false. */
         reopenedTurnId: string | null,
         filedSession: SessionSummary | null,
-        filedCall?: ToolCallRecord
+        filedCall?: ToolCallRecord,
+        provider?: ChatProvider
       ) => void)
     | null
 ): void {

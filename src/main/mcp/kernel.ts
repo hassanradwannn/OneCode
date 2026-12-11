@@ -586,7 +586,7 @@ function withUnattributedNotice(
         'The result above still states what ran. Keep completed work and never replay a tool whose execution was successful or uncertain. This notice does not change tool permissions.' }]
     };
   }
-  const eta = unattributedRepairEta(Date.now(), requestId);
+  const eta = unattributedRepairEta(Date.now(), requestId, mcpProvider());
   const recovery = eta === null ? '' : `The next attribution recovery check is in about ${eta}s. `;
   return {
     ...result,
@@ -1258,6 +1258,7 @@ async function dispatchTracked(
   markTiming('delivery');
   const recording = recordToolCall({
     nested,
+    provider: mcpProvider(),
     tool: name,
     args: externalData ? pluginManager.redact(args) : args,
     content: delivered.content,

@@ -28,6 +28,8 @@ Claude's published HTML frame UUID identifies one artifact across completed nati
 
 Ordered native user history retains `historyBeforeQuestionId` when the same capture proves a later question. The recorder stores the older row normally, while current-question and recovery readers exclude that backfill from task boundaries. Revisions and reconstruction retain this metadata. Exact app-owned Steer receipts remain with delivery until acknowledgement before the transcript observer advances their turn; another human message keeps its independent interruption path.
 
+ChatGPT can re-parent already observed commentary to a later Steer, including public DIL paragraphs identified by raw native UUIDs. The shared history projection preserves their earlier reading interval only when the canonical first position predates the next question and the provider-authored dates agree within an explicitly continued response. Conflicting questions, foreign agents and late first observations cannot supply that proof. A growing final aggregate remains at its current turn's end. These display anchors repair existing saved history without rewriting messages, cursors or task ownership, and travel through Desktop and Remote reads.
+
 ```mermaid
 flowchart TD
   UI[OneCode desktop UI] --> IPC[Preload and IPC]
@@ -384,6 +386,8 @@ Windows update preparation reconciles restored orphan WSL custody before quittin
 ## Local API harness
 
 `src/main/api/providers.ts` registers remote API adapters using the transport-neutral contracts in `api/types.ts`. OpenRouter is the first adapter. `api/runner.ts` owns bounded, checkpointed API inference, durable local session turns and per-session scheduling. Existing OpenRouter entry points retain compatibility aliases and history names. Provider definitions declare browser versus API transport explicitly.
+
+`openrouter/attribution.ts` owns OneCode's public app URL, title and `programming-app,personal-agent` categories using OpenRouter's documented attribution headers. The OpenRouter client and Goal/Loop requests share that identity; custom Goal endpoints receive no OpenRouter attribution. These fixed public headers contain no user, device or chat data. App attribution does not guarantee access to restricted models or certify marketplace approval.
 
 `api/tools.ts` registers the same Core, desktop, code-mode, plugin and managed-skill owners used by browser providers. A current-checked local API turn supplies in-process caller/session identity, never a fabricated browser receipt. Every outer/nested call rechecks that owner; code-mode children rebuild their registry from live effective capabilities and approved roots. Read-only and platform capability overrides apply.
 

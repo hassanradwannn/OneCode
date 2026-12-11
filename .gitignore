@@ -35,6 +35,17 @@ resources/updater/*
 *.pem
 *.p12
 *.pfx
+*.key
+*.p8
+
+# Local authentication files and package-manager credentials.
+.npmrc
+.netrc
+.git-credentials
+id_rsa
+id_ed25519
+*.env
+*.env.*
 
 # Tests and manual development diagnostics are retained locally, not published.
 /test/

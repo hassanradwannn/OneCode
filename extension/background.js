@@ -2527,7 +2527,20 @@ function desktopInputReuseCandidate(tab) {
   } catch { return false; }
 }
 
-async function deliverDesktopInputs(inputs, background, reusableConversations = [], activeIds, refreshRendering = async () => {}, existingTabs) {
+// A status snapshot taken before a live Steer election cannot retire that
+// newer election. The next full snapshot can retire it normally.
+let liveSteerElectionRevision = 0;
+const liveSteerElections = new Map();
+function desktopInputOffer(input, target) {
+  return { type: 'clf-desktop-input', id: input.id, conversationId: target,
+    ...(input.warmupRecovery ? { warmupRecovery: input.warmupRecovery } : {}),
+    ...(!target && typeof input.project === 'string' && /^g-p-[0-9a-f]{32}$/.test(input.project) ? { project: input.project } : {}),
+    ...(input.recovery ? { recovery: input.recovery } : {}),
+    ...(input.silenceTurnId ? { silenceTurnId: input.silenceTurnId } : {}),
+    ...(input.steerTurnId ? { steerTurnId: input.steerTurnId } : {}), ...(input.steerNow ? { steerNow: true } : {}),
+    ...(input.directTurn ? { directTurn: input.directTurn } : {}), ...(input.lifetime ? { lifetime: input.lifetime } : {}) };
+}
+async function deliverDesktopInputs(inputs, background, reusableConversations = [], activeIds, refreshRendering = async () => {}, existingTabs, snapshotRevision = liveSteerElectionRevision) {
   if (!Array.isArray(inputs)) return;
   // A stale app offer must not route an API/unknown transport through Gemini's
   // native fallback. Reject it before querying, electing, reusing or opening tabs.
@@ -2538,8 +2551,9 @@ async function deliverDesktopInputs(inputs, background, reusableConversations = 
   if (Array.isArray(activeIds)) {
     const active = new Set(activeIds);
     const releases = [];
-    for (const id of Object.keys(inputOpenings)) if (!active.has(id)) {
+    for (const id of Object.keys(inputOpenings)) if (!active.has(id) && (liveSteerElections.get(id)?.revision ?? 0) <= snapshotRevision) {
       delete inputOpenings[id];
+      liveSteerElections.delete(id);
       releases.push(activeTabs?.set(`input:${id}`, []).catch(() => undefined));
     }
     await Promise.all(releases);
@@ -2663,7 +2677,13 @@ async function deliverDesktopInputs(inputs, background, reusableConversations = 
     }
     // An existing target spends the same opening authority as a newly created tab.
     // Losing it never authorizes another creation or a transfer to a different chat.
-    if (tab && !elected) await elect(input.id, { tab: tab.id, stage: 'ready', conversationId: target });
+    if (tab && !elected) {
+      // A live Steer can elect the already-open document while this pass is
+      // awaiting Chrome. Never overwrite its newer custody or input receipt.
+      const newer = elections[input.id];
+      if (newer && (newer.tab !== tab.id || newer.stage !== 'ready' || newer.conversationId !== target)) continue;
+      if (!newer) await elect(input.id, { tab: tab.id, stage: 'ready', conversationId: target });
+    }
     if (!tab) {
       // Handout is opening authority, not a missing delivery receipt. A closed or
       // unresponsive elected document never grants another opening attempt.
@@ -2784,13 +2804,7 @@ async function deliverDesktopInputs(inputs, background, reusableConversations = 
       // new document already registered during tab placement, deliver now.
       if (!tabDocuments[String(tab.id)]) continue;
     }
-    offerDesktopInput(tab.id, { type: 'clf-desktop-input', id: input.id, conversationId: target,
-      ...(input.warmupRecovery ? { warmupRecovery: input.warmupRecovery } : {}),
-      ...(!target && typeof input.project === 'string' && /^g-p-[0-9a-f]{32}$/.test(input.project) ? { project: input.project } : {}),
-      ...(input.recovery ? { recovery: input.recovery } : {}),
-      ...(input.silenceTurnId ? { silenceTurnId: input.silenceTurnId } : {}),
-      ...(input.steerTurnId ? { steerTurnId: input.steerTurnId } : {}), ...(input.steerNow ? { steerNow: true } : {}),
-      ...(input.directTurn ? { directTurn: input.directTurn } : {}), ...(input.lifetime ? { lifetime: input.lifetime } : {}) });
+    offerDesktopInput(tab.id, desktopInputOffer(input, target));
   }
 }
 
@@ -3392,10 +3406,64 @@ async function ensurePaired() {
   return true;
 }
 
+let liveSteerFlight = null;
+let liveSteerAgain = false;
+function offerLiveSteers() {
+  if (liveSteerFlight) { liveSteerAgain = true; return liveSteerFlight; }
+  liveSteerFlight = (async () => {
+    do {
+      liveSteerAgain = false;
+      const intent = connectionEpoch;
+      const current = () => intent === connectionEpoch && Boolean(token) && !disconnected;
+      if (!current()) return;
+      const reply = await call('/input/steers');
+      if (!current() || !reply.ok || !Array.isArray(reply.data?.inputs) || !reply.data.inputs.length) continue;
+      let timer;
+      let tabs;
+      try {
+        tabs = await Promise.race([chrome.tabs.query({ url: CHATGPT_TAB_URLS }),
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), 5000); })]);
+      } finally { clearTimeout(timer); }
+      if (!current() || !Array.isArray(tabs)) return;
+      for (const input of reply.data.inputs.slice(0, 50)) {
+        const target = cleanConversationId(input?.conversationId);
+        if (!target || providerForConversation(target) !== 'chatgpt' || !/^[a-f0-9-]{36}$/i.test(input.id) ||
+            !(input.steerNow === true || input.steerTurnId && input.directTurn?.questionId && input.steerTurnId === input.directTurn.id)) continue;
+        if (browserRepairActions.has(target)) { steersWaitingForRepair.add(target); continue; }
+        const matching = tabs.filter(tab => !tab.pendingUrl && !tab.frozen && !tab.discarded && conversationFromUrl(tab.url) === target);
+        const elected = inputOpenings[input.id];
+        const tab = elected ? matching.find(tab => elected.tab === tab.id && elected.stage === 'ready' && elected.conversationId === target) :
+          matching.length === 1 ? matching[0] : null;
+        if (!tab || !current()) continue;
+        const documentId = tabDocuments[String(tab.id)];
+        const source = { tab: tab.id, documentId, navigationEpoch: tabEpochs[String(tab.id)] };
+        if (!documentId || !ownsDocument(source)) continue;
+        // Reuse the normal election and single offer owner. No fresh tab,
+        // navigation, repair bypass, claim or Send is allowed in this lane.
+        if (!elected) {
+          if (Object.keys(inputOpenings).length >= 1000) continue;
+          inputOpenings[input.id] = { tab: tab.id, stage: 'ready', conversationId: target };
+        }
+        liveSteerElections.set(input.id, { revision: ++liveSteerElectionRevision, target });
+        steeringChats.add(target);
+        await persistLive();
+        if (!current() || !ownsDocument(source) || inputOpenings[input.id]?.tab !== tab.id) continue;
+        if (browserRepairActions.has(target)) { steersWaitingForRepair.add(target); continue; }
+        offerDesktopInput(tab.id, desktopInputOffer(input, target));
+      }
+    } while (liveSteerAgain);
+  })().finally(() => { liveSteerFlight = null; });
+  return liveSteerFlight;
+}
+
 function maintain(woken = false) {
   // Alarm, observation-drain and startup can arrive while tabs.create is awaiting Chrome.
   // Share the whole scan/create pass so one outbox UUID cannot acquire two tabs before ACK.
-  if (maintenanceFlight) { maintenanceAgain ||= woken; return maintenanceFlight; }
+  if (maintenanceFlight) {
+    maintenanceAgain ||= woken;
+    if (woken) void offerLiveSteers().catch(() => undefined);
+    return maintenanceFlight;
+  }
   maintenanceFlight = (async () => {
     do { maintenanceAgain = false; await maintainOnce(); } while (maintenanceAgain);
   })().finally(() => { maintenanceFlight = null; });
@@ -3771,6 +3839,7 @@ async function reloadForExtensionUpdate(offer, liveOpenings, liveCommands) {
 }
 
 async function maintainOnce() {
+  const snapshotRevision = liveSteerElectionRevision;
   const observation = ++maintenancePhaseSequence;
   const phase = stage => {
     if (maintenancePhase?.observation === observation)
@@ -3843,7 +3912,8 @@ async function maintainOnce() {
   const offeredInputs = Array.isArray(reply.data.inputs) ? reply.data.inputs : [];
   const isSteer = input => input?.steerNow === true || input?.steerTurnId && input.directTurn?.questionId &&
     input.steerTurnId === input.directTurn.id;
-  steeringChats = new Set(offeredInputs.filter(isSteer).map(input => cleanConversationId(input.conversationId)).filter(Boolean));
+  steeringChats = new Set([...offeredInputs.filter(isSteer).map(input => cleanConversationId(input.conversationId)).filter(Boolean),
+    ...[...liveSteerElections.values()].filter(row => row.revision > snapshotRevision).map(row => row.target)]);
   const nextProvider = ['chatgpt', 'gemini', 'claude'].includes(reply.data.provider) ? reply.data.provider : 'gemini';
   if (nextProvider !== selectedProvider) {
     selectedProvider = nextProvider;
@@ -4003,7 +4073,7 @@ async function maintainOnce() {
   phase('input-delivery');
   await deliverDesktopInputs(inputs, reply.data.background === true,
     Array.isArray(reply.data.reusableConversations) ? reply.data.reusableConversations.filter(id => !repairConversations.has(id)) : [],
-    reply.data.inputOpeningIds, refreshRendering);
+    reply.data.inputOpeningIds, refreshRendering, undefined, snapshotRevision);
   // An elected input applies its own rendering policy before preparation or
   // offering. Group-wide lock bookkeeping must not queue its delivery behind
   // unrelated sleeping documents that each need a bounded browser reply.

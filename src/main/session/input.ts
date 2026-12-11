@@ -2185,12 +2185,14 @@ export async function recordedBrowserSteer(session: SessionSummary, browser: str
 
 type BrowserRecoveryOffer = { questionId: string; stop: boolean; phase?: NonNullable<InputEntry['recovery']>['phase']; checkTerminal?: true };
 
-export function pendingBrowserInputs(): Promise<Array<{ id: string; conversationId: string | null; chatProvider?: ChatProvider; modelSurface?: import('../../shared/chat-models.js').NativeModelSurface; steerTurnId?: string; steerNow?: true; warmupRecovery?: ReturnType<typeof warmupRecoveryView>; recovery?: BrowserRecoveryOffer; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string }>> {
+export function pendingBrowserInputs(steerOnly = false): Promise<Array<{ id: string; conversationId: string | null; chatProvider?: ChatProvider; modelSurface?: import('../../shared/chat-models.js').NativeModelSurface; steerTurnId?: string; steerNow?: true; warmupRecovery?: ReturnType<typeof warmupRecoveryView>; recovery?: BrowserRecoveryOffer; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string }>> {
   return serial(async () => {
     const result: Array<{ id: string; conversationId: string | null; chatProvider?: ChatProvider; modelSurface?: import('../../shared/chat-models.js').NativeModelSurface; steerTurnId?: string; steerNow?: true; warmupRecovery?: ReturnType<typeof warmupRecoveryView>; recovery?: BrowserRecoveryOffer; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string }> = [];
     const current = await load();
     const updates = new Map<string, InputEntry>();
     for (let entry of browserOrder(current)) {
+      if (steerOnly && (!entry.conversationId || chatProviderForConversation(entry.conversationId) !== 'chatgpt' ||
+          (entry.sendNowAt === undefined && !(entry.steerTurnId && entry.directTurn?.questionId)))) continue;
       if (companionOf(current, entry)) continue;
       if (!preparable(entry) || entry.dueAt > Date.now()) continue;
       if (entry.sendNowAt !== undefined && entry.sessionId && entry.state === 'queued') {
