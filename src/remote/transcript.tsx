@@ -301,11 +301,19 @@ export function Transcript({ events, sessionId, conversationId, openRequestId }:
     }
   }
   const presentations = ordered.flatMap(row => row.presentation ? [row.presentation] : []);
+  const activePresentationTurns = new Set<string>();
+  for (const event of ordered) if (event.turnId) {
+    if (event.kind === 'turn_start') activePresentationTurns.add(event.turnId);
+    else if (event.kind === 'turn_end') activePresentationTurns.delete(event.turnId);
+  }
   const inlineIds = new Set(ordered.flatMap(row => row.kind === 'assistant_message'
-    ? [...hiddenNativePresentations(row.nativeMarkup?.capture, row.nativeMarkup?.messageId, presentations, row.final === true)] : []));
+    ? [...hiddenNativePresentations(row.nativeMarkup?.capture, row.nativeMarkup?.messageId, presentations, row.final === true,
+      Boolean(row.turnId && activePresentationTurns.has(row.turnId)))] : []));
   const rows: Array<ControlApiEvent | ControlApiEvent[]> = [];
   for (const event of ordered) {
     if (event.presentation && inlineIds.has(event.presentation.id)) continue;
+    if (event.turnId && activePresentationTurns.has(event.turnId) && event.presentation?.provider === 'chatgpt' &&
+        /^dil:\d+$/.test(event.presentation.nativeSource?.surface ?? '')) continue;
     if (event.kind === 'chat_error' && !hasChatErrorEvidence(event)) continue;
     if (!event.presentation && !['user_message', 'assistant_message', 'tool_call', 'chat_error', 'native_image', 'native_video', 'progress', 'page_tool'].includes(event.kind)) continue;
     const previous = rows.at(-1);

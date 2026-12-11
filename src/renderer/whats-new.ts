@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.14': {
+    lead: () => 'Keep ChatGPT diagrams in place while replies stream.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Complete inline diagrams', text: () => 'Show both sides of streamed diagrams where they appear in the reply and keep the finished version in chat history.' }
+    ]
+  },
   '1.6.13': {
     lead: () => 'More stable streaming previews and native response completion.',
     highlights: [

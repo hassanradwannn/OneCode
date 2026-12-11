@@ -4846,11 +4846,15 @@ function paintDetail(followBottom = historyBefore === null): void {
   const workers = sessions.filter(entry => entry.origin?.kind === 'worker' && entry.origin.fromSessionId === selectedId && selectedId !== null);
   const items = timelineItems(shown);
   const presentations = shown.flatMap(row => row.kind === 'progress' && row.presentation ? [row.presentation] : []);
+  const activePresentationTurn = openTurnId(events);
   const inlineIds = new Set(shown.flatMap(row => row.kind === 'assistant_message'
-    ? [...hiddenNativePresentations(row.renderedHtml, row.providerMessageId ?? row.messageId, presentations, row.final)] : []));
+    ? [...hiddenNativePresentations(row.renderedHtml, row.providerMessageId ?? row.messageId, presentations, row.final,
+      Boolean(activePresentationTurn && row.turnId === activePresentationTurn))] : []));
   const latestCompaction = items.filter(item => item.kind === 'compaction').at(-1);
   for (const item of items) {
     if (item.kind === 'event' && item.event.kind === 'progress' && item.event.presentation && inlineIds.has(item.event.presentation.id)) continue;
+    if (item.kind === 'event' && item.event.kind === 'progress' && activePresentationTurn && item.event.turnId === activePresentationTurn &&
+        item.event.presentation?.provider === 'chatgpt' && /^dil:\d+$/.test(item.event.presentation.nativeSource?.surface ?? '')) continue;
     if (item.kind === 'event' && duplicateErrors.has(item.event.seq)) continue;
     appendRetiredInputs(item.kind === 'event' ? item.event.time : item.block.time);
     if (!deps.state()?.config.ui.developerMode && item.kind === 'event' && item.event.source === 'app' && item.event.kind === 'progress' && item.event.progressId?.startsWith('browser-repair:')) continue;

@@ -28,7 +28,8 @@ export async function writePresentation(sessionId: string, value: ArtifactPresen
     if (previous?.presentation?.status === 'ready' && JSON.stringify(previous.localVideo) !== JSON.stringify(localVideo))
       throw new Error('Completed media cannot be replaced by another completion');
     if (previous && JSON.stringify(previous.presentation) === JSON.stringify(value)) return false;
-    const sourceMessage=nativeOrigin?.messageId?(await readEvents(sessionId)).find(event=>event.kind==='assistant_message'&&event.messageId===nativeOrigin.messageId):undefined;
+    const sourceMessage = nativeOrigin?.messageId ? (await readEvents(sessionId)).find(event =>
+      event.kind === 'assistant_message' && (event.providerMessageId ?? event.messageId) === nativeOrigin.messageId) : undefined;
     const refreshed = !nativeOrigin?.messageId && previous?.presentation?.status === 'ready' && value.status === 'ready' &&
       (previous.presentation.revision !== value.revision || previous.presentation.openId !== value.openId);
     const time = refreshed ? Date.now() : previous?.time ?? sourceMessage?.time ?? Date.now();

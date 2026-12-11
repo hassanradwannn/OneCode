@@ -23,8 +23,14 @@ export function nativeArtifactBindings(capture: { text: string; truncated: boole
 }
 
 export function hiddenNativePresentations(capture: { text: string; truncated: boolean } | null | undefined,
-  messageId: string | undefined, presentations: readonly ArtifactPresentation[], final = true): Set<string> {
+  messageId: string | undefined, presentations: readonly ArtifactPresentation[], final = true, deferUnplaced = false): Set<string> {
   const hidden = new Set([...nativeArtifactBindings(capture, messageId, presentations).values()].map(item => item.id));
+  // During the exact active response, an early DIL snapshot may arrive before
+  // the message's slot observation. Do not append it at the end and then move
+  // it into the answer. Keep the source fallback until that slot is known.
+  if (!final && deferUnplaced && messageId) for (const item of presentations) {
+    if (item.provider === 'chatgpt' && item.nativeSource?.messageId === messageId && /^dil:\d+$/.test(item.nativeSource.surface)) hidden.add(item.id);
+  }
   if (!final) return hidden;
   const markup = nativeMessageMarkup(capture, messageId);
   if (!markup) return hidden;

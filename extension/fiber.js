@@ -40,8 +40,8 @@
 (() => {
   'use strict';
 
-  /** Bumped when the descriptor shape changes, so a stale pair cannot half-understand. */
-  const VERSION = 52;
+  /** Keep the descriptor reader and the recorder on the same capture contract. */
+  const VERSION = 53;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -1140,9 +1140,33 @@
       'fill-opacity', 'stroke-opacity', 'text-anchor', 'dominant-baseline', 'paint-order'
     ]);
     const drop = 'script,style,iframe,object,embed,link,meta,base,video,audio,canvas,[hidden],[aria-hidden="true"],[data-code-block-controls],[data-markdown-copy="exclude"]';
+    // ChatGPT paints authored SVGs as offline images in DIL. Keep them as images
+    // in the sandboxed artifact document, where SVG image mode disables scripting.
+    const svgImage = node => {
+      if (!node.matches('img[data-d-component="svg"]')) return '';
+      const src = node.getAttribute('src') ?? '';
+      return src.length <= MAX_PROVIDER_ARTIFACT_TEXT &&
+        /^data:image\/svg\+xml(?:;charset=utf-8)?,%3csvg(?:%20|%0a|%09|%0d)/i.test(src) ? src : '';
+    };
+    // The provider mounts an expand affordance after an SVG has finished. It is
+    // presentation chrome, not an authored button or a media/reply-control owner.
+    // Do not let that late mount invalidate the visual's already published slot.
+    const chrome = node => !!node.closest('[hidden],[aria-hidden="true"],[data-code-block-controls],[data-markdown-copy="exclude"]') || (node.matches('button') &&
+      !node.hasAttribute('data-d-component') && !node.hasAttribute('data-copy-text') &&
+      /^(?:expand(?: (?:diagram|visual|preview|chart|image))?|view fullscreen|full screen|fullscreen)$/i.test(
+        (node.getAttribute('aria-label') || node.getAttribute('title') || '').trim()) &&
+      !node.textContent.trim() && !!node.querySelector('svg'));
     const controls = 'details,summary';
     const references = 'a,[role="link"],[data-testid="chatgpt-citation"],[data-citation-id],[data-citation-index],[data-client-defined-widget*="citation"],[data-client-defined-widget*="reference"],[data-d-component="popover-trigger"]';
     const interactive = 'button,input,select,textarea,img,iframe,canvas,video,audio';
+    const hasForeignControls = node => node.matches(interactive) && !svgImage(node) ||
+      [...node.querySelectorAll(interactive)].some(control => !chrome(control) && !svgImage(control));
+    const paintedSelector = '[style*="background-color"],[style*="flex-grow"],[style*="aspect-ratio"]';
+    const hasVisualLayout = node => {
+      const style = node.style;
+      return !!(style.gridTemplateColumns || style.gridTemplateRows || style.aspectRatio ||
+        /^(?:inline-)?grid$/.test(style.display) || node.isConnected && /^(?:inline-)?grid$/.test(getComputedStyle(node).display));
+    };
     const localCheckbox = 'button[type="button"][role="checkbox"][data-d-component="checkbox"]';
     const nativeProgress = /^(\d{1,2}) of (\d{1,2}) completed$/i;
     const checklistOf = card => {
@@ -1180,35 +1204,30 @@
       return { states, action, counter: counters.length === 1 ? counters[0] : null };
     };
     const visual = node => {
-      if (!node || node.closest('[data-client-defined-widget="code_block"]')) return false;
+      if (!node || node.closest('[data-client-defined-widget="code_block"]') || chrome(node)) return false;
       // Link/citation chrome (including document icons) is not an authored visual.
       // Keep its surrounding prose in the transcript; never snapshot it as a diagram.
       if (node.matches(references) || node.closest(references)) return false;
       // Media relays and portable reply controls have their own import owners.
       // Exporting an ancestor would replace those working surfaces with inert
       // images/buttons after provider URLs and event handlers are removed.
-      if (node.matches('button,input,select,textarea,img,iframe,canvas,video,audio') ||
-          node.querySelector('button,input,select,textarea,img,iframe,canvas,video,audio')) return false;
-      const style = node.style;
-      if (style.gridTemplateColumns || style.gridTemplateRows || style.aspectRatio ||
-          style.display === 'grid' || style.display === 'inline-grid') return true;
-      if (node.isConnected && /^(?:inline-)?grid$/.test(getComputedStyle(node).display)) return true;
+      if (hasForeignControls(node)) return false;
+      if (hasVisualLayout(node) || svgImage(node)) return true;
       if (node.querySelector(controls) || [...node.querySelectorAll('svg')].some(svg =>
-        svg.getAttribute('data-d-component') !== 'icon' && !svg.closest(references))) return true;
-      const painted = [...node.querySelectorAll('[style*="background-color"],[style*="flex-grow"],[style*="aspect-ratio"]')].filter(child => !child.closest(references));
+        svg.getAttribute('data-d-component') !== 'icon' && !svg.closest(references) && !chrome(svg) && !svg.closest('button'))) return true;
+      const painted = [...node.querySelectorAll(paintedSelector)].filter(child => !child.closest(references) && !chrome(child));
       return painted.length >= 2;
     };
     // Keep the established response-local ordinals when excluding old citation false positives.
     // Existing retained diagrams must not inherit another surface's immutable identity.
     const priorVisual = node => {
-      if (!node || node.closest('[data-client-defined-widget="code_block"]') ||
-          node.matches('button,input,select,textarea,img,iframe,canvas,video,audio') ||
-          node.querySelector('button,input,select,textarea,img,iframe,canvas,video,audio')) return false;
-      const style = node.style;
-      return Boolean(style.gridTemplateColumns || style.gridTemplateRows || style.aspectRatio ||
-        /^(?:inline-)?grid$/.test(style.display) || node.isConnected && /^(?:inline-)?grid$/.test(getComputedStyle(node).display) ||
-        node.querySelector(controls + ',svg') || node.querySelectorAll('[style*="background-color"],[style*="flex-grow"],[style*="aspect-ratio"]').length >= 2);
+      if (!node || node.closest('[data-client-defined-widget="code_block"]') || chrome(node) || hasForeignControls(node)) return false;
+      return hasVisualLayout(node) || !!svgImage(node) || !!node.querySelector(controls + ',svg') ||
+        node.querySelectorAll(paintedSelector).length >= 2;
     };
+    const referenceVisual = node => !!node.closest(references) ||
+      !hasVisualLayout(node) && !!node.querySelector(references) &&
+      [...node.querySelectorAll(`svg,img,${paintedSelector},${controls}`)].every(child => !!child.closest(references) || chrome(child));
     const safeStyle = node => {
       const kept = [];
       // Read the mounted, exactly owned surface. A detached HTML copy has lost the
@@ -1255,6 +1274,7 @@
         if (checklist?.states.has(originals[at])) controlStates.set(copies[at], checklist.states.get(originals[at]));
       }
       localOnly?.remove();
+      for (let at = 1; at < originals.length; at++) if (chrome(originals[at])) copies[at]?.remove();
       for (const node of [...copy.querySelectorAll(drop)]) node.remove();
       const elements = [copy, ...copy.querySelectorAll('*')];
       for (const node of elements) {
@@ -1265,6 +1285,11 @@
         const align = node.getAttribute('data-d-align');
         const justify = node.getAttribute('data-d-justify');
         const keep = new Map();
+        const imageSource = svgImage(node);
+        if (imageSource) {
+          keep.set('src', imageSource);
+          keep.set('alt', (node.getAttribute('alt') || '').slice(0, 500));
+        }
         for (const attr of [...node.attributes]) {
           const name = attr.name.toLowerCase(), value = attr.value;
           if (name === 'dir' && /^(?:ltr|rtl|auto)$/.test(value) || name === 'title' && value.length <= 500 ||
@@ -1274,12 +1299,13 @@
               ['checked','selected','disabled','readonly','multiple','open'].includes(name) ||
               tag === 'svg' && ['viewbox','width','height','preserveaspectratio','fill','stroke'].includes(name) ||
               ['path','line','polyline','polygon','circle','ellipse','rect','text','g'].includes(tag) &&
-                ['d','x','y','x1','y1','x2','y2','cx','cy','r','rx','ry','points','fill','stroke','stroke-width','transform'].includes(name)) {
+                ['d','x','y','x1','y1','x2','y2','cx','cy','r','rx','ry','width','height','points','fill','stroke','stroke-width','transform'].includes(name)) {
             keep.set(name, value);
           }
         }
         for (const attr of [...node.attributes]) node.removeAttribute(attr.name);
-        for (const [name, value] of keep) node.setAttribute(name, value);
+        for (const [name, value] of keep) node.setAttribute(tag === 'svg' && name === 'viewbox' ? 'viewBox' :
+          tag === 'svg' && name === 'preserveaspectratio' ? 'preserveAspectRatio' : name, value);
         if (controlStates.has(node)) {
           node.setAttribute('data-onecode-checklist-checkbox', '');
           node.setAttribute('aria-checked', String(controlStates.get(node)));
@@ -1299,7 +1325,6 @@
         if (align && /^(?:start|center|end|stretch|baseline)$/.test(align) && !node.style.alignItems) node.style.alignItems = align;
         if (justify && /^(?:start|center|end|stretch|space-between|space-around|space-evenly)$/.test(justify) && !node.style.justifyContent) node.style.justifyContent = justify;
         if (tag === 'a') node.removeAttribute('href');
-        if (tag === 'img' && !/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(node.getAttribute('src') || '')) node.removeAttribute('src');
         if (tag === 'form') node.removeAttribute('action');
       }
       const body = copy.outerHTML;
@@ -1328,6 +1353,11 @@
       if (blocks.length !== 1) continue;
       const block = blocks[0];
       const responses = [...block.querySelectorAll('[data-dil-response]')];
+      if (responses.some(response => {
+        const owner = response.closest('[data-dil-source-message-id]')?.getAttribute('data-dil-source-message-id');
+        const bodyOwner = response.getAttribute('data-dil-message-id');
+        return (owner && owner !== message.rawMessageId) || (bodyOwner && bodyOwner !== message.rawMessageId);
+      })) continue;
       const transcript = block.cloneNode(true);
       const sourceNodes = [...block.querySelectorAll('*')];
       const transcriptNodes = [...transcript.querySelectorAll('*')];
@@ -1350,7 +1380,13 @@
       for (const response of responses) {
         const priorCandidates = [...response.querySelectorAll('[data-d-component]')].filter(priorVisual);
         const priorSelected = priorCandidates.filter(node => !priorCandidates.some(parent => parent !== node && parent.contains(node)));
-        for (let at = 0; at < priorSelected.length; at++) if (surface + at < 100 && !visual(priorSelected[at])) excluded.push(`dil:${surface + at}`);
+        for (let at = 0; at < priorSelected.length; at++) {
+          const node = priorSelected[at];
+          // Only positive reference evidence may retire an earlier false import.
+          // A visual temporarily losing its paint/controls is not a reference.
+          if (surface + at < 100 && !visual(node) && referenceVisual(node))
+            excluded.push(`dil:${surface + at}`);
+        }
         const candidates = priorCandidates.filter(visual);
         const selected = candidates.filter(node => !candidates.some(parent => parent !== node && parent.contains(node)));
         legacyRoots.push(...selected);
@@ -1391,6 +1427,7 @@
           if (!original.matches('em,i') && /italic|oblique/.test(style.fontStyle) && !/italic|oblique/.test(parent?.fontStyle || '')) tags.push('em');
           for (const tag of tags) { const mark = document.createElement(tag); mark.append(...copy.childNodes); copy.append(mark); }
         }
+        for (let at = 0; at < sourceNodes.length; at++) if (chrome(sourceNodes[at])) transcriptNodes[at]?.remove();
         for (const node of [...transcript.querySelectorAll('script,style,iframe,object,embed,template,[hidden],[aria-hidden="true"],[data-code-block-controls],[data-markdown-copy="exclude"]')]) node.remove();
         const attrs = new Set(['dir','href','src','alt','title','role','colspan','rowspan','type','value','min','max','id','for','style',
           'data-onecode-native-surface','data-onecode-checked','data-dil-response','data-dil-source-message-id','data-d-component','data-client-defined-widget',
@@ -1572,6 +1609,18 @@
       try {
         const holder = block.closest && block.closest('[data-message-id]');
         id = holder ? str(holder.getAttribute('data-message-id')) : null;
+        if (!id && conversationId) {
+          // DIL itself supplies an exact public source-message id. Unlike a
+          // selection stamp on an outer wrapper, this survives final rendering.
+          const wrappers = [...block.querySelectorAll('[data-dil-source-message-id]')];
+          if (block.hasAttribute('data-dil-source-message-id')) wrappers.unshift(block);
+          const owned = wrappers.filter(node => !node.closest('[hidden],[aria-hidden="true"],template') &&
+            [...node.querySelectorAll('[data-dil-response][data-dil-message-id]')].some(body =>
+              body.closest('[data-dil-source-message-id]') === node &&
+              body.getAttribute('data-dil-message-id') === node.getAttribute('data-dil-source-message-id')));
+          const declared = new Set(owned.map(node => node.getAttribute('data-dil-source-message-id')));
+          if (declared.size === 1) id = str([...declared][0]);
+        }
         if (!id && conversationId) {
           // GPT-6's DIL wrapper may expose its owner only here, not on a
           // data-message-id parent. Match both identities, never the DOM order.

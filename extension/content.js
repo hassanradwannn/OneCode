@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 174;
+  const RECORDER_VERSION = 175;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -4259,7 +4259,8 @@
   // 24: adds typed ChatGPT Canvas artifact revisions and generated-video descriptors.
   // 35: adds a bounded mounted-history cursor so repeated scans backfill older native public
   //     thoughts/activity instead of permanently rereading only the newest six turn groups.
-  const FIBER_VERSION = 52;
+  // 53: retains exact DIL diagram images and admits the authored inline slot.
+  const FIBER_VERSION = 53;
   const FIBER_TIMEOUT_MS = 1500;
   const FIBER_MAX_ROWS = 400;
   /** Assistant turns whose per-call evidence is accepted from one scan. */
@@ -6188,8 +6189,9 @@
           serial: serial++
         });
       }
-      items.sort((left, right) => left.order - right.order || (left.partOrder || 0) - (right.partOrder || 0) ||
-        Number(right.type === 'artifact' && Boolean(right.value.nativeSurface)) - Number(left.type === 'artifact' && Boolean(left.value.nativeSurface)) || left.serial - right.serial);
+      // The DIL message supplies the exact inline slot. Record it before its
+      // same-order artifact, so the presentation is never published ahead of its anchor.
+      items.sort((left, right) => left.order - right.order || (left.partOrder || 0) - (right.partOrder || 0) || left.serial - right.serial);
 
       for (const item of items) {
         // The shared native wrapper also contains old A/B history. Retaining C's
