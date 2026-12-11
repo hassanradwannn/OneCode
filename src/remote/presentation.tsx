@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { isProviderImportedArtifact, type ArtifactSnapshot } from '../shared/artifact.js';
 import type { ControlApiEvent } from '../shared/control-api.js';
-import { createArtifactPreview } from '../renderer/artifact-preview.js';
+import { createBufferedArtifactPreview } from '../renderer/buffered-artifact-preview.js';
+import { mutatePreviewLayout } from '../renderer/preview-layout.js';
 import { request } from './api.js';
 import type { NativeVideoPlayback, NativeVideoPlaybackChunk } from '../shared/native-media.js';
 import { Icon } from './composer-controls.js';
@@ -65,6 +66,7 @@ export function RichPresentation({ event, sessionId, ended = false, openRequestI
   const row = useRef<HTMLElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const previewControls = useRef<HTMLSpanElement>(null);
+  const buffer = useRef<ReturnType<typeof createBufferedArtifactPreview> | null>(null);
   const asset = presentation?.asset ?? event.asset;
   const generating = presentation?.status === 'generating' || event.providerStatus === 'in_progress';
   useEffect(() => {
@@ -82,19 +84,29 @@ export function RichPresentation({ event, sessionId, ended = false, openRequestI
     setError('');
     setChrome('loading');
     row.current?.style.removeProperty('--artifact-native-width');
-    let alive = true; let handle: ReturnType<typeof createArtifactPreview> | undefined;
-    const artifactId = presentation.artifactId, parent = stage.current;
+    const parent = stage.current;
+    const owner = createBufferedArtifactPreview(parent, change => mutatePreviewLayout(parent, change));
+    buffer.current = owner;
+    return () => { owner.destroy(); if (buffer.current === owner) buffer.current = null; };
+  }, [sessionId, presentation?.artifactId, generating]);
+  useEffect(() => {
+    if (!presentation?.artifactId || generating || !buffer.current) return;
+    setError('');
+    let alive = true;
+    const owner = buffer.current;
+    const artifactId = presentation.artifactId;
     void request<ArtifactSnapshot | null>(`sessions/${sessionId}/artifacts/${artifactId}?revision=${presentation.revision ?? 1}`).then(snapshot => {
       if (!alive) return;
-      if (!snapshot || snapshot.artifact.id !== artifactId) { setError('Artifact preview unavailable'); return; }
+      if (!snapshot || snapshot.artifact.id !== artifactId || presentation.revision !== undefined && snapshot.revision.revision !== presentation.revision) { setError('Artifact preview unavailable'); return; }
       const imported = isProviderImportedArtifact(snapshot.artifact.origin);
-      setChrome(imported ? 'imported' : 'full');
-      handle = createArtifactPreview({ parent, controls: previewControls.current ?? undefined, viewportControls: !imported, files: snapshot.revision.files, kind: snapshot.artifact.kind, entrypoint: snapshot.artifact.entrypoint, origin: snapshot.artifact.origin,
-        onSize: size => { if (alive) row.current?.style.setProperty('--artifact-native-width', `${size.width + (imported ? 0 : 2)}px`); },
+      owner.show({ controls: previewControls.current ?? undefined, viewportControls: !imported, files: snapshot.revision.files, kind: snapshot.artifact.kind, entrypoint: snapshot.artifact.entrypoint, origin: snapshot.artifact.origin,
+        onCommit: () => { if (alive) setChrome(imported ? 'imported' : 'full'); },
+        onFailure: () => { if (alive) setError('Artifact preview unavailable'); },
+        onSize: size => { if (buffer.current === owner) row.current?.style.setProperty('--artifact-native-width', `${size.width + (imported ? 0 : 2)}px`); },
         createDocument: document => request<{ id: string; url: string }>('previews', { sessionId, artifactId, revision: snapshot.revision.revision, document }),
         releaseDocument: id => { void request('previews/release', { id }).catch(() => undefined); } });
     }).catch(error => alive && setError(error.message));
-    return () => { alive = false; handle?.destroy(); };
+    return () => { alive = false; owner.cancelPending(); };
   }, [sessionId, presentation?.artifactId, presentation?.revision, generating]);
   if (generating) return <div className={`generation-placeholder ${ended ? 'is-interrupted' : ''}`} role="status" aria-busy={!ended} aria-label={ended ? 'Generation interrupted' : 'Generating'} title={ended ? 'Generation interrupted' : 'Generating'} />;
   if (presentation?.status === 'failed') return <p role="status">Generation failed</p>;

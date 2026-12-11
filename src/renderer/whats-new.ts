@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.6.13': {
+    lead: () => 'More stable streaming previews and native response completion.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Smoother chat updates', text: () => 'Keep existing previews visible while new revisions load and avoid duplicate presentation updates.' },
+      { icon: 'i-steps', title: () => 'More reliable completion', text: () => 'Preserve exact terminal evidence across temporary provider remounts and check the live recorder when a page is still loading.' }
+    ]
+  },
   '1.6.12': {
     lead: () => 'Set up and manage scheduled jobs in the Cron jobs sidebar.',
     highlights: [

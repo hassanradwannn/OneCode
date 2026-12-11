@@ -11,7 +11,7 @@ import { createWorkspaceDocks } from './workspace-docks.js';
 import { createArtifactPanel } from './artifact-panel.js';
 import { createWorkbenchBrowserPanel } from './workbench-browser.js';
 import { createMediaPanel } from './media-panel.js';
-import { generationPlaceholder, inlinePresentation, loadInlineVideo, retireDetachedPresentations } from './inline-presentation.js';
+import { generationPlaceholder, inlinePresentation, loadInlineVideo, retainInlinePresentations, retireDetachedPresentations } from './inline-presentation.js';
 import { nativeArtifactBindings, hiddenNativePresentations } from './native-artifact-slots.js';
 import { currentLanguage, ui, t } from './i18n.js';
 import { initSkills } from './skills.js';
@@ -30,6 +30,7 @@ import { goalErrorMessage } from '../shared/goal-errors.js';
 import type { GoalModel } from '../shared/goal-reasoning.js';
 import { renderGoalReasoning } from './goal-reasoning.js';
 import { preserveTimelineViewport, ROUNDING_PX } from './timeline-scroll.js';
+import { PREVIEW_LAYOUT_EVENT } from './preview-layout.js';
 import { createSidebarOrder, SIDEBAR_PROJECT_SCOPE } from './sidebar-order.js';
 import { createSidebarPins, pinnedSortScope } from './sidebar-pins.js';
 import { createSidebarCompletionState } from './sidebar-completion.js';
@@ -4490,6 +4491,8 @@ function itemSignature(item: TimelineItem): string {
 function itemKey(item: TimelineItem): string {
   if (item.kind === 'compaction') return `compaction:${item.block.token}`;
   if (item.event.kind === 'user_message' && item.event.inputId) return `input:${item.event.inputId}`;
+  if (item.event.kind === 'progress' && item.event.presentation)
+    return `presentation:${item.event.presentation.id}:${item.event.origin ?? item.event.seq}`;
   // A canonical revision advances the update cursor, not the identity of the row
   // anchoring the viewport and the following activity disclosure.
   const message = canonicalMessageKey(item.event);
@@ -4502,12 +4505,15 @@ const toolGroups = new Map<string, HTMLElement>();
  * disclosure animations or detach a result while the user is scrolling it. */
 function reconcileChildren(parent: Element, children: HTMLElement[]): void {
   const keep = new Set<Node>(children);
-  for (const old of [...parent.childNodes]) if (!keep.has(old)) old.remove();
   let cursor = parent.firstChild;
   for (const child of children) {
-    if (child !== cursor) parent.insertBefore(child, cursor);
+    if (child !== cursor) {
+      if (child.isConnected && parent.isConnected && typeof parent.moveBefore === 'function') parent.moveBefore(child, cursor);
+      else parent.insertBefore(child, cursor);
+    }
     cursor = child.nextSibling;
   }
+  for (const old of [...parent.childNodes]) if (!keep.has(old)) old.remove();
 }
 /** Fold presentation noise without merging or dropping any recorded call. */
 function foldRoutineActivity(rows: HTMLElement[]): HTMLElement[] {
@@ -4917,6 +4923,9 @@ function paintDetail(followBottom = historyBefore === null): void {
     if (item.kind === 'event' && item.event.kind === 'user_message') row.dataset.askedAt = String(item.event.time);
     paintInputReceipt(row, item);
     if (item.kind === 'event') rowEvents.set(row, item.event);
+    if (cached && cached.row !== row && item.kind === 'event' &&
+        (item.event.kind === 'assistant_message' || item.event.kind === 'progress' && item.event.presentation))
+      retainInlinePresentations(cached.row, row);
     rowCache.set(key, { sig, row });
     timelineRows.push(row);
   }
@@ -7873,6 +7882,15 @@ export function initChat(next: Deps): void {
   // Prefetch the visible edge, retaining direction across collapsed batches.
   // Layout restoration alone never starts another history read.
   const historyPane = $('chatBody');
+  historyPane.addEventListener(PREVIEW_LAYOUT_EVENT, event => {
+    const apply = (event as CustomEvent<{ apply: () => void }>).detail?.apply;
+    if (!apply || !timelineShown()) return;
+    const focusedPreview = document.activeElement?.matches('.artifact-preview-frame');
+    const restore = preserveTimelineViewport(historyPane, $('timelineContent'),
+      historyBefore === null && followOutput() && !readingAfterSend && !currentSteerAnchor() && !focusedPreview, readerAtEnd);
+    apply();
+    if (!holdSentMessage()) restore();
+  });
   let pendingScrollDirection = 0;
   historyPane.addEventListener('wheel', event => {
     pendingScrollDirection = Math.sign(event.deltaY);

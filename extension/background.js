@@ -3688,8 +3688,26 @@ function ensureSelectedChat(request) {
       }
       await report('reconnecting', null, 'tab-suspended'); return;
     }
-    if (latest.pendingUrl || latest.status === 'loading') { await report('loading', null, 'page-loading'); return; }
+    // A pending navigation is not the same as a subresource keeping Chrome's
+    // loading flag set. An already elected, exact live recorder can prove readiness
+    // without reloading or injecting anything into the old document.
+    if (latest.pendingUrl) { await report('loading', null, 'page-loading'); return; }
     const documentId = tabDocuments[String(tab.id)];
+    if (latest.status === 'loading') {
+      if (!documentId || conversationFromUrl(latest.url) !== conversationId || tabConversations[String(tab.id)] !== conversationId) {
+        await report('loading', null, 'page-loading'); return;
+      }
+      const ready = await tabReply(tab.id, { type: 'clf-selection-ready', conversationId }, { documentId });
+      const after = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!after || after.pendingUrl || after.discarded || after.frozen || conversationFromUrl(after.url) !== conversationId ||
+          tabDocuments[String(tab.id)] !== documentId || tabConversations[String(tab.id)] !== conversationId) {
+        await report('reconnecting', null, 'companion-document'); return;
+      }
+      await report(ready?.ok === true && ready.recorderVersion === PAGE_RECORDER_VERSION && ready.conversationId === conversationId
+        ? 'ready' : ready?.retryAt > Date.now() ? 'history-wait' : 'loading', ready?.retryAt,
+        ready?.ok === true && ready.recorderVersion === PAGE_RECORDER_VERSION && ready.conversationId === conversationId ? null : 'page-loading');
+      return;
+    }
     if (!documentId) { await restoreChatgptTab(tab.id); await report('reconnecting', null, 'companion-document'); return; }
     const current = () => tabDocuments[String(tab.id)] === documentId && tabConversations[String(tab.id)] === conversationId;
     if (!await restoreChatgptTab(tab.id, current, documentId) || !current()) { await report('reconnecting', null, 'companion-document'); return; }

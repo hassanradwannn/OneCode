@@ -425,6 +425,13 @@
   const nativeVideosReported = new Map();
   /** Exact provider/conversation/message/artifact/revision Canvas imports already emitted. */
   const providerArtifactsReported = new Map();
+  // A provider's position in a newly hydrated transcript is not authored
+  // artifact content. Keep every source byte and revision/ownership field;
+  // do not resend an identical snapshot merely because its order changed.
+  const artifactObservationSignature = artifact => {
+    const { order: _order, ...source } = artifact;
+    return JSON.stringify(source);
+  };
   /** Disposable pixel-capture state. Durable receipt/storage remains in the browser journal/app. */
   const nativeImageCaptures = new Map();
   /** Source-ordered, document-local preview work. Metadata is emitted independently first. */
@@ -5148,7 +5155,7 @@
       void CLF_DOM.readNativeArtifacts(current).then(artifacts=>{
         if(!current())return;
         for(const artifact of artifacts){
-          const key=`${heldConversation}\u0000${artifact.messageId}\u0000${artifact.nativeSurface}`,signature=JSON.stringify(artifact);
+          const key=`${heldConversation}\u0000${artifact.messageId}\u0000${artifact.nativeSurface}`,signature=artifactObservationSignature(artifact);
           if(providerArtifactsReported.get(key)===signature)continue;
           providerArtifactsReported.set(key,signature);
           emit({kind:'provider_artifact',provider:CLF_DOM.provider,providerConversationId:heldConversation,messageId:artifact.messageId,
@@ -6201,7 +6208,7 @@
           if (!pageConversation || pageConversation !== askedConversation) continue;
           const key = pageConversation + '\u0000' + artifact.messageId + '\u0000' +
             (artifact.nativeSurface ? artifact.nativeSurface : artifact.providerArtifactId + '\u0000' + artifact.providerRevisionId);
-          const signature = JSON.stringify(artifact);
+          const signature = artifactObservationSignature(artifact);
           if (providerArtifactsReported.get(key) === signature) continue;
           providerArtifactsReported.delete(key); providerArtifactsReported.set(key, signature);
           emit({
@@ -6513,10 +6520,12 @@
       Boolean(answer.turns[activeTurnIndex]?.endMessageId) &&
       !settledFinals.has(answer.turns[activeTurnIndex].endMessageId)
     ) {
-      fiberTerminalMessageId = answer.turns[activeTurnIndex].endMessageId;
-      settledFinals.add(fiberTerminalMessageId);
       const ended = generationTurn();
       if (ended) {
+        // A remount can temporarily hide the owned assistant section. Do not
+        // consume terminal evidence until the exact generation can be closed.
+        fiberTerminalMessageId = answer.turns[activeTurnIndex].endMessageId;
+        settledFinals.add(fiberTerminalMessageId);
         // Native completion resolves transport uncertainty even when its old
         // banner remains mounted; explicit user stop still wins in endOutcome.
         const local = endOutcome(ended, true);

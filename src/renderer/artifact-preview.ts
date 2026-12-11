@@ -200,33 +200,43 @@ export async function artifactPreviewDocument(files: ArtifactFile[], entrypoint:
   return previewShell(`<pre>${htmlEscape(entry.text)}</pre>`, '<style>pre{white-space:pre-wrap;font:13px/1.5 ui-monospace,monospace}</style>', channel);
 }
 
-export function createArtifactPreview(options: {
+export interface ArtifactPreviewOptions {
   parent: HTMLElement; files: ArtifactFile[]; entrypoint?: string; kind: ArtifactKind; origin?: ArtifactOrigin; onMessage?: (message: ArtifactPreviewMessage) => void;
   controls?: HTMLElement;
   viewportControls?: boolean;
   onSize?: (size: { width: number; height: number }) => void;
   createDocument?: (document: string) => Promise<{ id: string; url: string } | null>;
   releaseDocument?: (id: string) => void;
-}): ArtifactPreviewHandle {
+  onReady?: () => void;
+  onFailure?: () => void;
+  onLayout?: () => void;
+}
+
+export function createArtifactPreview(options: ArtifactPreviewOptions): ArtifactPreviewHandle {
   const channel = crypto.randomUUID();
   const frame = document.createElement('iframe');
   frame.className = 'artifact-preview-frame';
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = 'Artifact preview';
-  let retired = false, documentId: string | null = null;
+  let retired = false, documentId: string | null = null, assigned = false, ready = false;
+  frame.addEventListener('load', () => {
+    if (retired || !assigned || ready) return;
+    ready = true; options.onReady?.();
+  });
   void artifactPreviewDocument(options.files, options.entrypoint, options.kind, channel, options.origin,
     options.parent.ownerDocument.defaultView?.getComputedStyle(options.parent).colorScheme === 'dark').then(async documentSource => {
     if (retired) return;
-    if (!options.createDocument) { frame.srcdoc = documentSource; return; }
+    if (!options.createDocument) { assigned = true; frame.srcdoc = documentSource; return; }
     const value = await options.createDocument(documentSource);
     if (!value) throw new Error('Preview document unavailable');
     if (retired) { options.releaseDocument?.(value.id); return; }
-    documentId = value.id; frame.src = value.url;
+    documentId = value.id; assigned = true; frame.src = value.url;
   }).catch(() => {
     if (retired) return;
     const message = document.createElement('p'); message.textContent = 'Preview unavailable. Reopen the artifact to try again.';
     message.setAttribute('role', 'status'); shell.replaceChildren(message);
+    options.onFailure?.();
   });
   const shell = document.createElement('div'); shell.className = 'artifact-preview-shell'; shell.append(frame); options.parent.replaceChildren(shell);
   let viewport: ArtifactViewport = 'responsive';
@@ -255,7 +265,7 @@ export function createArtifactPreview(options: {
   const setViewport = (mode: ArtifactViewport) => {
     if (diagram) mode = 'responsive';
     viewport = mode; selector.value = mode; selector.title = mode === 'responsive' ? 'Use the available preview size' : `${ARTIFACT_VIEWPORTS[mode].width} × ${ARTIFACT_VIEWPORTS[mode].height} · Fit to preview`;
-    options.parent.dataset.previewViewport = mode; resize();
+    options.parent.dataset.previewViewport = mode; resize(); options.onLayout?.();
   };
   const observer = simulated ? new ResizeObserver(resize) : null;
   if (simulated) {
@@ -265,20 +275,59 @@ export function createArtifactPreview(options: {
     if (options.viewportControls !== false) (options.controls ?? shell).append(selector);
   }
   let messages = 0, sizeMessages = 0;
+  let appliedHeight = 0, appliedWidth = 0;
+  let pendingSize: { height: number; width: number } | null = null, sizeFrame = 0;
+  let beforePrevious: { height: number; width: number } | null = null;
+  let lastApplied: { height: number; width: number } | null = null;
+  let shrinkTimer: ReturnType<typeof setTimeout> | undefined;
+  const applySize = () => {
+    sizeFrame = 0;
+    if (retired || !pendingSize) return;
+    const next = pendingSize; pendingSize = null;
+    const height = next.height, width = next.width;
+    const oscillates = beforePrevious && lastApplied &&
+      Math.abs(beforePrevious.height - height) <= 2 && Math.abs(beforePrevious.width - width) <= 2 &&
+      (Math.abs(lastApplied.height - height) > 2 || Math.abs(lastApplied.width - width) > 2);
+    // Prefer a stable envelope for an alternating layout; a sustained smaller
+    // measurement can still settle after the host stops driving the feedback.
+    const accepted = oscillates ? { height: Math.max(height, appliedHeight), width: Math.max(width, appliedWidth) } : next;
+    const commit = (value: { height: number; width: number }) => {
+      if (retired) return;
+      if (!appliedHeight || Math.abs(value.height - appliedHeight) > 2) {
+        appliedHeight = value.height;
+        options.parent.style.setProperty('--artifact-native-height', `${appliedHeight}px`);
+        options.onLayout?.();
+      }
+      if (value.width && (!appliedWidth || Math.abs(value.width - appliedWidth) > 2)) {
+        appliedWidth = value.width; options.onSize?.({ height: appliedHeight, width: appliedWidth });
+      }
+      beforePrevious = lastApplied; lastApplied = value;
+    };
+    clearTimeout(shrinkTimer);
+    if (accepted.height < appliedHeight - 2 || accepted.width && accepted.width < appliedWidth - 2) {
+      // Shrink only once observations have quieted; growth remains responsive.
+      shrinkTimer = setTimeout(() => commit(accepted), 180);
+    } else commit(accepted);
+  };
   const receive = (event: MessageEvent): void => {
-    if (event.source !== frame.contentWindow || messages >= 100) return;
+    if (event.source !== frame.contentWindow) return;
     const data = event.data as { __onecodeArtifactPreview?: unknown; level?: unknown; text?: unknown; height?: unknown; width?: unknown } | null;
     if (nativeVisual && data?.__onecodeArtifactPreview === channel && typeof data.height === 'number' &&
         Number.isFinite(data.height) && data.height > 0 && sizeMessages++ < 100) {
       const height = Math.max(80, Math.min(1600, Math.ceil(data.height)));
-      options.parent.style.setProperty('--artifact-native-height', `${height}px`);
-      if (typeof data.width === 'number' && Number.isFinite(data.width) && data.width > 0)
-        options.onSize?.({ height, width: Math.max(160, Math.min(1600, Math.ceil(data.width))) });
+      const width = typeof data.width === 'number' && Number.isFinite(data.width) && data.width > 0
+        ? Math.max(160, Math.min(1600, Math.ceil(data.width))) : 0;
+      pendingSize = { height, width };
+      if (!sizeFrame) {
+        const view = options.parent.ownerDocument.defaultView;
+        if (view?.requestAnimationFrame) sizeFrame = view.requestAnimationFrame(applySize);
+        else applySize();
+      }
       return;
     }
-    if (!data || data.__onecodeArtifactPreview !== channel || !['log', 'info', 'warn', 'error'].includes(String(data.level)) || typeof data.text !== 'string') return;
+    if (messages >= 100 || !data || data.__onecodeArtifactPreview !== channel || !['log', 'info', 'warn', 'error'].includes(String(data.level)) || typeof data.text !== 'string') return;
     messages++; options.onMessage?.({ level: data.level as ArtifactPreviewMessage['level'], text: data.text.slice(0, 4000) });
   };
   window.addEventListener('message', receive);
-  return { setViewport, destroy(): void { retired = true; observer?.disconnect(); selector.remove(); delete options.parent.dataset.previewViewport; if (diagram || nativeVisual) { delete options.parent.dataset.previewLayout; options.parent.style.removeProperty('--artifact-ratio'); options.parent.style.removeProperty('--artifact-native-height'); } window.removeEventListener('message', receive); if (documentId) options.releaseDocument?.(documentId); frame.remove(); shell.remove(); } };
+  return { setViewport, destroy(): void { retired = true; clearTimeout(shrinkTimer); if (sizeFrame) options.parent.ownerDocument.defaultView?.cancelAnimationFrame(sizeFrame); observer?.disconnect(); selector.remove(); delete options.parent.dataset.previewViewport; if (diagram || nativeVisual) { delete options.parent.dataset.previewLayout; options.parent.style.removeProperty('--artifact-ratio'); options.parent.style.removeProperty('--artifact-native-height'); } window.removeEventListener('message', receive); if (documentId) options.releaseDocument?.(documentId); frame.remove(); shell.remove(); } };
 }

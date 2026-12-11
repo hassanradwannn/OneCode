@@ -1,5 +1,6 @@
 import { scheduleCadence, type ChatSchedule } from '../shared/chat-schedules.js';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { PREVIEW_LAYOUT_EVENT } from '../renderer/preview-layout.js';
 import { createRoot } from 'react-dom/client';
 import type { RemoteBootstrap, RemotePreferences, RemoteSession, RemoteSessionDetail, RemoteSessionList } from '../shared/remote.js';
 import type { ControlApiEvents, ControlApiInput, ControlApiInputs } from '../shared/control-api.js';
@@ -250,7 +251,29 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     };
     void poll(); return () => { controller.abort(); clearTimeout(timer); };
   }, [selected]);
-  useEffect(() => { if (following.current && boot.current?.preferences.followOutput !== false) pane.current?.scrollTo({ top: pane.current.scrollHeight }); }, [events, optimistic, view]);
+  useEffect(() => {
+    if (following.current && boot.current?.preferences.followOutput !== false && !document.activeElement?.matches('.artifact-preview-frame'))
+      pane.current?.scrollTo({ top: pane.current.scrollHeight });
+  }, [events, optimistic, view]);
+  useEffect(() => {
+    const node = pane.current;
+    if (!node) return;
+    const layout = (event: Event) => {
+      const apply = (event as CustomEvent<{ apply: () => void }>).detail?.apply;
+      if (!apply) return;
+      const follow = following.current && boot.current?.preferences.followOutput !== false &&
+        !document.activeElement?.matches('.artifact-preview-frame');
+      const edge = node.getBoundingClientRect().top;
+      const anchor = follow ? null : [...node.querySelectorAll<HTMLElement>('.transcript > article, .transcript > details, .transcript > .activity-row')]
+        .find(row => row.getBoundingClientRect().bottom > edge);
+      const offset = anchor?.getBoundingClientRect().top;
+      apply();
+      if (follow) node.scrollTop = node.scrollHeight;
+      else if (anchor?.isConnected && offset !== undefined) node.scrollTop += anchor.getBoundingClientRect().top - offset;
+    };
+    node.addEventListener(PREVIEW_LAYOUT_EVENT, layout);
+    return () => node.removeEventListener(PREVIEW_LAYOUT_EVENT, layout);
+  }, [view, selected]);
   useEffect(() => {
     const node = pane.current;
     if (selected && nextBefore !== null && !loadingEarlier && !earlierFailed && node && node.scrollHeight <= node.clientHeight + 96) void loadEarlier();

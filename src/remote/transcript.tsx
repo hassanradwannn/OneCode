@@ -72,6 +72,7 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMa
   inlineEvents?: ControlApiEvent[]; openRequestId?: string | null; ended?: boolean;
   openWorkspace?: (messageId: string, href: string) => void }) {
   const host = useRef<HTMLDivElement>(null);
+  const retainedMounts = useRef(new Map<string, HTMLElement>());
   const [mounts, setMounts] = useState<Array<{ host: HTMLElement; event: ControlApiEvent }>>([]);
   const inlineKey = JSON.stringify(inlineEvents?.map(row => [row.presentation, row.position]));
   useEffect(() => {
@@ -115,7 +116,26 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMa
       safeHref: value => { const href = value.trim(); return href.startsWith('#') || safeExternalLink(href) || safeProviderFileLink(href) ||
         (openWorkspace && messageId && workspaceLinkPath(href)) ? href : null; } });
     mountNative();
-    box.replaceChildren(template.content);
+    // Replacing the Markdown tree must not also unmount an unchanged portal.
+    // Atomic DOM moves preserve the iframe context where supported. Other
+    // browsers still reuse the React portal container (but may reload the frame).
+    const previous = [...box.childNodes];
+    box.append(template.content);
+    const nextRetained = new Map<string, HTMLElement>();
+    for (const item of nextMounts) {
+      const key = JSON.stringify([sessionId, messageId, item.event.presentation?.id]);
+      const prior = retainedMounts.current.get(key);
+      const parent = item.host.parentElement;
+      if (prior && prior.isConnected && parent) {
+        if (typeof parent.moveBefore === 'function') parent.moveBefore(prior, item.host);
+        else parent.insertBefore(prior, item.host);
+        item.host.remove();
+        item.host = prior;
+      }
+      nextRetained.set(key, item.host);
+    }
+    retainedMounts.current = nextRetained;
+    for (const node of previous) if (node.parentNode === box && ![...nextRetained.values()].includes(node as HTMLElement)) node.remove();
     if (openWorkspace && messageId) restoreWorkspaceLinks(box, source);
     if (native && messageId) restoreProviderFileLinks(box, source);
     setMounts(nextMounts);
