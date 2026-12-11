@@ -662,6 +662,7 @@ async function perform(entry: InputEntry): Promise<void> {
         throw new ApiError("MODEL_TOOLS_UNAVAILABLE");
       }
       let allFailed = true;
+      const failedAttempts: string[] = [];
       for (const [index, call] of (calls as ApiToolCall[]).entries()) {
         controller.signal.throwIfAborted();
         if (await pendingDirection()) {
@@ -677,6 +678,7 @@ async function perform(entry: InputEntry): Promise<void> {
         publications.add(publication);
         const result = await tools.invoke(call.function.name, argumentsJson, publication);
         if (failedRounds.usefulResult(call.function.name, argumentsJson, result)) allFailed = false;
+        else if (allFailed) failedAttempts.push(failedRounds.failureKey(call.function.name, argumentsJson, result));
         invocations += 1;
         // The exact declarations are already supplied on every inference.
         // Repeating a potentially large schema on each refusal bloats history.
@@ -701,7 +703,7 @@ async function perform(entry: InputEntry): Promise<void> {
           return;
         }
       }
-      const recovery = failedRounds.observe(allFailed);
+      const recovery = failedRounds.observe(allFailed ? failedAttempts : []);
       if (recovery.guidance) {
         thread.messages.push({ role: 'system', content: recovery.guidance.trim() });
         await saveThread(thread);
