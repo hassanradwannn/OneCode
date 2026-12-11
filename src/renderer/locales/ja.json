@@ -1,4 +1,5 @@
 {
+  "Waiting to compact at the next safe step": "安全に圧縮できる次のタイミングを待機中",
   "Dictation unavailable": "音声入力を利用できません",
   "Cancel dictation": "音声入力をキャンセル",
   "Stop dictation": "音声入力を停止",

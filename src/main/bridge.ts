@@ -9334,11 +9334,29 @@ async function closedCompactionProof(sessionId: string, conversation: string, qu
   const question = session?.nativeQuestion;
   if (!session || session.conversationId !== conversation || session.activeTurnId || question?.messageId !== questionId ||
       settledQuestionOf(session.timelineTurns) !== questionId) return null;
+  const nativeId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
   const completed = await readCompletedFinal(sessionId, conversation);
-  if (!completed?.turnId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(completed.messageId) ||
-      session.timelineTurns?.[completed.turnId]?.questionId !== questionId ||
+  let turnId = completed?.turnId;
+  let final = turnId && session.timelineTurns?.[turnId]?.questionId === questionId &&
+    completed && nativeId.test(completed.messageId) ? completed.messageId : null;
+  if (!final) {
+    // A very fast reply may close its exact recorded turn before its public final is captured.
+    // Only a fresh native branch can supply the missing final identity on the page.
+    const [end] = await readRecentEvents(sessionId, 1, { kinds: ['turn_end'], orderByOrigin: true, before: Infinity });
+    if (end?.kind !== 'turn_end' || end.outcome !== 'completed' || !end.turnId ||
+        session.timelineTurns?.[end.turnId]?.questionId !== questionId) return null;
+    turnId = end.turnId;
+    final = end.providerMessageId && nativeId.test(end.providerMessageId) ? end.providerMessageId : null;
+  }
+  const current = await getSession(sessionId);
+  if (current?.conversationId !== conversation || current.activeTurnId || current.nativeQuestion?.messageId !== questionId ||
+      current.nativeQuestion.origin !== question.origin || current.lastTurnEndAt !== session.lastTurnEndAt ||
       runningToolCalls(conversation) > 0 || isChatBlocked(conversation)) return null;
-  return { questionId, questionOrigin: question.origin, turnId: completed.turnId, final: completed.messageId };
+  const priorQuestions = [...new Set(Object.values(current.timelineTurns ?? {})
+    .filter(turn => turn.origin < question.origin && typeof turn.questionId === 'string')
+    .sort((left, right) => right.origin - left.origin)
+    .slice(0, 256).map(turn => turn.questionId))];
+  return { questionId, questionOrigin: question.origin, turnId, priorQuestions, final };
 }
 
 async function assistantRepairSource(sessionId: string): Promise<NonNullable<Repair['assistantSource']>> {

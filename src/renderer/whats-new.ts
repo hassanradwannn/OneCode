@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.1': {
+    lead: () => 'More reliable Compact & Resume in browser and API chats.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Resume from the right reply', text: () => 'ChatGPT can verify the completed source after its question scrolls out of view. Browser chats can pick up as the expected question loads.' },
+      { icon: 'i-steps', title: () => 'Control API compaction', text: () => 'See when compaction is waiting for a safe step, and cancel a manual summary while the task continues.' }
+    ]
+  },
   '1.7.0': {
     lead: () => 'More responsive ChatGPT steering and more reliable tool recovery.',
     highlights: [

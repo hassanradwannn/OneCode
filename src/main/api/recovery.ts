@@ -62,6 +62,7 @@ export function apiFailureDescription(error: unknown): string {
     COMPACTION_SUMMARY_TOOL_CALL: 'The model repeatedly proposed a tool instead of a summary. No proposed tool ran; original history is retained. Retry compaction or choose another model.',
     COMPACTION_NO_PROGRESS: 'Context compaction did not free enough space. Original history and running tasks are retained; choose a model with a larger context window.',
     COMPACTION_INPUT_TOO_LARGE: 'The archived conversation exceeds the bounded summary workload. Original history is retained; choose a larger-context model to compact it.',
+    COMPACTION_TIMEOUT: 'The context summary did not finish within 10 minutes. Original history is retained. Retry Compact context to reuse any completed summary parts.',
     COMPACTION_ARCHIVE_FAILED: 'OneCode could not verify the saved context archive. The active conversation was not replaced.',
     COMPACTION_PROTOCOL_INVALID: 'The saved tool exchanges are incomplete or inconsistent. Original history is retained; inspect the saved outcomes before recovery.',
     THREAD_TOO_LARGE: 'The saved API conversation reached its local history limit.',

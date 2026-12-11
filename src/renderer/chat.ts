@@ -2355,7 +2355,7 @@ async function refreshSessionControls(): Promise<void> {
   paintLoopDeliveryTitle();
   paintAutomationSwitch();
   $<HTMLButtonElement>('compactSession').disabled = !!controls.blocked || !!controls.job?.busy || controls.apiActivity?.phase==='compacting' || controls.apiActivity?.compactionPending===true;
-  $('cancelCompaction').hidden = !controls.job?.busy && !(controls.apiActivity?.phase==='compacting' && controls.apiActivity.manual);
+  $('cancelCompaction').hidden = !controls.job?.busy && !controls.apiActivity?.manual;
   ui($('sessionControlStatus'), 'textContent', () => controls.blocked === 'worker' ? t("This sub-agent is managed by its prime.") : controls.blocked === 'blocked' ? t("This chat is blocked.") : controls.job?.busy ? providerText("Compaction is running in Gemini.") : '');
 }
 
@@ -5381,6 +5381,7 @@ let apiLiveActivity: import('../main/api/activity.js').ApiActivity | null = null
 let apiContextView:{tokens:number;limit:number}|null=null;
 function liveActivity(): { text: string; icon: string; working: boolean; since?: number } | null {
   if (controlledSessionId === selectedId && apiLiveActivity) {
+    if (apiLiveActivity.compactionPending) return { text: t('Waiting to compact at the next safe step'), icon: 'i-steps', working: true };
     // OpenRouter free budget as of the last dispatched request. Keep it
     // visible while the turn runs so a low remaining count is seen early.
     const free = apiLiveActivity.freeRequests;

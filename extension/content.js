@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 175;
+  const RECORDER_VERSION = 176;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -11207,7 +11207,7 @@
           receipt.accepted.epoch !== epoch))) return null;
     const earlier = id => {
       const seq = userAnchorByMessage.get(id)?.seq;
-      return seq > 0 && seq < proof.questionOrigin;
+      return seq > 0 ? seq < proof.questionOrigin : proof.priorQuestions?.includes(id) === true;
     };
     if ([...userAnchorByMessage.values()].some(row => row.seq > proof.questionOrigin) ||
         CLF_DOM.messages().some(row => row.role === 'user' && row.id !== questionId && !earlier(row.id))) return null;
@@ -11223,17 +11223,19 @@
       const newest = orderedNativeUsers(frame)?.at(-1);
       const user = branch?.user.messageId || newest?.rawMessageId || newest?.messageId || frame.question;
       if (user && user !== questionId && !earlier(user)) return null;
-      if (frame.endMessageId !== proof.final) continue;
-      if ((frame.terminalState && frame.terminalState !== 'complete') ||
-          (branch && (branch.user.messageId !== questionId || !branch.assistantIds.includes(proof.final))) ||
+      if (proof.final ? frame.endMessageId !== proof.final : user !== questionId) continue;
+      const final = frame.endMessageId;
+      if (!final || (!proof.final && (!branch || frame.terminalState !== 'complete')) ||
+          (frame.terminalState && frame.terminalState !== 'complete') ||
+          (branch && (branch.user.messageId !== questionId || !branch.assistantIds.includes(final))) ||
           (native && native !== frame) ||
           (frame.messages || []).filter(row => row.role === 'assistant' && row.stable === true &&
-            (row.rawMessageId || row.messageId) === proof.final).length !== 1) return null;
+            (row.rawMessageId || row.messageId) === final).length !== 1) return null;
       native = frame;
       nodes.push(node);
     }
     return nodes.length > 0 && nodes.length <= 8
-      ? { questionId, turnId: proof.turnId, final: proof.final, nodes, marks: nodes.map(sectionMark) } : null;
+      ? { questionId, turnId: proof.turnId, final: native.endMessageId, nodes, marks: nodes.map(sectionMark) } : null;
   }
 
   function updateCompactionJob(next) {
@@ -11284,7 +11286,7 @@
     // Bring the page lifecycle up to the native turn before retaining its Stop authority.
     observe();
     let stoppedTurnId = turnId;
-    let stoppedQuestionId = CLF_DOM.messages().filter(message => message.role === 'user').at(-1)?.id ?? null;
+    let stoppedQuestionId = latestQuestionId();
     const initialSendReceipt = userSendReceipt;
     let closedSource = null, ownSourceReceipt, restoredSource = null;
     const closedSourceCurrent = () => {
@@ -11301,7 +11303,7 @@
       return retained;
     };
     const sameTurn = () => closedSource ? closedSourceCurrent() : turnId === stoppedTurnId &&
-      (CLF_DOM.messages().filter(message => message.role === 'user').at(-1)?.id ?? null) === stoppedQuestionId;
+      latestQuestionId() === stoppedQuestionId;
     localError = '';
     pressedAt = Date.now();
     job = null;
@@ -11409,11 +11411,10 @@
     const expectedQuestionId = (!automatic && filedQuestionId) || stoppedQuestionId || filedQuestionId ||
       policyData.recordedQuestionId || null;
     const sourceReady = () => editableSource() && (closedSource ? closedSourceCurrent() : !expectedQuestionId ||
-      CLF_DOM.messages().filter(message => message.role === 'user').at(-1)?.id === expectedQuestionId);
+      latestQuestionId() === expectedQuestionId);
     if (!sourceReady()) {
       const hydrationCurrent = () => current() && userSendReceipt === initialSendReceipt &&
-        (closedSource ? closedSourceCurrent() : !stoppedQuestionId ||
-          (CLF_DOM.messages().filter(message => message.role === 'user').at(-1)?.id ?? null) === stoppedQuestionId) &&
+        (closedSource ? closedSourceCurrent() : [null, stoppedQuestionId, expectedQuestionId].includes(latestQuestionId())) &&
         (!stoppedTurnId || turnId === stoppedTurnId);
       const ready = await waitPageView(sourceReady, hydrationCurrent, INTERRUPT_WAIT_MS);
       if (!current()) return;
@@ -11444,7 +11445,7 @@
       }
       observe();
       stoppedTurnId = turnId;
-      if (!closedSource) stoppedQuestionId = CLF_DOM.messages().filter(message => message.role === 'user').at(-1)?.id ?? null;
+      if (!closedSource) stoppedQuestionId = latestQuestionId();
     }
 
     // The barrier, before the request rather than after it.
@@ -11556,14 +11557,18 @@
     if (source.state !== 'not-attempted' && source.state !== 'attempted-unresolved') return;
     if (!alive || conversationId !== forId || epoch !== forEpoch || CLF_DOM.conversationId() !== forId) return;
     if (source.preparationWait) {
+      const token = job.token;
       if (Date.now() < source.preparationWait.retryAt || !CLF_DOM.composerVisible() || !CLF_DOM.composerWritable() ||
           generating || CLF_DOM.generating() || CLF_DOM.hasComposerAttachments()) return;
-      const question = CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id ?? null;
+      const question = latestQuestionId();
       if (source.preparation?.questionId && question !== source.preparation.questionId) {
         if (job.automatic === true && !settledCompactionSource) return;
         await refreshFiber(null, true);
-        if (!alive || conversationId !== forId || epoch !== forEpoch || CLF_DOM.conversationId() !== forId ||
-            job?.sourceSend !== source ||
+        const liveSource = job?.sourceSend;
+        if (!alive || conversationId !== forId || epoch !== forEpoch || CLF_DOM.conversationId() !== forId || nativeBusy ||
+            job?.token !== token || job.stage !== 'handoff-pending' || liveSource?.preparationWait?.retryAt !== source.preparationWait.retryAt ||
+            liveSource?.state !== source.state || liveSource?.preparation?.prompt !== source.preparation?.prompt ||
+            liveSource?.preparation?.questionId !== source.preparation.questionId ||
             (!restoredClosedCompactionSource(source.preparation.questionId, forId, settledCompactionSource, userSendReceipt) &&
               (job.automatic === true || !closedCompactionSource(source.preparation.questionId, forId)))) return;
       }
@@ -11731,7 +11736,20 @@
         'This chat changed while compaction was waiting for tool results.');
       if (!ready) return 'Local tools or native permission decisions have not settled. Nothing was compacted.';
     }
-    if (automatic && CLF_DOM.generating() && CLF_DOM.provider !== 'gemini') {
+    if (automatic && CLF_DOM.generating() && CLF_DOM.provider === 'claude') {
+      // Claude has no Fiber result receipts. The exact native completed response
+      // can close this barrier without ever treating an absent Stop as a receipt.
+      nativePhase = 'settling'; renderControl();
+      const question = latestQuestionId();
+      const ready = await waitUntil(async () => {
+        if (!current()) return true;
+        const receipt = CLF_DOM.recoveryTerminalReceipt?.(question);
+        return receipt?.conversationId === forId && await peekPendingTools(forId) === 0;
+      }, AUTO_RECEIPT_SETTLE_MS);
+      if (!current() || !ready) return t('content_compact_results_unconfirmed',
+        'The provider has not confirmed receiving the latest tool results. Nothing was compacted.');
+    }
+    if (automatic && CLF_DOM.generating() && CLF_DOM.provider === 'chatgpt') {
       // A local result can file the ticket before ChatGPT receives that result. Stopping
       // here used to lose completed work from the brief. Require native receipt first;
       // pendingTools === 0 only proves that execution on this machine has drained.
