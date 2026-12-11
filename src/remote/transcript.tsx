@@ -339,6 +339,7 @@ export function Transcript({ events, sessionId, conversationId, openRequestId }:
       {row.presentation || row.kind === 'native_image' || row.kind === 'native_video'
         ? <RichPresentation event={row} sessionId={sessionId} openRequestId={openRequestId} ended={!!row.turnId && events.some(event => event.kind === 'turn_end' && event.turnId === row.turnId)} />
         : row.kind === 'user_message' ? <><UserImages sessionId={sessionId} event={row} /><div className="msg" dir="auto"><AuthoredText text={text} /></div></> : <>
+          {row.kind === 'chat_error' && provider === 'ollama' && row.source === 'app' && row.turnId?.startsWith('api-') && <strong>Ollama response did not complete</strong>}
           {row.kind === 'chat_error' && row.usageLimit && <><strong>{usageLimitTitle(row.usageLimit)}</strong><p>{usageLimitResetText(row.usageLimit) ? `Reset reported: ${usageLimitResetText(row.usageLimit)}. Retry manually when access is available.` : 'The provider did not report a reset time. Retry manually when access is available.'}</p></>}
           <Markdown text={rawText} sessionId={sessionId} messageId={row.kind === 'assistant_message' ? row.messageId : undefined}
             nativeMarkup={row.nativeMarkup} referenceMarkup={row.referenceMarkup} references={row.references} originalUrl={originalUrl} openRequestId={openRequestId}

@@ -12,6 +12,10 @@ export function ollamaEndpoint(port: number): string {
 }
 type Json = Record<string, any>;
 const object = (value: unknown): Json => value && typeof value === 'object' && !Array.isArray(value) ? value as Json : {};
+function decodeChatFrame(text: string): unknown {
+  try { return JSON.parse(text); }
+  catch { throw new ApiError('OLLAMA_RESPONSE_INVALID'); }
+}
 const remote = (row: Json) => !!(row.remote_model || row.remote_host || row.remoteModel || row.remoteHost);
 export function localOllamaTag(raw: unknown): boolean {
   const row = object(raw);
@@ -148,13 +152,14 @@ export class OllamaClient {
     const toolCalls: ApiToolCall[] = [];
     const consume = (raw: unknown) => {
       const row = object(raw), message = object(row.message);
-      if (row.error) throw new ApiError('BAD_REQUEST');
+      if (row.error) throw new ApiError('OLLAMA_STREAM_ERROR');
       if (done) throw new ApiError('STREAM_INCOMPLETE');
       if (typeof message.content === 'string') { content += message.content; input.onText?.(message.content); }
       if (typeof message.thinking === 'string') { thinking += message.thinking; input.onThinking?.(message.thinking); }
       for (const item of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
         const fn = object(object(item).function);
-        if (typeof fn.name !== 'string' || !fn.arguments || typeof fn.arguments !== 'object' || Array.isArray(fn.arguments)) throw new ApiError('BAD_REQUEST');
+        if (typeof fn.name !== 'string' || !fn.name.trim() || !fn.arguments || typeof fn.arguments !== 'object' || Array.isArray(fn.arguments))
+          throw new ApiError('OLLAMA_TOOL_CALL_INVALID');
         const args = JSON.stringify(fn.arguments);
         if (Buffer.byteLength(args) > 1024 * 1024) throw new ApiError('TOOL_ARGUMENTS_TOO_LARGE');
         toolCalls.push({ id: randomUUID(), type: 'function', function: { name: fn.name, arguments: args } });
@@ -166,7 +171,7 @@ export class OllamaClient {
           usage = { promptTokens: row.prompt_eval_count, completionTokens: row.eval_count, totalTokens: row.prompt_eval_count + row.eval_count };
       }
     };
-    if (!stream) consume(await response.json());
+    if (!stream) consume(decodeChatFrame(await response.text()));
     else {
       if (!response.body) throw new ApiError('EMPTY_STREAM');
       const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -182,10 +187,10 @@ export class OllamaClient {
           pending += decoder.decode(next.value, { stream: true });
           if (pending.length > 16 * 1024 * 1024) throw new ApiError('REQUEST_TOO_LARGE');
           const lines = pending.split('\n'); pending = lines.pop()!;
-          for (const line of lines) if (line.trim()) consume(JSON.parse(line));
+          for (const line of lines) if (line.trim()) consume(decodeChatFrame(line));
         }
         pending += decoder.decode();
-        if (pending.trim()) consume(JSON.parse(pending));
+        if (pending.trim()) consume(decodeChatFrame(pending));
       } finally { signal.removeEventListener('abort', abort); await reader.cancel().catch(() => undefined); reader.releaseLock(); }
     }
     signal.throwIfAborted();

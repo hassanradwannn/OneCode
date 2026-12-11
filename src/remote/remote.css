@@ -46,3 +46,4 @@ aside{display:flex;flex-direction:column;min-height:0;overflow:hidden;gap:8px;pa
 .remote-recovery ul { max-height: 140px; overflow: auto; padding-inline-start: 20px; }
 .remote-user-step pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .remote-user-step .step-actions { display: flex; gap: 8px; }
+.composer .send-control { touch-action: manipulation; }

@@ -1,5 +1,6 @@
 import { providerText } from './provider-text.js';
 import type { SessionEvent } from '../shared/session.js';
+import type { ChatProvider } from '../shared/chat-provider.js';
 import { positionOf } from '../shared/chronology.js';
 import { chatErrorMessageKey, isConversationDeleted } from '../shared/chat-error.js';
 import { currentLanguage, t } from './i18n.js';
@@ -41,8 +42,12 @@ const RESOLVED_NOTICES_LIMIT = 1000;
 const noticeKey = (error: ChatError): string => `${error.seq}:${error.time}:${error.turnId ?? ''}:${error.message.text}`;
 
 /** Presentation only: never infer send/reload authority from error prose. */
-export function chatErrorPresentation(error: ChatError, history: readonly SessionEvent[] = []) {
+export function chatErrorPresentation(error: ChatError, history: readonly SessionEvent[] = [], provider?: ChatProvider) {
   const text = error.message.text.trim();
+  if (provider === 'ollama' && error.source === 'app' && error.turnId?.startsWith('api-')) {
+    return { title: t('Ollama response did not complete'), message: text, resolved: false, reloaded: false,
+      next: t('Your message is saved. Check the local Ollama server for details, then send a follow-up to continue.') };
+  }
   if (error.source === 'app' && error.turnId?.startsWith('or-')) {
     const truncated = text === 'TRUNCATED_COMPLETION' || text.includes('(TRUNCATED_COMPLETION)');
     return {

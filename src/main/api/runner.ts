@@ -713,6 +713,8 @@ async function perform(entry: InputEntry): Promise<void> {
     clearPaintTimer();
     await painting.catch(() => undefined);
     const code = error instanceof ApiError ? error.code : controller.signal.aborted ? "STOPPED" : "LOCAL_EXECUTION_FAILED";
+    if (entry.chatProvider === 'ollama' && !controller.signal.aborted)
+      logInfo(`ollama request failed input=${entry.id} accepted=${accepted} code=${code}`);
     const description = apiFailureDescription(error) + (retryCount >= API_RETRY_LIMIT
       ? ` Automatic recovery exhausted after ${retryCount} retries. Saved results and running processes are retained.` : '');
     // Only the inference operation above is retryable. Never replay a local tool or storage write.

@@ -27,13 +27,22 @@ export function pendingMessages(rows: OptimisticMessage[], inputs: ControlApiInp
 
 export function pendingMessageStatus(row: OptimisticMessage): string {
   const receipt = row.receipt;
-  if (receipt?.delivery === 'sent') return 'Sent ✓';
-  if (receipt?.delivery === 'not_sent') return receipt.error || 'Not sent';
-  if (row.state === 'unconfirmed' || receipt?.delivery === 'unconfirmed') return receipt?.error || 'Delivery unconfirmed';
-  if (receipt?.provider === 'ollama' && receipt.state === 'browser') return receipt.error || 'Model loading…';
-  if (receipt?.state === 'browser' && receipt.providerStartedAt !== undefined) return 'Gemini is thinking…';
-  if (receipt?.state === 'queued' && ['after-turn', 'finish'].includes(receipt.mode)) return 'Queued after this turn';
-  return receipt?.error || 'Sending…';
+  if (!receipt) return row.state === 'unconfirmed' ? 'Checking delivery…' : 'Sending…';
+  if (receipt.delivery === 'sent') return 'Sent ✓';
+  if (receipt.delivery === 'not_sent') return receipt.error || 'Not sent';
+  if (receipt.state === 'browser') {
+    if (receipt.provider === 'ollama') return receipt.error || 'Model loading…';
+    if (receipt.provider === 'openrouter') return receipt.error || 'Waiting for OpenRouter…';
+    if (receipt.provider === 'gemini' && receipt.providerStartedAt !== undefined) return 'Gemini is thinking…';
+    if (receipt.delivery === 'unconfirmed') return receipt.error || 'Awaiting provider confirmation…';
+  }
+  if (receipt.delivery === 'unconfirmed') return receipt.error || 'Delivery unconfirmed';
+  if (receipt.state === 'queued' && ['after-turn', 'finish'].includes(receipt.mode)) return 'Queued after this turn';
+  return receipt.error || 'Sending…';
+}
+
+export function inputDeliveryInProgress(receipt: ControlApiInput): boolean {
+  return receipt.delivery === 'pending' || receipt.state === 'browser' && receipt.delivery === 'unconfirmed';
 }
 
 /** Retire only the stored draft that produced this exact accepted send. */

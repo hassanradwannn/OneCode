@@ -18,8 +18,9 @@ import '../renderer/icons.css';
 import type { InputAttachment } from '../shared/input.js';
 import { historyRoute, mergeHistory } from './history.js';
 import { CONTROL_EVENTS_PAGE_SIZE } from '../shared/control-limits.js';
-import { pendingMessages, pendingMessageStatus, retireSubmittedDraft, type OptimisticMessage } from './pending-messages.js';
+import { inputDeliveryInProgress, pendingMessages, pendingMessageStatus, retireSubmittedDraft, type OptimisticMessage } from './pending-messages.js';
 import { settleRemotePoll } from './poll.js';
+import { installRemoteViewport, useComposerHeight } from './composer-layout.js';
 
 type RemoteAppearance = { theme: 'system' | 'dark' | 'light'; textSize: 'default' | 'large' | 'extra' };
 function loadAppearance(): RemoteAppearance {
@@ -111,7 +112,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const [detail, setDetail] = useState<RemoteSessionDetail | null>(null), [events, setEvents] = useState<ControlApiEvents['events']>([]), [inputs, setInputs] = useState<ControlApiInput[]>([]);
   const [provider, setProvider] = useState<ChatProvider | null>(initialBootstrap?.preferences.chatProvider ?? initialBootstrap?.providers[0]?.id ?? null), [model, setModel] = useState(''), [effort, setEffort] = useState(''), [draft, setDraft] = useState(''), [view, setView] = useState('chat');
   const [modelSurface, setModelSurface] = useState<NativeModelSurface | undefined>();
-  const [error, setError] = useState(''), [notice, setNotice] = useState(''), [connected, setConnected] = useState(false), [sending, setSending] = useState(false), [pending, setPending] = useState<string | null>(null), [editing, setEditing] = useState(false), [title, setTitle] = useState('');
+  const [error, setError] = useState(''), [connected, setConnected] = useState(initialBootstrap !== null), [sending, setSending] = useState(false), [pending, setPending] = useState<string | null>(null), [editing, setEditing] = useState(false), [title, setTitle] = useState('');
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
   const [pollError, setPollError] = useState(''), [historyError, setHistoryError] = useState(''), [historyLoaded, setHistoryLoaded] = useState(false);
   const [appearance, setAppearance] = useState(loadAppearance);
@@ -127,12 +128,13 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   type PlanDraft = { key: string; text: string; stages: string[] | null; requestId: string | null; busy: boolean; error: string; unconfirmed?: boolean };
   const [plan, setPlan] = useState<PlanDraft | null>(null), plans = useRef(new Map<string, PlanDraft>());
   const input = useRef<HTMLTextAreaElement>(null);
+  useComposerHeight(input, draft, view);
   const files = useRef<HTMLInputElement>(null), addMenu = useRef<HTMLDetailsElement>(null), attachmentDrafts = useRef(new Map<string, InputAttachment[]>());
   const saveAppearance = (value: RemoteAppearance) => { setAppearance(value); try { localStorage.setItem('onecode-remote-appearance', JSON.stringify(value)); } catch { /* in-memory preference */ } };
   const selectedRef = useRef(selected), draftRef = useRef(draft), drafts = useRef(new Map<string, string>()), pane = useRef<HTMLDivElement>(null), following = useRef(true), boot = useRef(bootstrap);
   const composerKey = selected ?? `new:${newProject ?? ''}`;
   const composerKeyRef = useRef(composerKey); composerKeyRef.current = composerKey;
-  selectedRef.current = selected; draftRef.current = draft; boot.current = bootstrap;
+  selectedRef.current = selected; boot.current = bootstrap;
   type Submission = { id: string; key: string; text: string; planKey?: string; checking?: boolean; readingReceipt?: boolean };
   const submission = useRef<Submission | null>(null), listLoaded = useRef(false);
   function switchChat(id: string | null): void {
@@ -153,6 +155,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
       if (draftRef.current === sent.text) {
         draftRef.current = ''; setDraft(''); setAttachments([]);
         drafts.current.delete(sent.key); attachmentDrafts.current.delete(sent.key);
+        if (document.documentElement.dataset.remoteKeyboard === 'true') input.current?.blur();
       }
       if (target && selectedRef.current !== target) {
         setHistoryLoaded(false); setHistoryError(''); setEvents([]); setNextBefore(null); setDetail(null);
@@ -160,7 +163,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
       }
       if (sent.planKey) setPlan(null);
     }
-    submission.current = null; setPending(null); setSending(false); setNotice(''); setError('');
+    submission.current = null; setPending(null); setSending(false); setError('');
   }
   function refuseSend(sent: Submission, error: string): void {
     if (submission.current !== sent) return;
@@ -173,12 +176,13 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     try {
       const receipt = await request<ControlApiInput | null>(`inputs/${sent.id}`, undefined, signal);
       if (signal?.aborted || submission.current !== sent) return;
-      if (receipt) { acceptSend(sent, receipt); return; }
-      const operation = await request<{ state: string; result?: { ok: boolean; error?: string } } | null>(`operations/${sent.id}`, undefined, signal);
+      if (receipt?.id === sent.id) { acceptSend(sent, receipt); return; }
+      const operation = await request<{ state: string; result?: { ok: boolean; error?: string; data?: { input?: ControlApiInput } } } | null>(`operations/${sent.id}`, undefined, signal);
       if (signal?.aborted || submission.current !== sent) return;
-      if (operation?.state === 'done' && operation.result?.ok === false) {
-        refuseSend(sent, operation.result.error ?? 'Message was not admitted');
-      } else setNotice('Delivery remains unconfirmed.');
+      if (operation?.state !== 'done') return;
+      const result = operation.result;
+      if (result?.ok && result.data?.input?.id === sent.id) acceptSend(sent, result.data.input);
+      else if (result?.ok === false) refuseSend(sent, result.error ?? 'Message was not admitted');
     } finally { sent.readingReceipt = false; }
   }
   const refreshBootstrap = async () => { const value = await request<RemoteBootstrap>('bootstrap'); setBootstrap(value); return value; };
@@ -189,6 +193,8 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     const poll = async () => {
       const fresh = () => !controller.signal.aborted && selectedRef.current === selected;
       const tasks: Array<() => Promise<void>> = [];
+      const sent = submission.current;
+      if (sent?.checking) tasks.push(() => checkSubmission(sent, controller.signal));
       if (selected) tasks.push(async () => {
         try {
           const history = await request<ControlApiEvents>(historyRoute(selected, historyFrom), undefined, controller.signal);
@@ -221,12 +227,6 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
         const queued = selected ? await request<ControlApiInputs>(`inputs?limit=200&sessionId=${encodeURIComponent(selected)}`, undefined, controller.signal) : null;
         if (!fresh()) return;
         setInputs(queued?.inputs ?? []);
-        const sent = submission.current;
-        if (sent?.checking) {
-          const receipt = queued?.inputs.find(row => row.id === sent.id);
-          if (receipt) acceptSend(sent, receipt);
-          else await checkSubmission(sent, controller.signal);
-        }
       });
       if (selected) tasks.push(async () => {
         const snapshot = await request<RemoteSessionDetail>(`sessions/${selected}?live=1`, undefined, controller.signal);
@@ -288,7 +288,9 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     setFocusOpenId(null);
     setHistoryLoaded(false); setHistoryError(''); setError('');
     attachmentDrafts.current.set(composerKey, attachments); setAttachments(attachmentDrafts.current.get(nextKey) ?? []); setMode('off'); setModeChanged(false);
-    drafts.current.set(composerKey, draft); switchChat(id); setDetail(null); setEvents([]); setNextBefore(null); setLoadingEarlier(false); setNotice(''); setPlan(plans.current.get(nextKey) ?? null); setDraft(drafts.current.get(nextKey) ?? ''); setModel(''); setEffort(''); setModelSurface(undefined); setModelEdited(false); setEditing(false); following.current = true;
+    drafts.current.set(composerKey, draftRef.current);
+    draftRef.current = drafts.current.get(nextKey) ?? '';
+    switchChat(id); setDetail(null); setEvents([]); setNextBefore(null); setLoadingEarlier(false); setPlan(plans.current.get(nextKey) ?? null); setDraft(draftRef.current); setModel(''); setEffort(''); setModelSurface(undefined); setModelEdited(false); setEditing(false); following.current = true;
     if (id === null) setProvider(bootstrap?.preferences.chatProvider ?? null);
     else void action<import('../shared/chat-readiness.js').SelectedChatReadiness>({ action: 'selectChat', id: crypto.randomUUID(), sessionId: id })
       .catch(error => { if (selectedRef.current === id) setError((error as Error).message); });
@@ -315,21 +317,23 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const planInvalid = !!activePlan?.stages && (!activePlan.stages.length || activePlan.stages.some(stage => !stage.trim()) || JSON.stringify(activePlan.stages).length > 12000);
   const queuedFollowups = inputs.filter(row => !!selected && (row.deliveredSessionId ?? row.sessionId) === selected &&
     !row.automatic && row.delivery === 'pending' && row.state === 'queued' && ['after-turn', 'finish'].includes(row.mode));
-  const delivering = inputs.some(row => !!selected && (row.deliveredSessionId ?? row.sessionId) === selected &&
-    row.authored && row.delivery === 'pending' && !queuedFollowups.includes(row));
+  const visiblePending = pendingMessages(optimistic, inputs, events, selected, composerKey);
+  const delivering = visiblePending.find(row => row.receipt && inputDeliveryInProgress(row.receipt) && !queuedFollowups.includes(row.receipt));
   const verifyModelSurface = actualProvider === 'chatgpt' && !!model && !!modelSurface && currentModel?.nativeSurface !== modelSurface;
   const modelProblem = verifyModelSurface ? '' : actualProvider === 'ollama' && !model ? 'Choose a detected local model.' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
     : effort && currentModel?.effortsObserved !== false && !currentModel?.efforts.includes(effort as ReasoningEffort) ? 'Choose a supported thinking effort.' : '';
   const send = async (event: FormEvent) => {
-    event.preventDefault(); if (!connected || !draft.trim() || submission.current || uploading || activePlan?.busy || activePlan?.unconfirmed || planInvalid || !actualProvider || (selected && !currentDetail)) return;
+    event.preventDefault();
+    const currentDraft = input.current?.value ?? draftRef.current, text = currentDraft.trim();
+    if (!connected || !text || submission.current || uploading || activePlan?.busy || activePlan?.unconfirmed || planInvalid || !actualProvider || (selected && !currentDetail)) return;
     if (activePlan && !activePlan.stages) { await preparePlan(); return; }
     if (modelProblem) { setError(modelProblem); return; }
     const id = crypto.randomUUID();
-    const sent: Submission = { id, key: composerKey, text: draft, planKey: activePlan?.key };
+    const sent: Submission = { id, key: composerKey, text: currentDraft, planKey: activePlan?.key };
     submission.current = sent; setSending(true); setError(''); setPending(id);
-    setOptimistic(rows => [...rows, { id, sessionId: selected, composerKey, text: draft.trim(), ...(attachments.length ? { attachments: [...attachments] } : {}), state: 'sending' }]);
+    setOptimistic(rows => [...rows, { id, sessionId: selected, composerKey, text, ...(attachments.length ? { attachments: [...attachments] } : {}), state: 'sending' }]);
     try {
-      const result = await action<{ input: ControlApiInput }>({ action: 'send', id, sessionId: selected, projectId: selected ? summary?.projectId ?? null : newProject, provider: actualProvider, text: draft.trim(), model: model || null, reasoningEffort: effort || null, ...(modelSurface ? { modelSurface } : {}), expectedTurnId: unfinishedTurn,
+      const result = await action<{ input: ControlApiInput }>({ action: 'send', id, sessionId: selected, projectId: selected ? summary?.projectId ?? null : newProject, provider: actualProvider, text, model: model || null, reasoningEffort: effort || null, ...(modelSurface ? { modelSurface } : {}), expectedTurnId: unfinishedTurn,
         ...(currentDetail?.session.conversationId ? { expectedConversationId: currentDetail.session.conversationId } : {}),
         ...(modeChanged || !selected ? { automation: actualMode } : {}), ...(attachments.length ? { attachments } : {}), ...(activePlan?.stages ? { plan: activePlan.stages } : {}),
         afterTurn: !!unfinishedTurn && bootstrap?.preferences.followUp === 'queue' });
@@ -339,7 +343,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
         refuseSend(sent, error.message); return;
       }
       sent.checking = true;
-      setError((error as Error).message); setSending(false);
+      setSending(false);
       setOptimistic(rows => rows.map(row => row.id === id ? { ...row, state: 'unconfirmed' } : row));
       void checkSubmission(sent).catch(() => undefined);
     }
@@ -369,6 +373,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     finally { setAnsweringSteps(ids => ids.filter(id => id !== requestId)); }
   };
   function updateDraft(value: string): void {
+    draftRef.current = value;
     setDraft(value);
     if (activePlan?.stages && activePlan.text !== value.trim()) { const next = { ...activePlan, stages: null, text: value.trim() }; plans.current.set(next.key, next); setPlan(next); }
   }
@@ -479,10 +484,10 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           {selected && loadingEarlier && <div className="history-loading" role="status">Loading earlier messages…</div>}
           {selected && earlierFailed && <button type="button" onClick={() => void loadEarlier(true)}>Retry earlier messages</button>}
           {selected && <Transcript events={events} sessionId={selected} conversationId={detail?.session.id === selected ? detail.session.conversationId : null} openRequestId={focusOpenId} />}
-          {pendingMessages(optimistic, inputs, events, selected, composerKey).map(row => <article className="human optimistic" key={row.id}>{row.attachments?.some(file => file.mimeType.startsWith('image/')) && <div className="user-images">{row.attachments!.filter(file => file.mimeType.startsWith('image/')).map(file => <button type="button" className="user-image-thumb" aria-label={`Preview ${file.name}`} onClick={() => { void previewAttachment(file); }}>{file.preview ? <img src={file.preview} alt="" /> : <span className="user-image-loading">{file.name}</span>}</button>)}</div>}<div className="msg" dir="auto"><AuthoredText text={row.text} /></div><small>{pendingMessageStatus(row)}</small></article>)}
+          {visiblePending.map(row => <article className="human optimistic" key={row.id}>{row.attachments?.some(file => file.mimeType.startsWith('image/')) && <div className="user-images">{row.attachments!.filter(file => file.mimeType.startsWith('image/')).map(file => <button type="button" className="user-image-thumb" aria-label={`Preview ${file.name}`} onClick={() => { void previewAttachment(file); }}>{file.preview ? <img src={file.preview} alt="" /> : <span className="user-image-loading">{file.name}</span>}</button>)}</div>}<div className="msg" dir="auto"><AuthoredText text={row.text} /></div><small>{pendingMessageStatus(row)}</small></article>)}
           {activeTurn && <div className="thinking" role="status"><span className="thinking-dot" />{events.some(event => event.turnId === activeTurn && ['assistant_message', 'tool_call'].includes(event.kind)) ? 'Working…' : 'Thinking…'}</div>}
         </div>
-      </div><div className="composer-area"><div className="status" role="status">{sending ? 'Sending…' : pending ? 'Checking delivery…' : delivering ? 'Sending…' : activeTurn ? 'Working' : 'Ready'}{notice ? ` · ${notice}` : ''}</div>{queuedFollowups.map(input => <div className="queued" key={input.id}><span>Queued after this turn</span>
+      </div><div className="composer-area"><div className="status" role="status">{sending ? 'Sending…' : pending ? 'Checking delivery…' : delivering ? pendingMessageStatus(delivering) : activeTurn ? 'Working' : selected && !currentDetail ? 'Loading chat…' : 'Ready'}</div>{queuedFollowups.map(input => <div className="queued" key={input.id}><span>Queued after this turn</span>
           {input.canSendNow && input.conversationId === currentDetail?.session.conversationId && (unfinishedTurn || currentDetail?.live?.canSendQueuedWhenIdle) &&
             <button type="button" disabled={!connected} onClick={() => { void mutate({ action: 'sendQueuedNow', sessionId: selected, inputId: input.id, expectedTurnId: unfinishedTurn }); }}>{unfinishedTurn ? 'Steer' : 'Send now'}</button>}
           <button type="button" onClick={() => { void mutate({ action: 'cancel', inputId: input.id }); }}>Cancel</button></div>)}
@@ -515,7 +520,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           {activePlan.stages?.map((stage, index) => <label className="prepared-stage" key={index}><span>{index + 1}</span><textarea aria-label={`Plan stage ${index + 1}`} value={stage} onChange={event => { const next = { ...activePlan, stages: activePlan.stages!.map((value, at) => at === index ? event.target.value : value) }; plans.current.set(next.key, next); setPlan(next); }} /></label>)}
           {!activePlan.busy && !activePlan.stages && <p>Describe your task, then send to create editable stages.</p>}
         </section>}
-        <form className="composer" onSubmit={send}>{completion.menu}<textarea ref={input} rows={2} dir="auto" aria-label="Message" aria-expanded={completion.visible} aria-controls={completion.visible ? 'composer-completion' : undefined} aria-activedescendant={completion.activeId} readOnly={activePlan?.busy} placeholder={activePlan ? 'Describe the task to turn into a plan…' : 'Ask anything…'} value={draft} onSelect={completion.selectionChanged} onChange={event => { updateDraft(event.target.value); completion.selectionChanged(); event.target.style.height = 'auto'; event.target.style.height = `${Math.min(event.target.scrollHeight, 160)}px`; }} onKeyDown={event => { if (completion.keyDown(event)) return; if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && bootstrap.preferences.enterSends !== false) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
+        <form className="composer" onSubmit={send}>{completion.menu}<textarea ref={input} rows={1} dir="auto" aria-label="Message" aria-expanded={completion.visible} aria-controls={completion.visible ? 'composer-completion' : undefined} aria-activedescendant={completion.activeId} readOnly={activePlan?.busy} placeholder={activePlan ? 'Describe the task to turn into a plan…' : 'Ask anything…'} value={draft} onSelect={completion.selectionChanged} onChange={event => { updateDraft(event.target.value); completion.selectionChanged(); }} onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229 || completion.keyDown(event)) return; if (event.key === 'Enter' && !event.shiftKey && bootstrap.preferences.enterSends !== false) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
           {!!attachments.length && <div className="attachment-chips">{attachments.map(file => <span className="attachment-chip" key={file.id}>{file.mimeType.startsWith('image/')
             ? <button type="button" className="attachment-open" disabled={sending || !!pending} onClick={() => { void previewAttachment(file); }} aria-label={`Preview ${file.name}`}>{file.preview && <img src={file.preview} alt="" />}{file.name}{previewingAttachment === file.id ? ' …' : ''}</button>
             : <span className="attachment-name">{file.name}</span>}<button type="button" className="attachment-remove" disabled={sending || !!pending} onClick={() => setAttachments(rows => rows.filter(row => row.id !== file.id))} aria-label={`Remove ${file.name}`}>×</button></span>)}</div>}
@@ -536,7 +541,8 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
             <DictationButton disabled={sending || !!pending || !!activePlan?.busy} append={value => updateDraft(`${draftRef.current}${draftRef.current ? ' ' : ''}${value}`)} />
             <div className="actions">{unfinishedTurn && !draft.trim()
               ? <button type="button" className="send-control" aria-label={currentDetail?.live?.stopPending ? 'Stop requested' : 'Stop'} onClick={() => { void mutate({ action: 'stop', sessionId: selected, expectedTurnId: unfinishedTurn }); }}><Icon name="stop" /></button>
-              : <button className="send-control" aria-label={activePlan?.stages ? 'Start full plan' : activePlan ? 'Generate plan' : unfinishedTurn ? bootstrap.preferences.followUp === 'queue' ? 'Queue after this turn' : 'Steer' : 'Send'} disabled={!connected || sending || !!pending || uploading || !!activePlan?.busy || !!activePlan?.unconfirmed || planInvalid || !draft.trim() || !!selected && !currentDetail || !!modelProblem}><Icon name="send" /></button>}</div>
+              : <button type="submit" className="send-control" aria-label={activePlan?.stages ? 'Start full plan' : activePlan ? 'Generate plan' : unfinishedTurn ? bootstrap.preferences.followUp === 'queue' ? 'Queue after this turn' : 'Steer' : 'Send'} disabled={!connected || sending || !!pending || uploading || !!activePlan?.busy || !!activePlan?.unconfirmed || planInvalid || !draft.trim() || !!selected && !currentDetail || !!modelProblem}
+                onPointerDown={event => { if (event.isPrimary && event.pointerType === 'touch' && document.activeElement === input.current) event.preventDefault(); }}><Icon name="send" /></button>}</div>
           </div></form>
         {modelProblem && <p role="alert">{modelProblem}</p>}
         {currentDetail?.live?.freeRequests && <p className="muted">OpenRouter: {currentDetail.live.freeRequests.remaining} free requests left ({currentDetail.live.freeRequests.used} of {currentDetail.live.freeRequests.limit} used today){currentDetail.live.freeRequests.remaining <= 5 ? ' — low, consider a different model or waiting for the reset' : ''}</p>}
@@ -548,21 +554,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   </div>{attachmentPreview && <div className="attachment-preview-backdrop" role="presentation" onClick={() => setAttachmentPreview(null)}><section className="attachment-preview" role="dialog" aria-modal="true" aria-label={`Preview ${attachmentPreview.name}`} onClick={event => event.stopPropagation()}><header><strong>{attachmentPreview.name}</strong><button type="button" aria-label="Close image preview" onClick={() => setAttachmentPreview(null)}>×</button></header><img src={attachmentPreview.src} alt={attachmentPreview.name} /></section></div>}{(error || (!historyError && pollError)) && <div className="error" role="alert">{error || pollError}</div>}<nav className="mobile-nav"><button aria-label="Tasks" onClick={() => setView('tasks')}><Icon name="tasks" /></button><button aria-label="Chat" onClick={() => setView('chat')}><Icon name="chat" /></button><button aria-label="New chat" onClick={() => select(null)}><Icon name="plus" /></button><button aria-label="Settings" onClick={() => setView('settings')}><Icon name="settings" /></button></nav></div>;
 }
 function App() {
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    let restingHeight = viewport?.height ?? window.innerHeight;
-    const fit = () => {
-      const height = viewport?.height ?? window.innerHeight;
-      const typing = document.activeElement instanceof HTMLTextAreaElement && !!document.activeElement.closest('.composer');
-      if (!typing) restingHeight = Math.max(restingHeight, height);
-      document.documentElement.style.setProperty('--remote-viewport-height', `${height}px`);
-      document.documentElement.style.setProperty('--remote-viewport-top', `${viewport?.offsetTop ?? 0}px`);
-      document.documentElement.dataset.remoteKeyboard = String(typing && restingHeight - height > 120);
-    };
-    const focusChanged = () => { queueMicrotask(fit); };
-    fit(); viewport?.addEventListener('resize', fit); viewport?.addEventListener('scroll', fit); window.addEventListener('resize', fit); document.addEventListener('focusin', focusChanged); document.addEventListener('focusout', focusChanged);
-    return () => { viewport?.removeEventListener('resize', fit); viewport?.removeEventListener('scroll', fit); window.removeEventListener('resize', fit); document.removeEventListener('focusin', focusChanged); document.removeEventListener('focusout', focusChanged); };
-  }, []);
+  useEffect(installRemoteViewport, []);
   const [connected, setConnected] = useState(false);
   const [initialBootstrap, setInitialBootstrap] = useState<RemoteBootstrap | null>(null);
   const [connecting, setConnecting] = useState(hasRemoteLink() || hasRemoteToken()), [error, setError] = useState('');

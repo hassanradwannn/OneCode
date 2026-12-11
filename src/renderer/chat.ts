@@ -3852,7 +3852,7 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
     case 'chat_error': {
       const notice = el('div', 'chat-error-notice');
       notice.setAttribute('role', 'status');
-      const presentation = () => chatErrorPresentation(event, context?.history ?? events);
+      const presentation = () => chatErrorPresentation(event, context?.history ?? events, selectedChatProvider());
       // The timeline signature includes this projection, so later completion/work repaints it.
       notice.classList.toggle('is-resolved', presentation().resolved);
       notice.classList.toggle('is-reloaded', presentation().reloaded);
@@ -4867,7 +4867,7 @@ function paintDetail(followBottom = historyBefore === null): void {
     const readDocuments = answerTurn ? documentReads.get(answerTurn) : undefined;
     const sig = itemSignature(item) + (item.kind === 'event' && item.event.kind === 'assistant_message'
       ? JSON.stringify([...inlineArtifactsForMessage(item.event, events).values()]) : '') + (item.kind === 'event' && item.event.kind === 'chat_error'
-      ? JSON.stringify(chatErrorPresentation(item.event, events)) : '') + (answerTurn ? '\u0000answer' : '') +
+      ? JSON.stringify(chatErrorPresentation(item.event, events, selectedChatProvider())) : '') + (answerTurn ? '\u0000answer' : '') +
       (item.kind === 'event' && stoppedTurnEnd(item.event, events) ? '\u0000stopped' : '') +
       (changes.length ? JSON.stringify(changes) : '') +
       (readDocuments?.size ? JSON.stringify([...readDocuments]) : '') +
