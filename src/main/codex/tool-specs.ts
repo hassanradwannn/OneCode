@@ -46,7 +46,7 @@ export const WINDOWS_SHELL_GUIDANCE = `Windows shell notes:
 export const BROWSER_LAUNCH_GUIDANCE =
   'Browsers: do not spawn a new browser, profile or debug port per attempt — each stays resident and heats the CPU. Keep to one or two windows you actually use and reuse the one already open.';
 
-const EXEC_RESULT_GUIDANCE = 'A process result contains an exit code or session ID. A local admission refusal is not a Git or shell error. External provider rejections may never reach OneCode. Do not infer execution or retry uncertain mutations.';
+const EXEC_RESULT_GUIDANCE = 'Read process_status as well as the output. process_failed means the shell process exited unsuccessfully. Check for partial effects before retrying. running means follow its session ID. expected_nonzero is a valid result, such as a search with no matches. A local admission refusal occurs before launch. External provider rejections may never reach OneCode.';
 export const EXEC_COMMAND_DESCRIPTION = IS_WINDOWS
   ? `Runs a command and returns output or a session ID. Use write_stdin for progress, input, or retained output. Background results also arrive on later responses. ${EXEC_RESULT_GUIDANCE}\n\n${WINDOWS_SHELL_GUIDANCE}\n\n${BROWSER_LAUNCH_GUIDANCE}`
   : `Runs a command and returns output or a session ID. Use write_stdin for progress, input, or retained output. Background results also arrive on later responses. ${EXEC_RESULT_GUIDANCE}\n\n${BROWSER_LAUNCH_GUIDANCE}`;

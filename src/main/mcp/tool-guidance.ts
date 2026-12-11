@@ -4,6 +4,14 @@ export const TOOL_USE_GUIDANCE = 'Answer directly when supplied information or i
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
+type ToolWorkResult = { isError?: boolean; structuredContent?: Record<string, unknown> };
+
+/** The local executor already classified this outcome. Printed stderr and exit codes alone do not prove failure. */
+export function toolWorkFailed(name: string, result: ToolWorkResult): boolean {
+  return result.isError === true || ((name === 'exec_command' || name === 'write_stdin') &&
+    result.structuredContent?.process_status === 'process_failed');
+}
+
 /** Repair only the known plugin bridge serialization mistake. No schema coercion,
  * routing-field extraction, tool-name substitution or permission changes. */
 export function normalizeCoreToolArguments(name: unknown, value: unknown): unknown {
@@ -30,8 +38,8 @@ export class FailedToolRounds {
   private discovery = new Map<string, string>();
   /** Identical successful metadata is not new progress. Do not suppress or
    * rewrite the actual result; changed metadata and pages are new evidence. */
-  usefulResult(name: string, args: unknown, result: { isError?: boolean; content: unknown }): boolean {
-    if (result.isError) return false;
+  usefulResult(name: string, args: unknown, result: ToolWorkResult & { content: unknown }): boolean {
+    if (toolWorkFailed(name, result)) return false;
     if (name !== 'plugins' || !record(args) || !['list', 'schema', 'installed'].includes(String(args.action))) return true;
     const key = JSON.stringify([args.action, args.name ?? null, args.query ?? null, args.cursor ?? null]);
     const value = JSON.stringify(result.content);

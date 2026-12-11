@@ -210,7 +210,7 @@ const unifiedExecOutputSchema = z
     chunk_id: z.string().optional().describe('Output chunk identifier.'),
     wall_time_seconds: z.number().describe('Seconds spent waiting for output.'),
     process_status: z.enum(['running', 'completed', 'expected_nonzero', 'process_failed', 'outcome_unknown']).optional()
-      .describe('Observed local process outcome, not an authorization or a provider policy decision. A failed exit can follow partial side effects.'),
+      .describe('Observed process outcome. process_failed means the local command exited unsuccessfully and may have had partial effects. running, expected_nonzero and outcome_unknown report distinct states.'),
     exit_code: z.number().optional().describe('Process exit code when the command finished during this call.'),
     session_id: z
       .number()

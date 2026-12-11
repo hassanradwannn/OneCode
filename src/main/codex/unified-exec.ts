@@ -735,13 +735,15 @@ export function execResultStatus(output: ExecCommandToolOutput): 'running' | 'co
 }
 
 export function execCommandResponseText(output: ExecCommandToolOutput): string {
+  const status = execResultStatus(output);
   const sections: string[] = [];
   if (output.chunkId !== '') sections.push(`Chunk ID: ${output.chunkId}`);
   sections.push(`Wall time: ${(output.wallTimeMs / 1000).toFixed(4)} seconds`);
   if (output.exitCode !== null) sections.push(`Process exited with code ${output.exitCode}`);
   if (output.processId !== null) sections.push(`Process running with session ID ${output.processId}`);
   if (output.completedSessionId !== undefined) sections.push(`Completed session ID: ${output.completedSessionId}`);
-  if (execResultStatus(output) === 'outcome_unknown') sections.push('Process outcome is unknown; inspect retained evidence before deciding what remains. Do not automatically rerun an uncertain mutation.');
+  if (status === 'process_failed') sections.push('Command failed. Inspect the output for the cause and check for partial effects before retrying.');
+  if (status === 'outcome_unknown') sections.push('Process outcome is unknown; inspect retained evidence before deciding what remains. Do not automatically rerun an uncertain mutation.');
   if (output.replayed) sections.push('Retained output (already completed; command was not run again):');
   if (output.terminalStoragePending) sections.push('Warning: completed terminal output is still held in memory because durable storage failed. No command was rerun; retry this session read after storage is available.');
   if (output.terminalOutputInterrupted) sections.push('Warning: output streams stayed open past the close-wait limit. Captured bytes are retained, but the output is incomplete.');

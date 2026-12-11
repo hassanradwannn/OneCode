@@ -26,7 +26,7 @@ import { WINDOWS_COMPUTER_STATE_INPUT_METHODS } from '../../shared/windows-compu
  */
 
 import { rawPromises as fs } from '../rawfs.js';
-import { normalizeCoreToolArguments } from './tool-guidance.js';
+import { normalizeCoreToolArguments, toolWorkFailed } from './tool-guidance.js';
 import { randomUUID } from 'node:crypto';
 import { beginToolTiming, inboundRequestId, inboundPublication, inboundProviderRequest, inboundGeminiBinding } from './inbound.js';
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
@@ -409,6 +409,8 @@ export async function guard(name: string, fn: () => Promise<ToolResult>): Promis
       // outcome, not evidence that the connector itself is unhealthy.
       noteOutcomeSafely('tool_rejected');
       logInfo(`tool ${name} rejected in ${elapsed} ms${summary ? `: ${summary}` : ''}`);
+    } else if (toolWorkFailed(name, result)) {
+      logInfo(`tool ${name} process failed in ${elapsed} ms`);
     } else {
       noteOutcomeSafely('ok');
       logInfo(`tool ${name} ok in ${elapsed} ms`);

@@ -22,7 +22,7 @@ import { generateApiTopicTitle, stopApiTitles, apiTitleEligible, API_TITLE_VERSI
 import { apiRetryDelay, apiFailureDescription, API_RETRY_LIMIT } from './recovery.js';
 import { apiOutputBudget } from './budget.js';
 import { ApiRefusalWatch } from './refusals.js';
-import { TOOL_USE_GUIDANCE, toolInventoryOnly, FailedToolRounds } from '../mcp/tool-guidance.js';
+import { TOOL_USE_GUIDANCE, toolInventoryOnly, toolWorkFailed, FailedToolRounds } from '../mcp/tool-guidance.js';
 import type { OutputPublication } from '../codex/unified-exec.js';
 import { logInfo } from '../logger.js';
 import { compactApiContext, apiContextNeedsCompaction, contextTokens, type ApiThread } from './compaction.js';
@@ -113,13 +113,13 @@ async function saveThread(thread: Thread): Promise<void> {
   await writeDurableNow(stateName(thread.sessionId), thread);
 }
 
-function toolOutput(result: { content: Array<{ type: string; text?: string }>; isError?: boolean }): { text: string; clipped: boolean } {
+function toolOutput(result: { content: Array<{ type: string; text?: string }> }, failed: boolean): { text: string; clipped: boolean } {
   const pieces = result.content.map(part => part.type === "text" ? part.text ?? "" :
     "[Non-text tool output recorded in OneCode; see session artifact or media]");
   const text = pieces.join("\n");
   const clipped = text.length > MAX_TOOL_RESULT_CHARS ? text.slice(0, MAX_TOOL_RESULT_CHARS) +
     "\n[Tool response shortened for model context; full local record retained]" : text;
-  return { text: result.isError ? "TOOL_ERROR: " + clipped : clipped, clipped: text.length > MAX_TOOL_RESULT_CHARS };
+  return { text: failed ? "TOOL_ERROR: " + clipped : clipped, clipped: text.length > MAX_TOOL_RESULT_CHARS };
 }
 
 function assistantRow(text: string, id: string, replyTo: string, turnId: string, model: string, final: boolean) {
@@ -680,7 +680,7 @@ async function perform(entry: InputEntry): Promise<void> {
         invocations += 1;
         // The exact declarations are already supplied on every inference.
         // Repeating a potentially large schema on each refusal bloats history.
-        const rendered = toolOutput(result);
+        const rendered = toolOutput(result, toolWorkFailed(call.function.name, result));
         if (rendered.clipped) { publication.failed = true; publications.delete(publication); }
         const repeated = refusals.observe(rendered.text, round);
         const toolMessage:ApiMessage={ role: "tool", tool_call_id: call.id, content: rendered.text + repeated.guidance };
