@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.0': {
+    lead: () => 'More responsive ChatGPT steering and more reliable tool recovery.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Responsive Steer', text: () => 'Deliver corrections to the existing ChatGPT conversation without waiting for unrelated browser maintenance.' },
+      { icon: 'i-pulse', title: () => 'Clearer tool outcomes', text: () => 'Distinguish failed commands from successful transport and allow targeted corrections after failed tool rounds.' },
+      { icon: 'i-steps', title: () => 'OpenRouter recovery', text: () => 'Support larger tool arguments and respect rate-limit reset information while preserving completed tool results.' }
+    ]
+  },
   '1.6.15': {
     lead: () => 'More reliable sending in Remote and clearer Ollama status.',
     highlights: [
