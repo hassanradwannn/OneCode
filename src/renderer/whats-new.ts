@@ -16,7 +16,7 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
-  '1.7.6': {
+  '1.7.7': {
     lead: () => 'Smaller updates for compatible installations and expanded IDE integration.',
     highlights: [
       { icon: 'i-steps', title: () => 'Update from a compatible older base', text: () => 'Stable application capsules again support the verified 1.3.0 runtime on Windows and Linux.' },

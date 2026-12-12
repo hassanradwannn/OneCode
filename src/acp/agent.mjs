@@ -490,7 +490,10 @@ export class AcpAgent {
         if (task.cancelRequested && row.state === 'cancelled') return { stopReason: 'cancelled' };
         throw failed('OneCode did not deliver the prompt; review Desktop');
       }
-      if (row.delivery === 'unconfirmed') throw failed('Delivery unconfirmed; inspect the original task in Desktop');
+      // While the exact native or API claim is live, an authorized Send has
+      // not earned a receipt yet. Keep polling that ID until it settles.
+      if (row.delivery === 'unconfirmed' && row.state !== 'browser' && row.state !== 'tool')
+        throw failed('Delivery unconfirmed; inspect the original task in Desktop');
       if (row.delivery === 'sent' && page.turnId && typeof row.messageId === 'string' && row.messageId) {
         task.accept(row.messageId);
         if (!session.runtimeId) {
