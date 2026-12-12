@@ -838,12 +838,16 @@ var CLF_DOM = (() => {
     const compact = text => String(text || '').replace(/\s+/g, '');
     const insertedText = box ? promptWithoutMentions(box) : '';
     let touched = false;
+    let composingAppMention = false;
     let files = [];
     let previews = [];
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
     // The composer can be replaced before React enables Send. Observe native
     // edits in the replacement as well as the original for this lease's lifetime.
     const changed = event => {
+      // Chromium fires a trusted input event synchronously from execCommand.
+      // Only this lease's verified connector edit can produce one here.
+      if (composingAppMention && event.type === 'input' && event.target === box) return;
       if (event.isTrusted && (host?.contains(event.target) ||
           (composerBox() || composerActions()?.host)?.contains(event.target))) touched = true;
     };
@@ -894,6 +898,12 @@ var CLF_DOM = (() => {
     return {
       textCurrent: same,
       rebindBeforeSend,
+      addAppMention(mention) {
+        if (!ownsAttachments()) return false;
+        composingAppMention = true;
+        try { return addAppMention(box, mention); }
+        finally { composingAppMention = false; }
+      },
       attachments(nodes, sources) { if (!same()) return false; files = [...nodes]; previews = sources || []; return true; },
       current: () => ownsAttachments(),
       clear: () => clear(),
@@ -2729,7 +2739,10 @@ var CLF_DOM = (() => {
         const steerDraft = whileGenerating && beforeSend && initialDraft;
         const sameChat = () => !done && stillCurrent() && conversationId() === beforeConversation;
         const refreshSteerEditor = () => {
-          if (!steerDraft || !sameChat() || box.isConnected || mentioning || mentionAdded) return;
+          if (!steerDraft || !sameChat() || box.isConnected) return;
+          // A pre-existing connector chip in a replacement editor cannot be
+          // distinguished from the chip added by this operation.
+          if (mentionAdded && [...priorMentions].some(node => node.getAttribute('app-mention-path') === mention.path)) return;
           const next = composer();
           if (next && draftText(next) === submitted &&
               (initialDraft.current() || initialDraft.rebindBeforeSend?.(sameChat) && initialDraft.current())) box = next;
@@ -2762,10 +2775,11 @@ var CLF_DOM = (() => {
         const finish = (value, why = attempted ? 'not-accepted' : 'send-not-ready') => {
           if (done) return;
           if (!value) refused(why);
+          const ownsCurrentEditor = sameChat() && composer() === box && (!initialDraft || initialDraft.textCurrent());
           done = true;
           // A Send that was not accepted leaves the prompt as it was approved, without our token.
           // The editor may have drawn its own token in place of the one we inserted.
-          const own = value ? [] : safe(ownMentions, []);
+          const own = value || !ownsCurrentEditor ? [] : safe(ownMentions, []);
           if (own.length) {
             safe(() => { for (const node of own) node.remove(); box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null })); }, undefined);
           }
@@ -2786,6 +2800,7 @@ var CLF_DOM = (() => {
         // at least one task, then for the editor's token; the last pass accepts that it was dropped.
         const settleMention = (last = false) => {
           if (done || !mentioning || !mentionTicked) return;
+          refreshSteerEditor();
           const own = ownMentions().filter(node => node.isConnected);
           if (!own.length && !last) return;
           mentioning = false;
@@ -2892,7 +2907,7 @@ var CLF_DOM = (() => {
               mentionTried = true;
               priorMentions = new Set(box.querySelectorAll('[app-mention-path]'));
               mentionPlain = promptWithoutMentions(box);
-              const added = addAppMention(box, mention);
+              const added = initialDraft ? initialDraft.addAppMention(mention) : addAppMention(box, mention);
               if (added === false) return finish(false, 'mention-not-restored');
               if (added) {
                 mentionAdded = true;
@@ -2905,6 +2920,7 @@ var CLF_DOM = (() => {
                 mentionTimers = [setTimeout(() => { mentionTicked = true; settleMention(true); }, 1500)];
                 return;
               }
+              return click(true);
             }
             // A validated MAIN reply can arrive during readiness/authorization.
             // Retain it while still pre-click; never learn prior identity from

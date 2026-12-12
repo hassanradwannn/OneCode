@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.12': {
+    lead: () => 'More reliable ChatGPT steering and IDE model selection.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Keep Steer authorized', text: () => 'OneCode keeps ownership of the unchanged draft through connector insertion and an editor redraw.' },
+      { icon: 'i-steps', title: () => 'Switch IDE providers', text: () => 'OpenIDEA shows the selected provider’s models after a switch, even if it remembers choices for the previous provider.' }
+    ]
+  },
   '1.7.11': {
     lead: () => 'The IDE model picker follows your selected provider.',
     highlights: [
