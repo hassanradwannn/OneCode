@@ -27,6 +27,7 @@ import { terminalExecInventory } from './codex/ownership.js';
 import { closeEventStreams, eventStreamSession, serveEventStream } from './control-stream.js';
 import { serveWorkerRead } from './control-workers.js';
 import { serveAcpRead } from './acp-control.js';
+import { requireAcpEnabled } from './acp-sessions.js';
 
 /**
  * The local control API: an opt-in loopback listener for a trusted local caller. It reads by
@@ -55,6 +56,7 @@ import { serveAcpRead } from './acp-control.js';
 
 const DIRECTORY = 'control-api';
 const TOKEN_FILE = 'token';
+const ACP_TOKEN_FILE = 'acp-token';
 const ENDPOINT_FILE = 'endpoint.json';
 /** Requests per rolling minute. A watcher polls every few seconds at most. */
 const RATE_LIMIT = 600;
@@ -141,14 +143,16 @@ async function removeFiles(): Promise<void> {
   // The endpoint goes first: a caller that can no longer discover the port stops trying.
   await fs.rm(path.join(directory, ENDPOINT_FILE), { force: true });
   await fs.rm(path.join(directory, TOKEN_FILE), { force: true });
+  await fs.rm(path.join(directory, ACP_TOKEN_FILE), { force: true });
 }
 
 async function startOnce(): Promise<void> {
   if (shutdownRequested || server) return;
   if (!directory) throw new Error('The control API path was not initialised.');
   const token = randomBytes(32).toString('base64url');
+  const acpToken = randomBytes(32).toString('base64url');
   const onRequest = (req: http.IncomingMessage, res: http.ServerResponse): void => {
-    handle(req, res, token, instance).catch((error: Error) => {
+    handle(req, res, token, acpToken, instance).catch((error: Error) => {
       logWarn(`control API request failed: ${redact(error.message)}`);
       if (!res.headersSent) reply(res, 500, { error: 'internal_error' });
       else res.destroy();
@@ -178,6 +182,7 @@ async function startOnce(): Promise<void> {
   try {
     // Token before endpoint: a caller that finds the endpoint can always read a matching token.
     await writePrivate(TOKEN_FILE, `${token}\n`);
+    await writePrivate(ACP_TOKEN_FILE, `${acpToken}\n`);
     await writePrivate(ENDPOINT_FILE, `${JSON.stringify(endpoint, null, 2)}\n`);
   } catch (error) {
     await drain(instance);
@@ -363,7 +368,7 @@ async function handleAction(req: http.IncomingMessage, res: http.ServerResponse,
   }
 }
 
-async function handle(req: http.IncomingMessage, res: http.ServerResponse, token: string, instance: http.Server): Promise<void> {
+async function handle(req: http.IncomingMessage, res: http.ServerResponse, token: string, acpToken: string, instance: http.Server): Promise<void> {
   // Never answer a browser, not even with an error body it could learn from.
   if (req.headers.origin !== undefined) return reply(res, 403, { error: 'origin_forbidden' });
   const port = (instance.address() as AddressInfo | null)?.port;
@@ -372,7 +377,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
     return reply(res, 403, { error: 'host_forbidden' });
   }
   const header = req.headers.authorization ?? '';
-  if (!header.startsWith('Bearer ') || !safeEqual(header.slice(7), token)) {
+  const scoped = header.startsWith('Bearer ') && safeEqual(header.slice(7), acpToken);
+  if (!header.startsWith('Bearer ') || !scoped && !safeEqual(header.slice(7), token)) {
     return reply(res, 401, { error: 'unauthorized' });
   }
   // A target that is not plain origin-form is refused before it is parsed, so that no spelling of a
@@ -386,6 +392,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
     return reply(res, 400, { error: 'invalid_target' });
   }
   const route = url.pathname;
+  if (scoped) {
+    if (route !== '/v1/health' && !route.startsWith('/v1/acp/'))
+      return reply(res, 403, { error: 'acp_scope_forbidden' });
+    try { requireAcpEnabled(); }
+    catch (error) {
+      if (error instanceof RequestError) return reply(res, error.status, { error: error.code });
+      throw error;
+    }
+  }
   // An action is told apart by method and path alone, before any body is read or any id looked
   // up, so that with the switch off every one of them gets the same answer and nothing changes.
   if (req.method === 'POST' && isActionPath(route)) {
@@ -420,18 +435,18 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
     const body: ControlApiHealth = {
       ok: true,
       protocol: CONTROL_API_PROTOCOL,
-      routes: [...CONTROL_API_ROUTES],
-      actions: { enabled: actionsAllowed(), routes: [...CONTROL_API_ACTION_ROUTES] },
+      routes: CONTROL_API_ROUTES.filter(route => !scoped || route === '/v1/health' || route.startsWith('/v1/acp/')),
+      actions: { enabled: actionsAllowed(), routes: CONTROL_API_ACTION_ROUTES.filter(route => !scoped || route.startsWith('POST /v1/acp/')) },
       pid: process.pid,
       appVersion: APP_VERSION,
       startedAt: new Date(Date.now() - uptime * 1000).toISOString(),
       uptimeSeconds: Math.round(uptime),
-      runtime: { ...runtimeHealthSnapshot(), terminals: terminalExecInventory() }
+      ...(!scoped ? { runtime: { ...runtimeHealthSnapshot(), terminals: terminalExecInventory() } } : {})
     };
     return reply(res, 200, body);
   }
   try {
-    const body = await withReadDeadline(() => read(route, url.searchParams));
+    const body = await withReadDeadline(() => read(route, url.searchParams, scoped));
     if (body !== undefined) return reply(res, 200, body);
   } catch (error) {
     if (error instanceof RequestError) return reply(res, error.status, { error: error.code, ...(error.detail ? { detail: error.detail } : {}) });
@@ -441,9 +456,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
 }
 
 /** Every read that asks an owner something. `/v1/health` asks nobody and is answered before this. */
-async function read(route: string, params: URLSearchParams): Promise<unknown> {
-  const acp = await serveAcpRead(route, params);
+async function read(route: string, params: URLSearchParams, scoped = false): Promise<unknown> {
+  const acp = await serveAcpRead(route, params, scoped);
   if (acp !== undefined) return acp;
+  if (scoped) return undefined;
   const workers = await serveWorkerRead(route, params);
   if (workers !== undefined) return workers;
   if (route !== '/v1/status') return serveRead(route, params);

@@ -12,7 +12,7 @@ export class RuntimeError extends Error {
 export async function connectRuntime(directory) {
   if (!directory || !path.isAbsolute(directory)) throw new Error('Set ONECODE_CONTROL_DIR to the absolute control-api directory of the running OneCode profile');
   const endpoint = JSON.parse(await readFile(path.join(directory, 'endpoint.json'), 'utf8'));
-  const token = (await readFile(path.join(directory, 'token'), 'utf8')).trim();
+  const token = (await readFile(path.join(directory, 'acp-token'), 'utf8')).trim();
   if (endpoint.protocol !== 1 || !Number.isInteger(endpoint.port) || endpoint.port < 1 || endpoint.port > 65535 ||
       !Number.isInteger(endpoint.pid) || !/^[A-Za-z0-9_-]{43}$/.test(token))
     throw new Error('Invalid OneCode control endpoint');
@@ -35,14 +35,19 @@ export async function connectRuntime(directory) {
   }
   const health = await request('/v1/health');
   if (health.protocol !== 1 || health.pid !== endpoint.pid || !health.actions?.enabled ||
-      !health.routes?.includes('/v1/acp/project') || !health.routes?.includes('/v1/acp/inputs/{id}'))
+      !health.routes?.includes('/v1/acp/project') || !health.routes?.includes('/v1/acp/inputs/{id}') ||
+      !health.routes?.includes('/v1/acp/sessions/{id}') || !health.routes?.includes('/v1/acp/catalog'))
     throw new Error('Start an ACP-preview OneCode build and enable Local control API and Allow actions');
   return {
     project: async cwd => (await request('/v1/acp/project?' + new URLSearchParams({ cwd }))).projectId,
-    session: id => request('/v1/sessions/' + encodeURIComponent(id) + '?live=1'),
-    send: body => request('/v1/inputs', body),
+    reference: (projectId, target, kind) => request('/v1/acp/reference?' + new URLSearchParams({ projectId, target, kind })),
+    catalog: provider => request('/v1/acp/catalog?' + new URLSearchParams({ provider })),
+    sessions: (provider, projectId, cursor) => request('/v1/acp/sessions?' + new URLSearchParams({
+      provider, ...(projectId ? { projectId } : {}), ...(cursor ? { cursor } : {}) })),
+    session: id => request('/v1/acp/sessions/' + encodeURIComponent(id)),
+    send: body => request('/v1/acp/inputs', body),
     input: (id, from) => request('/v1/acp/inputs/' + encodeURIComponent(id) + '?from=' + from),
-    cancel: id => request('/v1/inputs/' + encodeURIComponent(id) + '/cancel', {}),
-    stop: (id, turnId) => request('/v1/sessions/' + encodeURIComponent(id) + '/stop', { turnId })
+    cancel: id => request('/v1/acp/inputs/' + encodeURIComponent(id) + '/cancel', {}),
+    stop: (id, turnId) => request('/v1/acp/sessions/' + encodeURIComponent(id) + '/stop', { turnId })
   };
 }

@@ -243,6 +243,7 @@ const api = {
   copyAgentApiKey: () => call<boolean>('agentApi:copyKey'),
   rotateAgentApiKey: () => call<boolean>('agentApi:rotateKey'),
   copyAcpConfig: (provider: string) => call<boolean>('acp:copyConfig', { provider }),
+  acpConfigFile: (provider: string, action: 'save' | 'open' | 'reveal') => call<boolean>('acp:configFile', { provider, action }),
   addRoot: () => call<AppState>('roots:add'),
   /** A folder dropped on the window; only the preload can learn a dropped File's path. */
   addRootPath: (file: File) => call<AppState>('roots:addPath', { path: webUtils.getPathForFile(file) }),

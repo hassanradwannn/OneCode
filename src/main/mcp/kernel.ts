@@ -701,6 +701,7 @@ export async function dispatch(
     publication: parent?.publication ?? inboundPublication() ?? { completedAt: null, failed: false },
     startedAt: Date.now(),
     activity: summarizeRunningCall(name, args, emptyEvidence()),
+    recordCallId: randomUUID(),
     transportKey,
     agent: null,
     allowUnattributed: geminiBinding ? false : getConfig().multiAgent.allowUnattributedCalls,
@@ -1081,6 +1082,7 @@ async function dispatchTracked(
       return Promise.resolve(fail(localBindingRefusal(undefined, context.caller.geminiBinding)));
     }
     handlerRan = true;
+    context.handlerAdmitted = true;
     return run();
   };
   const result = await runInCallContext(context, () =>
@@ -1257,6 +1259,7 @@ async function dispatchTracked(
   const durationMs = recorderStartedAt - startedAt;
   markTiming('delivery');
   const recording = recordToolCall({
+    callId: context.recordCallId,
     nested,
     provider: mcpProvider(),
     tool: name,

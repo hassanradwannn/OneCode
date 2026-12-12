@@ -1179,6 +1179,8 @@ export interface ToolContentPart {
 }
 
 export interface ToolCallInput {
+  /** Dispatcher-owned, shared with its live activity; never supplied by a model. */
+  callId?: string;
   /** Proven by dispatcher nesting, never inferred from request ids or timing. */
   nested?: boolean;
   /** The receiving endpoint's provider scopes recovery without claiming a conversation. */
@@ -1466,7 +1468,7 @@ async function fileToolCall(input: ToolCallInput, target: Target): Promise<ToolC
       ...((target.attribution === 'request_id' || target.attribution === 'local_api_turn' || target.attribution === 'gemini_session_capability' || target.attribution === 'chatgpt_session_capability' || target.attribution === 'claude_session_capability') && target.conversationId && evidence.processCompletion && evidence.processSessionId && input.tool === 'exec_command'
         ? { process: { sessionId: evidence.processSessionId } } : {}),
       ...callModel,
-      callId: randomUUID(),
+      callId: input.callId ?? randomUUID(),
       tool: input.tool,
       attribution: target.attribution,
       requestId: input.requestId ?? null,

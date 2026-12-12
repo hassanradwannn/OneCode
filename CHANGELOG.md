@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.5] — 2026-12-12
+
+Generate a persistent ACP configuration with copy, open and reveal actions. Extend the opt-in ACP preview with scoped authentication, saved-session resume, model controls, approved file references, richer tool events, diffs and conservative API-provider streaming. See [1.7.5 notes](docs/release-notes/v1.7.5.md).
+
 ## [1.7.4] — 2026-12-12
 
 Clear OneCode-owned drafts after a confirmed pre-click Steer failure, capture streaming ChatGPT follow-up text, and fit the complete Resume message within the browser limit. Saved chat links can open the recorded revision of a Markdown artifact. See [1.7.4 notes](docs/release-notes/v1.7.4.md).

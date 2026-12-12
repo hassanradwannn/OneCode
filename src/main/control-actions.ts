@@ -12,6 +12,10 @@ import type { InputArgs, InputEntry } from './session/input.js';
 import { getProject } from './projects.js';
 import { readSession } from './session/read-model.js';
 import { cancelDesktopInput, sendDesktopInput } from './session/start-input.js';
+import { getChatModels } from './chat-models.js';
+import { nativeReasoningControl } from '../shared/chat-models.js';
+import { REASONING_EFFORTS } from '../shared/session.js';
+import { acpInputOwner, acpOwner, requireAcpEnabled, reserveAcpInput, releaseAcpInput } from './acp-sessions.js';
 
 /**
  * The action routes of the local control API: send a message to an existing chat or start a new
@@ -62,13 +66,18 @@ const cancelBody = z.object({}).strict();
 
 // Stop names the exact answer it ends (`live.activeTurnId`), so a late request never stops a newer one.
 const stopBody = z.object({ turnId: z.string().min(1).max(256) }).strict();
+const acpSendBody = z.object({ id: lowerUuid, acpSessionId: lowerUuid, projectId: lowerUuid,
+  provider: z.enum(CHAT_PROVIDERS), text: z.string().max(MAX_TEXT).refine(value => value.trim().length > 0),
+  model: z.string().max(200).nullable().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional()
+}).strict();
 
 const CANCEL_ROUTE = /^\/v1\/inputs\/([0-9a-f-]{36})\/cancel$/;
 const STOP_ROUTE = /^\/v1\/sessions\/([0-9a-z-]{8,64})\/stop$/;
 
 /** Every path an action can arrive on, whatever the id, so one gate can refuse them all alike. */
 export function isActionPath(route: string): boolean {
-  return route === '/v1/inputs' || /^\/v1\/inputs\/[^/]+\/cancel$/.test(route) || /^\/v1\/workers\/[^/]+\/(spawn|message|ack)$/.test(route) ||
+  return route === '/v1/acp/inputs' || /^\/v1\/acp\/(?:inputs\/[^/]+\/cancel|sessions\/[^/]+\/stop)$/.test(route) ||
+    route === '/v1/inputs' || /^\/v1\/inputs\/[^/]+\/cancel$/.test(route) || /^\/v1\/workers\/[^/]+\/(spawn|message|ack)$/.test(route) ||
     /^\/v1\/sessions\/[^/]+\/stop$/.test(route);
 }
 
@@ -110,7 +119,7 @@ async function controllable(sessionId: string | null): Promise<void> {
   if (origin === 'worker' || origin === 'helper') throw new RequestError(409, 'session_not_controllable');
 }
 
-async function send(rawBody: unknown): Promise<ActionReply> {
+async function send(rawBody: unknown, acp?: Pick<InputArgs, 'model' | 'modelSurface' | 'reasoningEffort'>): Promise<ActionReply> {
   const body = parse(sendBody, rawBody);
   const text = body.text.trim();
 
@@ -152,12 +161,14 @@ async function send(rawBody: unknown): Promise<ActionReply> {
     text,
     mode: 'auto',
     dueAt: Date.now(),
-    model: null,
-    reasoningEffort: null,
+    model: acp?.model ?? null,
+    reasoningEffort: acp?.reasoningEffort ?? null,
+    ...(acp?.modelSurface ? { modelSurface: acp.modelSurface } : {}),
     authoredSource: 'text'
   };
   // The switch can flip while the lookups above run; this is the last point before the outbox.
   if (!actionsAllowed()) throw new RequestError(403, 'actions_disabled');
+  if (acp) requireAcpEnabled();
   let row: InputEntry;
   try {
     row = await sendDesktopInput(input);
@@ -176,12 +187,34 @@ async function send(rawBody: unknown): Promise<ActionReply> {
   return { status: 202, body: reply };
 }
 
+async function acpSend(rawBody: unknown): Promise<ActionReply> {
+  const body = parse(acpSendBody, rawBody);
+  requireAcpEnabled();
+  const catalog = getChatModels(body.provider);
+  const selected = body.model && catalog.state === 'ready' ? catalog.models.find(model => model.id === body.model) : undefined;
+  if (body.model && !selected) throw new RequestError(400, 'acp_model_unavailable');
+  if (body.reasoningEffort && (!selected || !nativeReasoningControl(selected, body.provider) ||
+      !selected.efforts.includes(body.reasoningEffort))) throw new RequestError(400, 'acp_effort_unavailable');
+  const { previous, record } = await reserveAcpInput(body.acpSessionId, body.id, body.projectId, body.provider);
+  try {
+    return await send({ id: body.id, text: body.text, ...(previous ? { sessionId: previous.id } :
+      { provider: body.provider, projectId: body.projectId }) }, {
+      model: body.model ?? null, reasoningEffort: body.reasoningEffort ?? null, modelSurface: selected?.nativeSurface
+    });
+  } catch (error) {
+    // Unknown delivery stays reserved. No automatic replay is authorized.
+    if (error instanceof RequestError && [400, 401, 403, 404, 405, 413, 415].includes(error.status))
+      await releaseAcpInput(record, previous);
+    throw error;
+  }
+}
+
 const notCancellable = (row: InputEntry, detail?: string): ActionReply => ({
   status: 409,
   body: { error: 'not_cancellable', ...(detail ? { detail } : {}), input: projectInput(row) }
 });
 
-async function cancel(id: string, rawBody: unknown): Promise<ActionReply> {
+async function cancel(id: string, rawBody: unknown, acp = false): Promise<ActionReply> {
   parse(cancelBody, rawBody);
   const row = await find(id);
   if (!row || row.purpose === 'decision') throw new RequestError(404, 'input_not_found');
@@ -204,6 +237,12 @@ async function cancel(id: string, rawBody: unknown): Promise<ActionReply> {
     return notCancellable(row, 'it is paired with another message; cancel it in the app');
   }
 
+  if (acp) {
+    const owner = await acpInputOwner(id);
+    if (row.sessionId !== owner.id || (row.deliveredSessionId && row.deliveredSessionId !== owner.id))
+      throw new RequestError(409, 'acp_session_changed');
+    requireAcpEnabled();
+  }
   await cancelDesktopInput(id);
   const after = await find(id);
   if (!after) throw new RequestError(409, 'not_cancellable', 'the message left the outbox while it was being cancelled');
@@ -219,13 +258,14 @@ async function cancel(id: string, rawBody: unknown): Promise<ActionReply> {
   return { status: 200, body: done };
 }
 
-async function stop(sessionId: string, rawBody: unknown): Promise<ActionReply> {
+async function stop(sessionId: string, rawBody: unknown, acp = false): Promise<ActionReply> {
   const body = parse(stopBody, rawBody);
   const session = await readSession(sessionId);
   if (!session) throw new RequestError(404, 'session_not_found');
   await controllable(sessionId);
   if (!session.conversationId) throw new RequestError(409, 'no_chat', 'this session has no provider chat to stop');
   if (!actionsAllowed()) throw new RequestError(403, 'actions_disabled');
+  if (acp) requireAcpEnabled();
   let controls: SessionControlsView;
   try {
     controls = await stopSessionTurn(sessionId, body.turnId);
@@ -244,6 +284,28 @@ async function stop(sessionId: string, rawBody: unknown): Promise<ActionReply> {
 /** Undefined when the method and path are not an action. */
 export async function serveAction(method: string, route: string, body: unknown): Promise<ActionReply | undefined> {
   if (method !== 'POST') return undefined;
+  if (route === '/v1/acp/inputs') return acpSend(body);
+  const acpCancel = /^\/v1\/acp\/inputs\/([0-9a-f-]{36})\/cancel$/.exec(route);
+  if (acpCancel) {
+    await acpInputOwner(acpCancel[1]!);
+    return cancel(acpCancel[1]!, body, true);
+  }
+  const acpStop = /^\/v1\/acp\/sessions\/([0-9a-f-]{36})\/stop$/.exec(route);
+  if (acpStop) {
+    const owner = await acpOwner(acpStop[1]!);
+    const input = (await listInputs()).find(row => row.id === owner.lastInputId);
+    const request = parse(stopBody, body);
+    const session = await readSession(owner.id);
+    const turn = session?.timelineTurns?.[request.turnId];
+    if (!input || deliveryProof(input) !== 'sent' || input.sessionId !== owner.id ||
+        input.conversationId !== session?.conversationId || !input.historyAnchored || !input.historySeq ||
+        session?.projectId !== owner.projectId || session.activeTurnId !== request.turnId ||
+        !turn || turn.questionId !== input.messageId || turn.origin < input.historySeq ||
+        Object.values(session.timelineTurns ?? {}).filter(t => t.questionId === input.messageId).length !== 1)
+      throw new RequestError(409, 'acp_turn_not_owned');
+    requireAcpEnabled();
+    return stop(owner.id, body, true);
+  }
   const worker = await serveWorkerAction(method, route, body, () => {
     if (!actionsAllowed()) throw new RequestError(403, 'actions_disabled');
   });

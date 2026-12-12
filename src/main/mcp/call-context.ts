@@ -88,6 +88,10 @@ export interface CallContext {
   startedAt: number;
   /** Present-tense caption for the chat while this call runs, with the kind of its finished row. */
   activity?: Omit<RunningToolActivity, 'since'>;
+  /** One dispatcher-owned identity shared with the eventual durable tool receipt. */
+  recordCallId?: string;
+  /** Set only once the existing authorization/dispatch path enters the handler. */
+  handlerAdmitted?: true;
   /** Stable per-conversation key when the transport offers one, else null. */
   transportKey: string | null;
   /** Resolved agent id in multi-agent mode, else null. */
@@ -211,6 +215,14 @@ export function runningToolActivity(conversationIds: readonly string[]): Running
     .map(call => ({ ...call.activity!, since: call.startedAt,
       ...((call.localApiTurnId ?? call.caller.geminiBinding?.inputTurn?.turnId)
         ? { turnId: call.localApiTurnId ?? call.caller.geminiBinding!.inputTurn!.turnId } : {}) }));
+}
+
+/** ACP only sees an exact admitted turn, not a request/time/active-chat inference. */
+export function runningAcpTools(conversationId: string, sessionId: string, turnId: string) {
+  return [...running].filter(call => call.handlerAdmitted && call.recordCallId && call.activity &&
+    call.caller.conversationId === conversationId && call.caller.sessionId === sessionId &&
+    (call.localApiTurnId ?? call.caller.geminiBinding?.inputTurn?.turnId) === turnId)
+    .slice(0, 64).map(call => ({ callId: call.recordCallId!, title: call.activity!.title, kind: call.activity!.kind }));
 }
 
 /** Finished tool work whose unattributed durable record is still landing. */

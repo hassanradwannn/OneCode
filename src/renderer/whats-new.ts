@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.5': {
+    lead: () => 'Easier ACP configuration and richer coding-agent integration.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Open your ACP configuration', text: () => 'Copy, open or reveal the generated acp.json directly from Agent settings.' },
+      { icon: 'i-steps', title: () => 'Resume ACP coding sessions', text: () => 'Compatible IDEs can reconnect to settled ACP-owned chats and use observed model controls.' },
+      { icon: 'i-pulse', title: () => 'Richer ACP tool activity', text: () => 'See recorded results, approved file changes and task-plan updates in compatible IDEs.' }
+    ]
+  },
   '1.7.4': {
     lead: () => 'More reliable ChatGPT follow-ups, live replies, and handoffs.',
     highlights: [

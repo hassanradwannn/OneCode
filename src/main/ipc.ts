@@ -11,7 +11,7 @@ import { setStopNoticeTranslations } from './stuck-notice.js';
 import { mainText, setMainTextTranslations } from './main-texts.js';
 import { applyLoginStartup, supportsLoginStartup } from './window-lifecycle.js';
 import { startControlApi, stopControlApi } from './control-api.js';
-import { createAcpConfiguration } from './acp-export.js';
+import { saveAcpConfiguration } from './acp-export.js';
 import { agentApiBaseUrl, agentApiKeyForClipboard, restartAgentApi, rotateAgentApiKey, startAgentApi, stopAgentApi } from './agent-api.js';
 import { remoteStatus, setRemoteEnabled, revokeRemoteDevice, refreshRemoteLink, setRemoteTransport, issueRemotePairingLink } from './remote/server.js';
 import { relayConfigured, saveRelayEnrollment } from './tunnel/relay-enrollment.js';
@@ -1650,7 +1650,20 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   }, getWindow);
   handle('acp:copyConfig', async payload => {
     const { provider } = z.object({ provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']) }).strict().parse(payload);
-    await clipboard.writeText(await createAcpConfiguration(app.getPath('userData'), provider));
+    const { json } = await saveAcpConfiguration(app.getPath('userData'), provider);
+    await clipboard.writeText(json);
+    return true;
+  }, getWindow);
+  handle('acp:configFile', async payload => {
+    const { provider, action } = z.object({
+      provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']),
+      action: z.enum(['save', 'open', 'reveal'])
+    }).strict().parse(payload);
+    const { file } = await saveAcpConfiguration(app.getPath('userData'), provider);
+    if (action === 'open') {
+      const error = await shell.openPath(file);
+      if (error) throw new Error(error);
+    } else if (action === 'reveal') shell.showItemInFolder(file);
     return true;
   }, getWindow);
   handle('chatgptSkill:export', async payload => {

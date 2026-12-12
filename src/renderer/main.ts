@@ -1936,7 +1936,8 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('acpEnabled'), config.controlApi?.acpEnabled === true, previousState?.config.controlApi?.acpEnabled);
   const acpAvailable = config.controlApi?.enabled === true && config.controlApi?.allowActions === true && config.sessions.record === true;
   $<HTMLInputElement>('acpEnabled').disabled = !acpAvailable;
-  $<HTMLButtonElement>('acpCopyConfig').disabled = !acpAvailable || config.controlApi?.acpEnabled !== true;
+  for (const id of ['acpCopyConfig', 'acpOpenConfig', 'acpRevealConfig'])
+    $<HTMLButtonElement>(id).disabled = !acpAvailable || config.controlApi?.acpEnabled !== true;
   applyChecked(
     $<HTMLInputElement>('minimizeToTray'),
     config.ui.minimizeToTray,
@@ -3034,6 +3035,16 @@ $('agentApiRotateKey').addEventListener('click', async () => {
 });
 $('acpCopyConfig').addEventListener('click', async () => {
   if (await run(api.copyAcpConfig($<HTMLSelectElement>('acpProvider').value))) toast(t('ACP configuration copied'));
+});
+$('acpOpenConfig').addEventListener('click', async () => {
+  await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'open'));
+});
+$('acpRevealConfig').addEventListener('click', async () => {
+  await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'reveal'));
+});
+$('acpProvider').addEventListener('change', async () => {
+  if (!$<HTMLButtonElement>('acpCopyConfig').disabled)
+    await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'save'));
 });
 
 $('tunnelKind').addEventListener('change', () => {
