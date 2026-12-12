@@ -436,6 +436,8 @@ export interface ControlApiSettings {
    * user turns it on, and never on while `enabled` is off: turning the API off revokes it.
    */
   allowActions: boolean;
+  /** Explicit opt-in to the trusted-local ACP preview. */
+  acpEnabled?: boolean;
 }
 
 /**

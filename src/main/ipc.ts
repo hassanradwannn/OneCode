@@ -11,6 +11,7 @@ import { setStopNoticeTranslations } from './stuck-notice.js';
 import { mainText, setMainTextTranslations } from './main-texts.js';
 import { applyLoginStartup, supportsLoginStartup } from './window-lifecycle.js';
 import { startControlApi, stopControlApi } from './control-api.js';
+import { createAcpConfiguration } from './acp-export.js';
 import { agentApiBaseUrl, agentApiKeyForClipboard, restartAgentApi, rotateAgentApiKey, startAgentApi, stopAgentApi } from './agent-api.js';
 import { remoteStatus, setRemoteEnabled, revokeRemoteDevice, refreshRemoteLink, setRemoteTransport, issueRemotePairingLink } from './remote/server.js';
 import { relayConfigured, saveRelayEnrollment } from './tunnel/relay-enrollment.js';
@@ -322,7 +323,7 @@ const settingsPatch = z.object({
     archiveWorkerChats: z.boolean().optional()
   }),
   mcp: z.object({ instructions: z.string().trim().max(MAX_MCP_INSTRUCTIONS_CHARS), persistentUrls: z.boolean().optional(), useGeminiWebSkill: z.boolean().optional(), useChatgptWebSkill: z.boolean().optional(), useClaudeWebSkill: z.boolean().optional() }).strict().optional(),
-  controlApi: z.object({ enabled: z.boolean(), allowActions: z.boolean().optional() }).strict().optional(),
+  controlApi: z.object({ enabled: z.boolean(), allowActions: z.boolean().optional(), acpEnabled: z.boolean().optional() }).strict().optional(),
   agentApi: z.object({ enabled: z.boolean(), port: z.number().int().min(1024).max(65535) }).strict().optional(),
   goal: z.object({
     impulseMinutes: z.number().int().min(0).max(60).optional(),
@@ -416,7 +417,10 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
     const allowActions = wanted.controlApi.allowActions === undefined
       ? current.controlApi.allowActions
       : pick(current.controlApi.allowActions, base.controlApi?.allowActions ?? false, wanted.controlApi.allowActions);
-    controlApi = { enabled, allowActions: enabled && allowActions === true };
+    const acpEnabled = wanted.controlApi.acpEnabled === undefined ? current.controlApi.acpEnabled
+      : pick(current.controlApi.acpEnabled === true, base.controlApi?.acpEnabled === true, wanted.controlApi.acpEnabled);
+    controlApi = { enabled, allowActions: enabled && allowActions === true,
+      acpEnabled: enabled && allowActions === true && acpEnabled === true };
   }
   let agentApi = current.agentApi;
   if (wanted.agentApi) {
@@ -1642,6 +1646,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   }, getWindow);
   handle('agentApi:rotateKey', async () => {
     await rotateAgentApiKey();
+    return true;
+  }, getWindow);
+  handle('acp:copyConfig', async payload => {
+    const { provider } = z.object({ provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']) }).strict().parse(payload);
+    await clipboard.writeText(await createAcpConfiguration(app.getPath('userData'), provider));
     return true;
   }, getWindow);
   handle('chatgptSkill:export', async payload => {

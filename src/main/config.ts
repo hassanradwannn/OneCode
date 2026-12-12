@@ -570,9 +570,11 @@ const configSchema = z.object({
   controlApi: z
     .object({
       enabled: z.boolean().optional().default(DEFAULT_CONTROL_API.enabled).catch(DEFAULT_CONTROL_API.enabled),
-      allowActions: z.boolean().optional().default(DEFAULT_CONTROL_API.allowActions).catch(DEFAULT_CONTROL_API.allowActions)
+      allowActions: z.boolean().optional().default(DEFAULT_CONTROL_API.allowActions).catch(DEFAULT_CONTROL_API.allowActions),
+      acpEnabled: z.boolean().optional().catch(false)
     })
-    .transform((value) => ({ enabled: value.enabled, allowActions: value.enabled && value.allowActions }))
+    .transform((value) => ({ enabled: value.enabled, allowActions: value.enabled && value.allowActions,
+      ...(value.acpEnabled === undefined ? {} : { acpEnabled: value.enabled && value.allowActions && value.acpEnabled }) }))
     .optional()
     .default({ ...DEFAULT_CONTROL_API })
     .catch({ ...DEFAULT_CONTROL_API }),

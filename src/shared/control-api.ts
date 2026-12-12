@@ -19,6 +19,8 @@ export const CONTROL_API_ROUTES = [
   '/v1/sessions/{id}/events',
   '/v1/sessions/{id}/events/stream',
   '/v1/inputs',
+  '/v1/acp/project',
+  '/v1/acp/inputs/{id}',
   '/v1/agents',
   '/v1/workers/{ownerId}',
   '/v1/workers/{ownerId}/reports',

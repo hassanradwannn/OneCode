@@ -26,6 +26,7 @@ import { runtimeHealthSnapshot } from './runtime-health.js';
 import { terminalExecInventory } from './codex/ownership.js';
 import { closeEventStreams, eventStreamSession, serveEventStream } from './control-stream.js';
 import { serveWorkerRead } from './control-workers.js';
+import { serveAcpRead } from './acp-control.js';
 
 /**
  * The local control API: an opt-in loopback listener for a trusted local caller. It reads by
@@ -441,6 +442,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
 
 /** Every read that asks an owner something. `/v1/health` asks nobody and is answered before this. */
 async function read(route: string, params: URLSearchParams): Promise<unknown> {
+  const acp = await serveAcpRead(route, params);
+  if (acp !== undefined) return acp;
   const workers = await serveWorkerRead(route, params);
   if (workers !== undefined) return workers;
   if (route !== '/v1/status') return serveRead(route, params);

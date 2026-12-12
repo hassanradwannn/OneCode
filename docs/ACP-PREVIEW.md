@@ -1,0 +1,95 @@
+# OneCode ACP developer preview
+
+This is an ACP v1 adapter for the running OneCode Desktop application. It is not a general-purpose CLI or an independent agent runtime. The adapter uses newline-delimited JSON-RPC over standard input/output, while Desktop owns durable input delivery, provider conversations, tool execution, permissions and recording.
+
+## First development milestone
+
+- ACP initialization, connection-local session creation, text prompts, session updates and cancellation.
+- Existing provider routes: ChatGPT, Gemini, Claude, OpenRouter and Ollama. The selected provider is fixed for the connection and each Desktop conversation retains its provider. Live provider acceptance has not yet been performed.
+- A new ACP session reserves a connection-local handle. Its first accepted input creates the durable Desktop chat. Subsequent prompts use that exact chat.
+- IDE working directories must match an existing OneCode project and an approved, accessible folder. Neither ACP nor IDE-supplied metadata grants a root, adds a project, installs plugins or runs commands.
+- The Desktop outbox remains the only prompt delivery owner. An uncertain HTTP mutation is reconciled by the original input UUID, not resent.
+- Canonical recorded tool calls are projected as tool cards. Assistant text is buffered until the exact owned turn ends, because ACP text chunks are append-only and OneCode's native observations can revise text. This milestone does not claim token-by-token streaming.
+- Cancellation uses the existing cancel-input and exact-turn Stop paths. Opening input cancellation can be refused by the existing owner. A request is not considered cancelled without a recorded cancelled/not-sent input or a stopped turn.
+
+## Installed preview setup
+
+Open Settings → Agent. Turn on Local control API and Allow actions, ensure session recording is enabled, then enable ACP. Select a provider and use **Copy acp.json**. Save the clipboard JSON to a local acp.json file and import it in the IDE, or enter its command, args and environment fields in the IDE's custom agent dialog. Keep OneCode running and approve the IDE's exact project directory in OneCode Workspace. The installed app materializes its adapter with the bundled Node runtime; re-copy the configuration after updates to use the latest adapter. No key is present in the exported JSON. The IDE is explicitly trusted with local control access; turning ACP off disables the ACP read routes, not the separately enabled general control API.
+
+## Developer setup
+
+1. Build the ACP feature branch of OneCode using the normal application build process. A stock v1.7.2 installation does not have the preview endpoints.
+2. Start a development instance with an isolated profile. Do not alter the production profile or run two instances against the same profile.
+3. In that instance enable **Local control API**, **Allow actions**, and **Enable ACP** in Settings → Agent. Enable session recording. Add the exact IDE project directory as a OneCode project and approve its folder through the normal permissions UI.
+4. Find the development instance's actual user-data directory. The existing Control API writes its private discovery files to the `control-api` subdirectory. Do not copy its token into an IDE configuration or a repository.
+5. Configure a trusted local ACP client to launch Node with the absolute path to `scripts/onecode-acp.mjs`.
+
+Example values for an OpenIDEA-style custom-agent dialog:
+
+| Field | Value |
+| --- | --- |
+| Name | OneCode ACP Preview |
+| ID | onecode |
+| Command | Absolute path to `node.exe` (Windows) or `node` (Linux) |
+| Arguments | Absolute path to `scripts/onecode-acp.mjs` (quote paths with spaces) |
+| Environment | `ONECODE_CONTROL_DIR` = absolute path to the development profile's `control-api` directory; `ONECODE_ACP_PROVIDER` = e.g. `ollama` or `chatgpt` |
+
+Equivalent example ACP configuration for clients supporting the JetBrains-style format (replace placeholders with local absolute paths; never commit private profile paths):
+
+```json
+{
+  "agent_servers": {
+    "OneCode": {
+      "command": "C:/path/to/node.exe",
+      "args": ["C:/path/to/OneCode/scripts/onecode-acp.mjs"],
+      "env": {
+        "ONECODE_CONTROL_DIR": "C:/path/to/development-profile/control-api",
+        "ONECODE_ACP_PROVIDER": "ollama"
+      }
+    }
+  }
+}
+```
+
+The executable checks the loopback endpoint, protocol, process identity, actions switch and required route discovery before accepting ACP traffic. Standard output contains only JSON-RPC; startup diagnostics go to standard error. The source launcher requires a compatible Node runtime on the machine; the installed Agent settings page instead exports an adapter using OneCode's bundled runtime.
+
+## Source ownership
+
+| Source | Responsibility |
+| --- | --- |
+| `src/acp/agent.mjs` | ACP lifecycle, connection-local mapping, revision buffering and exact cancellation |
+| `src/acp/runtime.mjs` | Authenticated loopback client, no mutation retries |
+| `src/acp/stdio.mjs` | Bounded newline-delimited JSON-RPC |
+| `scripts/onecode-acp.mjs` | Source launcher |
+| `src/main/acp-control.ts` | Approved project lookup and exact input-to-turn read projection |
+| `src/main/control-api.ts` | Existing authenticated loopback listener |
+| `src/main/control-actions.ts` | Existing durable send/cancel/stop owner, unchanged |
+| `src/shared/control-api.ts` | Advertised preview read routes |
+
+## Security and compatibility boundaries
+
+This opt-in preview explicitly trusts the local adapter with the existing Control API credential, which grants broader local access than a production ACP-specific credential should. It is intended for a trusted same-user local IDE only. Dedicated revocable ACP pairing and server-side session scopes are required before graduating from this trusted-local preview to a production integration.
+
+Session handles are connection-local and are not persisted for `session/load`. IDE-supplied MCP servers and non-text content are refused. IDE-native permission dialogs, file/terminal delegation, live tool start events, native diffs, model menus and plans are not implemented. Existing OneCode permissions remain authoritative. No ACP service is opened when the existing Control API is disabled.
+
+If a transport failure, ambiguous ownership, abnormal end, truncation, or timeout occurs after admission, the preview fails closed. Inspect the original task in Desktop; do not automatically send it again. Disconnecting the IDE does not imply cancellation of a dispatched provider task.
+
+## Validation
+
+Run from the feature worktree:
+
+```powershell
+node --test test/acp-preview.test.mjs
+npx --no-install vitest run test/acp-control-preview.test.ts
+npm run typecheck
+npm run build
+```
+
+The local test suite is intentionally kept outside public Git according to the existing project policy. Mock-based protocol tests include a real Node subprocess and authenticated mock HTTP service. They do not substitute for an isolated real Desktop integration or OpenIDEA/provider acceptance test.
+
+Protocol references:
+
+- https://agentclientprotocol.com/protocol/v1/initialization
+- https://agentclientprotocol.com/protocol/v1/session-setup
+- https://agentclientprotocol.com/protocol/v1/prompt-turn
+- https://agentclientprotocol.com/protocol/v1/transports

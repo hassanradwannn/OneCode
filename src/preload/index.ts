@@ -242,6 +242,7 @@ const api = {
   /** The key is copied by main directly from secure storage and never returned to this renderer. */
   copyAgentApiKey: () => call<boolean>('agentApi:copyKey'),
   rotateAgentApiKey: () => call<boolean>('agentApi:rotateKey'),
+  copyAcpConfig: (provider: string) => call<boolean>('acp:copyConfig', { provider }),
   addRoot: () => call<AppState>('roots:add'),
   /** A folder dropped on the window; only the preload can learn a dropped File's path. */
   addRootPath: (file: File) => call<AppState>('roots:addPath', { path: webUtils.getPathForFile(file) }),

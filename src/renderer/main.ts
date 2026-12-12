@@ -832,7 +832,7 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; appearance?:
       theme: over.theme ?? previous.ui.theme,
       appearance: over.appearance ?? previous.ui.appearance
     },
-    controlApi: { enabled: $<HTMLInputElement>('controlApiEnabled').checked, allowActions: $<HTMLInputElement>('controlApiAllowActions').checked },
+    controlApi: { enabled: $<HTMLInputElement>('controlApiEnabled').checked, allowActions: $<HTMLInputElement>('controlApiAllowActions').checked, acpEnabled: $<HTMLInputElement>('acpEnabled').checked },
     agentApi: { enabled: $<HTMLInputElement>('agentApiEnabled').checked, port: Number($<HTMLInputElement>('agentApiPort').value) },
     ...chatPatch,
     // After the chat patch, which still carries the stored mcp settings it no longer edits.
@@ -906,6 +906,9 @@ async function saveSnapshot(patch: SettingsPatch, previous: AppState['config']):
     }
     if (state && (!requestedSettings || requestedSettings.controlApi?.enabled === patch.controlApi?.enabled)) {
       $<HTMLInputElement>('controlApiEnabled').checked = state.config.controlApi?.enabled === true;
+    }
+    if (state && (!requestedSettings || requestedSettings.controlApi?.acpEnabled === patch.controlApi?.acpEnabled)) {
+      $<HTMLInputElement>('acpEnabled').checked = state.config.controlApi?.acpEnabled === true;
     }
     if (state && (!requestedSettings || requestedSettings.agentApi?.enabled === patch.agentApi?.enabled)) {
       $<HTMLInputElement>('agentApiEnabled').checked = state.config.agentApi?.enabled === true;
@@ -1930,6 +1933,10 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('controlApiAllowActions'), config.controlApi?.allowActions === true, previousState?.config.controlApi?.allowActions);
   // Actions need the API itself, so the switch stays off and disabled until it is on.
   $<HTMLInputElement>('controlApiAllowActions').disabled = config.controlApi?.enabled !== true;
+  applyChecked($<HTMLInputElement>('acpEnabled'), config.controlApi?.acpEnabled === true, previousState?.config.controlApi?.acpEnabled);
+  const acpAvailable = config.controlApi?.enabled === true && config.controlApi?.allowActions === true && config.sessions.record === true;
+  $<HTMLInputElement>('acpEnabled').disabled = !acpAvailable;
+  $<HTMLButtonElement>('acpCopyConfig').disabled = !acpAvailable || config.controlApi?.acpEnabled !== true;
   applyChecked(
     $<HTMLInputElement>('minimizeToTray'),
     config.ui.minimizeToTray,
@@ -3025,6 +3032,9 @@ $('agentApiRotateKey').addEventListener('click', async () => {
   if (!window.confirm(t('Rotate the OneCode API key? Existing IDEs and clients will stop authenticating until you paste the new key.'))) return;
   if (await run(api.rotateAgentApiKey())) toast(t('OneCode API key rotated'));
 });
+$('acpCopyConfig').addEventListener('click', async () => {
+  if (await run(api.copyAcpConfig($<HTMLSelectElement>('acpProvider').value))) toast(t('ACP configuration copied'));
+});
 
 $('tunnelKind').addEventListener('change', () => {
   if ($<HTMLSelectElement>('tunnelKind').value === 'srv-us' && state?.config.tunnel.kind !== 'srv-us')
@@ -3047,6 +3057,7 @@ for (const id of [
   'mentionCore',
   'controlApiEnabled',
   'controlApiAllowActions',
+  'acpEnabled',
   'agentApiEnabled',
   'agentApiPort',
   'mcpPersistentUrls',

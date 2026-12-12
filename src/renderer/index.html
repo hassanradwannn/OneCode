@@ -53,6 +53,7 @@
           <i class="ico ph ph-house" aria-hidden="true"></i>Workspace
         </button>
         <button data-tab="general" type="button"><i class="ico ph ph-sliders-horizontal" aria-hidden="true"></i>General</button>
+        <button data-tab="agent" type="button"><i class="ico ph ph-robot" aria-hidden="true"></i>Agent</button>
         <button data-tab="remote" type="button"><i class="ico ph ph-globe-hemisphere-west" aria-hidden="true"></i>Remote</button>
         <button data-tab="usage" type="button"><i class="ico ph ph-chart-line" aria-hidden="true"></i>Usage</button>
 <button data-tab="setup" type="button">
@@ -235,8 +236,33 @@
                 <label class="setting"><span class="setting-text"><b>Developer mode</b><em>Show turn boundaries and recovery events in the chat.</em></span><input id="developerMode" type="checkbox" /></label>
                 <label class="setting"><span class="setting-text"><b>Keep plugin URLs across restarts</b><em>Preserves the secret paths Gemini stores. Required for Tailscale Funnel; also useful with your own stable HTTPS tunnel. Anyone with a plugin URL can use it within this app's permissions. Needs secure storage.</em></span><input id="mcpPersistentUrls" type="checkbox" /></label>
                 <p class="hint" id="mcpPersistentUrlsRequired" hidden>This connection method requires saved connector paths.</p>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section class="panel appearance-panel scroll" data-panel="agent" aria-labelledby="agentTitle">
+          <div class="appearance-content settings-page-content">
+            <header class="settings-page-head appearance-page-head"><div><h1 id="agentTitle">Agent</h1><p>Connect external IDEs and local applications to OneCode.</p></div></header>
+            <section class="appearance-section">
+              <header class="settings-section-head"><div><h2>Agent Client Protocol (ACP)</h2><p>Use OneCode as a coding agent in a compatible IDE.</p></div></header>
+              <div class="settings-surface pane appearance-settings-card">
+                <label class="setting"><span class="setting-text"><b>Enable ACP <small class="beta-badge">Preview</small></b><em>Requires Local control API, Allow actions and session recording. Only use a trusted local IDE. The preview uses the local control credential, which can access other OneCode chats.</em></span><input id="acpEnabled" type="checkbox" disabled /></label>
+                <label class="setting"><span class="setting-text"><b>Provider for IDE configuration</b><em>New IDE sessions use this provider when you launch with the copied configuration.</em></span><select id="acpProvider"><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option><option value="openrouter">OpenRouter</option><option value="ollama">Ollama</option></select></label>
+                <div class="setting"><span class="setting-text"><b>ACP configuration</b><em>Copy acp.json for a custom agent. Uses the bundled Node runtime; keep OneCode running and approve the IDE's exact project directory in Workspace. No API key is included. Copy again after an ACP update.</em></span><button class="btn btn-solid" id="acpCopyConfig" type="button" disabled>Copy acp.json</button></div>
+                <p class="hint">Preview: text prompts and recorded tool calls; final response after completion. IDE permission dialogs, resume and live text streaming are not yet supported. Cancel or review unresolved tasks in OneCode.</p>
+              </div>
+            </section>
+            <section class="appearance-section">
+              <header class="settings-section-head"><div><h2>Local control API</h2><p>Access for trusted applications running on this computer.</p></div></header>
+              <div class="settings-surface pane appearance-settings-card">
                 <label class="setting"><span class="setting-text"><b>Local control API</b><em>Let agents on this computer read app status and chats.</em></span><input id="controlApiEnabled" type="checkbox" /></label>
                 <label class="setting"><span class="setting-text"><b>Allow actions</b><em>Let those agents also send messages, start new chats and cancel messages. Needs the local control API.</em></span><input id="controlApiAllowActions" type="checkbox" disabled /></label>
+              </div>
+            </section>
+            <section class="appearance-section">
+              <header class="settings-section-head"><div><h2>OneCode API</h2><p>OpenAI-compatible local API for other applications.</p></div></header>
+              <div class="settings-surface pane appearance-settings-card">
                 <label class="setting"><span class="setting-text"><b>OneCode API <small class="beta-badge">Experimental</small></b><em>Expose OneCode as a local OpenAI-compatible API for IDEs and other apps. Off means no API listener or background API work.</em></span><input id="agentApiEnabled" type="checkbox" /></label>
                 <label class="setting"><span class="setting-text"><b>OneCode API port</b><em id="agentApiAddress" translate="no">http://127.0.0.1:32123/v1</em></span><input id="agentApiPort" class="num" type="number" min="1024" max="65535" step="1" /></label>
                 <div class="setting"><span class="setting-text"><b>OneCode API credentials</b><em>The per-device bearer key is encrypted by the operating system and survives restarts and updates. It is copied directly to the clipboard and never displayed here.</em></span><div class="remote-link-row"><button class="btn" type="button" id="agentApiCopyUrl">Copy API URL</button><button class="btn btn-solid" type="button" id="agentApiCopyKey">Copy API key</button><button class="btn" type="button" id="agentApiRotateKey">Rotate key</button></div></div>
