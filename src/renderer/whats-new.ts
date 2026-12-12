@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.4': {
+    lead: () => 'More reliable ChatGPT follow-ups, live replies, and handoffs.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Retry a blocked Steer', text: () => 'OneCode clears its unchanged browser draft after a confirmed pre-click failure so the next message can go through.' },
+      { icon: 'i-pulse', title: () => 'See live reply updates', text: () => 'OneCode captures visible ChatGPT follow-up text while the reply is still streaming.' },
+      { icon: 'i-steps', title: () => 'Fit the handoff', text: () => 'Compact & Resume reserves room for the saved plan and tool authorization in the new chat.' }
+    ]
+  },
   '1.7.2': {
     lead: () => 'More reliable sending and local tool access in ChatGPT.',
     highlights: [

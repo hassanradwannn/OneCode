@@ -96,7 +96,7 @@ export function registerArtifactTool(reg: SurfaceRegistrar): void {
       'Ready artifacts and patched revisions appear inline at the latest reply. Use present to bring the same artifact back to the bottom of chat; use open only when the user requests the workbench side panel. Never recreate an artifact to show it again. Use fail if generation cannot finish. ' +
       'Import requires Read and Create. A direct HTML file must be self-contained. Use a build directory for a site with local assets. Bundle JS into a standalone file and inline binary assets. ' +
       'Interactive web previews need self-contained HTML, CSS and browser JavaScript with artifact-relative files. They have no Node, network or CDN access; compile JSX/TypeScript before supplying preview JavaScript. ' +
-      'Artifact file paths are logical artifact-relative paths. Media actions read an approved completed local file, never a provider URL.',
+      'Use the inline artifact title to refer to a ready artifact. Use onecode-file links only for files written to an approved workspace. Artifact file paths are relative to the artifact. Media actions read an approved completed local file, never a provider URL.',
     inputSchema,
     outputSchema
   })), async input => {

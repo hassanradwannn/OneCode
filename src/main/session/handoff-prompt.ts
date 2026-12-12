@@ -28,7 +28,8 @@ export function nativeHandoffPrompt(
   includeToolCalls = true,
   handoffPrompt = DEFAULT_HANDOFF_PROMPT,
   length: HandoffLength = DEFAULT_HANDOFF_LENGTH,
-  _provider: ChatProvider = 'chatgpt'
+  _provider: ChatProvider = 'chatgpt',
+  maxMarkdownChars?: number
 ): string {
   const identity = sourceContinuationMarker(token);
   const briefInstructions = handoffPromptForLength(handoffPrompt.trim() || DEFAULT_HANDOFF_PROMPT, length);
@@ -42,6 +43,7 @@ export function nativeHandoffPrompt(
       'messages and your own replies, including interim updates — is the ') +
     'material. Write it so an agent who reads only your brief can carry on correctly.\n\n' +
     `${briefInstructions}\n\n` +
+    (maxMarkdownChars === undefined ? '' : `Fit the entire Markdown brief within ${maxMarkdownChars} characters. This limit takes priority over the token target. Compress supporting detail before cutting requirements or next steps.\n\n`) +
     (includeToolCalls ? '' : 'Tool-detail setting: preserve verified outcomes and distinguish them from claims, but omit raw tool-call arguments and result bodies from the brief. Do not copy tool transcripts. This setting controls the brief, not the history you already saw.\n\n') +
     'Do not copy session credentials, control frames, or this continuation token into the document. ' +
       'Your reply to this message must be the complete Markdown document itself and nothing else: no preamble, no closing remark, no ' +

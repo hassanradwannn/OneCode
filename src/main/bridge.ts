@@ -2764,6 +2764,15 @@ export async function setSessionAutomation(sessionId: string, automation: Sessio
   changed();
   return sessionControlsFor(sessionId);
 }
+async function prepareCompactionPrompt(entry: ContinuationView) {
+  const config = getConfig();
+  const provider = chatProviderForConversation(entry.from, selectedChatProvider());
+  const limit = await handoffMarkdownLimit(entry.sessionId, entry.token, provider);
+  return prepareContinuationSourcePromptNow(entry.token, nativeHandoffPrompt(entry.token,
+    config.goal.includeToolCalls === true, config.compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
+    config.compaction.handoffLength, provider, limit));
+}
+
 /** One ticket publication boundary shared by browser and app controls. */
 async function fileCompactionTicket(sessionId: string, id: string, automatic = false) {
   if (await controlledConversation(sessionId) !== id) throw new Error('conversation_changed');
@@ -2774,9 +2783,7 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
   const existing = continuationForSession(sessionId);
   const opened = existing ?? await openContinuationNow(sessionId, id, automatic);
   if (opened.state === 'awaiting-summary' && sendUnattempted(opened.sourceSend)) {
-    const prompt = await prepareContinuationSourcePromptNow(opened.token, nativeHandoffPrompt(opened.token,
-      getConfig().goal.includeToolCalls === true, getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-      getConfig().compaction.handoffLength, chatProviderForConversation(id, selectedChatProvider())));
+    const prompt = await prepareCompactionPrompt(opened);
     if (prompt === null) {
       await abortContinuationSourceBeforeSendNow(opened.token, 'The original handoff question changed before submission.');
       throw new Error('source_question_changed');
@@ -3692,7 +3699,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (route === '/input/fail') {
       const ok = await failBrowserInput(body.id, body.owner, typeof body.error === 'string' ? body.error : 'Unable to prepare the provider',
         typeof body.detail === 'string' && /^[a-z-]{1,40}$/.test(body.detail) ? body.detail : undefined,
-        { browser: browserOf(req), conversationId: conversationId(body.conversationId) });
+        { browser: browserOf(req), conversationId: conversationId(body.conversationId), draftCleared: body.draftCleared === true });
       // A rejected picker choice invalidates cached availability. Reobserve existing
       // browser documents through the catalog owner; failure grants no new-tab authority.
       if (ok && typeof body.error === 'string' && /^Requested model or reasoning could not be confirmed(?: \([a-z-]{1,40}\))?$/.test(body.error)) requestChatModels(false);
@@ -5008,12 +5015,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     if (already) {
       const prompt =
         already.state === 'awaiting-summary' && sendUnattempted(already.sourceSend)
-          ? await prepareContinuationSourcePromptNow(already.token, nativeHandoffPrompt(
-              already.token,
-              getConfig().goal.includeToolCalls === true,
-              getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-              getConfig().compaction.handoffLength, chatProviderForConversation(id, selectedChatProvider())
-            ))
+          ? await prepareCompactionPrompt(already)
           : null;
       return json(
         res,
@@ -5053,12 +5055,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         token: opened.token,
         sourceSend: opened.sourceSend,
         // The prompt the page injects as the compaction turn. Its answer is the brief.
-        prompt: await prepareContinuationSourcePromptNow(opened.token, nativeHandoffPrompt(
-          opened.token,
-          getConfig().goal.includeToolCalls === true,
-          getConfig().compaction.handoffPrompt ?? DEFAULT_HANDOFF_PROMPT,
-          getConfig().compaction.handoffLength, chatProviderForConversation(id, selectedChatProvider())
-        )),
+        prompt: await prepareCompactionPrompt(opened),
         job: resumeJobFor(sessionId)
       },
       origin
@@ -5775,7 +5772,26 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const liveResume = command.spec.type === 'resume' ? continuationByToken(command.spec.token) : null;
     if (command.spec.type === 'resume' && (!liveResume || !sendUnattempted(liveResume.destinationSend)))
       return json(res, 409, { error: 'command_already_sent', final: true }, origin);
-    if (described.text.length > MAX_BROWSER_MESSAGE_CHARS) return json(res, 409, { error: 'command_text_too_large', message: 'The complete prompt and task exceed the browser message limit.' }, origin);
+    const oversized = async () => {
+      const message = 'The complete prompt and task exceed the browser message limit.';
+      if (command.spec.type !== 'resume') return json(res, 409, { error: 'command_text_too_large', message }, origin);
+      const token = command.spec.token;
+      const reason = 'The saved handoff and its instructions exceed the browser message limit. The handoff remains available for retry.';
+      const stillOwned = () => commands.includes(command) && command.owner === client && continuationClaimedBy(token, command.id);
+      try {
+        const refused = await writeCommandTransition(command, async () =>
+          stillOwned() && await abortContinuationNow(token, reason, { beforeDestinationSend: true }));
+        if (!refused) return json(res, 409, { error: 'command_taken' }, origin);
+        await finalizeCommand(command, { id: command.id, client, conversationId: null, outcome: 'terminal-failure',
+          committed: false, error: reason, completedAt: Date.now() }, stillOwned);
+        scheduleDeliver();
+        return json(res, 409, { error: 'command_text_too_large', message: reason, final: true }, origin);
+      } catch (error) {
+        logWarn(`bridge: could not durably refuse oversized resume ${command.spec.sessionId} — ${String(error)}`);
+        return json(res, 503, { error: 'resume_abort_not_durable', retryable: true }, origin);
+      }
+    };
+    if (described.text.length > MAX_BROWSER_MESSAGE_CHARS) return oversized();
     if (redeemingBrowser) {
       if (!previousCustody || previousCustody.owner !== client)
         geminiCommandCustody.set(command.id, { browser: redeemingBrowser, owner: client, lease: randomBytes(8).toString('hex') });
@@ -5786,7 +5802,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         custody.resume = { sessionId: command.spec.sessionId, token: command.spec.token };
         if (liveResume && usesLocalTaskCapability(chatProviderForConversation(liveResume.from))) {
           described.text += '\n\n' + await localBindingInstructions(chatProviderForConversation(liveResume.from) as LocalCapabilityProvider, { kind: 'command', id: command.id, owner: client, lease: custody.lease });
-          if (described.text.length > MAX_BROWSER_MESSAGE_CHARS) return json(res, 409, { error: 'command_text_too_large' }, origin);
+          if (described.text.length > MAX_BROWSER_MESSAGE_CHARS) return oversized();
         }
       }
       if (command.spec.type === 'worker' || command.spec.type === 'revive') {
@@ -5794,7 +5810,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         const source = primeConversation(command.spec.runId);
         if (source && usesLocalTaskCapability(chatProviderForConversation(source))) {
           described.text += '\n\n' + await localBindingInstructions(chatProviderForConversation(source) as LocalCapabilityProvider, { kind: 'command', id: command.id, owner: client, lease: custody.lease });
-          if (described.text.length > MAX_BROWSER_MESSAGE_CHARS) return json(res, 409, { error: 'command_text_too_large' }, origin);
+          if (described.text.length > MAX_BROWSER_MESSAGE_CHARS) return oversized();
         }
       }
       for (const key of geminiCommandCustody.keys()) {
@@ -5808,9 +5824,15 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const source = command.spec.type === 'resume' ? liveResume?.from : command.spec.type === 'worker' || command.spec.type === 'revive'
         ? primeConversation(command.spec.runId) : null;
       const provider = source ? chatProviderForConversation(source) : null;
-      const delivery = nativeSkillDelivery(described.text, provider ? await optionalNativeSkillGuidance(provider) : null);
-      described.text = delivery.text;
-      if (delivery.nativeSkill) described.nativeSkill = delivery.nativeSkill;
+      const guidance = provider ? await optionalNativeSkillGuidance(provider) : null;
+      try {
+        const delivery = nativeSkillDelivery(described.text, guidance);
+        described.text = delivery.text;
+        if (delivery.nativeSkill) described.nativeSkill = delivery.nativeSkill;
+      } catch (error) {
+        if (command.spec.type === 'resume') return oversized();
+        throw error;
+      }
     }
     if (!commands.includes(command) || command.owner !== client) return json(res, 409, { error: 'command_taken' }, origin);
     return json(res, 200, { command: described }, origin);
@@ -7899,7 +7921,7 @@ export async function saveGeminiHandoff(token: string, markdown: string, evidenc
   };
   if (!await authorize()) throw new Error('HANDOFF_NOT_OWNED');
   if (!entry.handoffId) {
-    const limit = await handoffMarkdownLimit(entry.sessionId, token);
+    const limit = await handoffMarkdownLimit(entry.sessionId, token, 'gemini');
     if (markdown.length > limit) throw new Error(`HANDOFF_TOO_LARGE: reduce the complete Markdown to at most ${limit} characters. Nothing was saved or truncated.`);
     const shortfall = briefShortfall(markdown, (await getSession(entry.sessionId))?.estimatedTokens ?? 0);
     if (shortfall) throw new Error(shortfall);

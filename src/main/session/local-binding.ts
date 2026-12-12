@@ -62,6 +62,26 @@ export function usesLocalTaskCapability(provider: ChatProvider): provider is Loc
   return provider === 'chatgpt' || provider === 'claude';
 }
 
+function formatLocalBindingInstructions(provider: LocalCapabilityProvider, key: string): string {
+  if (provider === 'chatgpt') return [
+    `OneCode authorization for this message. Use ${configuredConnectorName('core')}'s exec tool for local work, including files, terminal, plugins, plans and agents. Start every outer exec code with this exact first line:`,
+    `// onecode-session: ${key}`,
+    'Run terminal commands through tools.exec_command inside this authorized Core exec call. Nested tools inherit the authorization. For an unfamiliar tool, inspect its inputSchema in ALL_TOOLS.',
+    `When a direct call is needed, including session_finish, use onecode_session_key="${key}" in its current schema. If a cached direct schema omits the field for an ordinary tool, use Core exec.`,
+    'If a tool result is filed as Unattributed, keep the result and use this authorization on the next call.',
+    'If OneCode refuses a call with CALLER_IDENTITY_REQUIRED and confirms no tool ran, correct that call using the authorization in this message. Use the latest message’s authorization, keep it out of visible replies, and never replay a tool whose execution is uncertain.',
+    'Workers may finish with await tools.agents({action:"finish",result:"your verified report"}) as their last nested call after awaiting all earlier tools. Use approved native paths or relative paths with workdir for shell commands. Use app virtual paths in Core read and edit tools.',
+    ...(getConfig().mcp.useChatgptWebSkill === true ? ['Use the installed onecode-chatgpt skill for workflow guidance.'] : [])
+  ].join('\n');
+  return `For this exact app-authored task, use ${configuredConnectorName('core')}'s exec tool for local tools, including plugins and agents. Start every outer exec code with this exact first line:\n// onecode-session: ${key}\nThen put the requested JavaScript on the next line. Before an unfamiliar tool call, inspect ALL_TOOLS.find(tool => tool.name === "the_tool").inputSchema and use its declared arguments. Nested tools inherit this local session authorization. Workers may finish with await tools.agents({action:"finish",result:"your verified report"}) as their last nested call, after awaiting all earlier tools. For a direct native call (required for session_finish), supply onecode_session_key="${key}" instead. This replaces older task credentials; never print it, copy it to another chat, or invent conversation/request IDs. If OneCode explicitly rejects a malformed credential before execution, copy the exact current credential from this message and correct the rejected call. If the receipt is pending, let OneCode reconcile it. For rejected arguments or paths, inspect the schema and correct the input. Shell commands cannot use app virtual paths: use workdir with relative filenames or an approved native path. Never replay a mutation whose execution is uncertain.`;
+}
+
+export function localBindingInstructionBudget(provider: ChatProvider): { chars: number; bytes: number } {
+  const text = usesLocalTaskCapability(provider)
+    ? '\n\n' + formatLocalBindingInstructions(provider, 'sk-onecode-session-' + 'A'.repeat(43)) : '';
+  return { chars: text.length, bytes: Buffer.byteLength(text, 'utf8') };
+}
+
 /** Independent owners share one admission algorithm. Existing ChatGPT ledger bytes stay compatible. */
 function createLocalBindingOwner(provider: LocalCapabilityProvider) {
   const grants = new Map<string, Grant>();
@@ -210,17 +230,7 @@ function createLocalBindingOwner(provider: LocalCapabilityProvider) {
       if (next.size >= MAX_GRANTS) throw new Error('Local session capability storage is full; existing valid task access is preserved');
       next.set(grant.digest, grant); await commit(next);
     });
-    if (provider === 'chatgpt') return [
-      `OneCode authorization for this message. Use ${configuredConnectorName('core')}'s exec tool for local work, including files, terminal, plugins, plans and agents. Start every outer exec code with this exact first line:`,
-      `// onecode-session: ${key}`,
-      'Run terminal commands through tools.exec_command inside this authorized Core exec call. Nested tools inherit the authorization. For an unfamiliar tool, inspect its inputSchema in ALL_TOOLS.',
-      `When a direct call is needed, including session_finish, use onecode_session_key="${key}" in its current schema. If a cached direct schema omits the field for an ordinary tool, use Core exec.`,
-      'If a tool result is filed as Unattributed, keep the result and use this authorization on the next call.',
-      'If OneCode refuses a call with CALLER_IDENTITY_REQUIRED and confirms no tool ran, correct that call using the authorization in this message. Use the latest message’s authorization, keep it out of visible replies, and never replay a tool whose execution is uncertain.',
-      'Workers may finish with await tools.agents({action:"finish",result:"your verified report"}) as their last nested call after awaiting all earlier tools. Use approved native paths or relative paths with workdir for shell commands. Use app virtual paths in Core read and edit tools.',
-      ...(getConfig().mcp.useChatgptWebSkill === true ? ['Use the installed onecode-chatgpt skill for workflow guidance.'] : [])
-    ].join('\n');
-    return `For this exact app-authored task, use ${configuredConnectorName('core')}'s exec tool for local tools, including plugins and agents. Start every outer exec code with this exact first line:\n// onecode-session: ${key}\nThen put the requested JavaScript on the next line. Before an unfamiliar tool call, inspect ALL_TOOLS.find(tool => tool.name === "the_tool").inputSchema and use its declared arguments. Nested tools inherit this local session authorization. Workers may finish with await tools.agents({action:"finish",result:"your verified report"}) as their last nested call, after awaiting all earlier tools. For a direct native call (required for session_finish), supply onecode_session_key="${key}" instead. This replaces older task credentials; never print it, copy it to another chat, or invent conversation/request IDs. If OneCode explicitly rejects a malformed credential before execution, copy the exact current credential from this message and correct the rejected call. If the receipt is pending, let OneCode reconcile it. For rejected arguments or paths, inspect the schema and correct the input. Shell commands cannot use app virtual paths: use workdir with relative filenames or an approved native path. Never replay a mutation whose execution is uncertain.`;
+    return formatLocalBindingInstructions(provider, key);
   }
   async function status(grant: Grant): Promise<LocalBindingStatus> {
     if (!ready || grants.get(grant.digest)?.id !== grant.id) return { state: 'invalid' };

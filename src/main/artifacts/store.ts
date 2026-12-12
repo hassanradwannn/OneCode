@@ -21,9 +21,13 @@ export class ArtifactRevisionConflictError extends Error {
   }
 }
 
+export function isArtifactId(value: string): boolean {
+  return ARTIFACT_ID.test(value);
+}
+
 function assertIds(sessionId: string, artifactId?: string): void {
   if (!SESSION_ID.test(sessionId)) throw new Error('Invalid session id');
-  if (artifactId !== undefined && !ARTIFACT_ID.test(artifactId)) throw new Error('Invalid artifact id');
+  if (artifactId !== undefined && !isArtifactId(artifactId)) throw new Error('Invalid artifact id');
 }
 
 function artifactsDir(sessionId: string): string {

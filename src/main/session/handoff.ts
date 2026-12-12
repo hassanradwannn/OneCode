@@ -17,8 +17,10 @@ import { logInfo } from '../logger.js';
 import { getSession, readSessionPlan, saveHandoff } from './store.js';
 import { destinationContinuationMarker } from './handoff-prompt.js';
 import { userPromptText } from '../../shared/user-prompt.js';
-import { DEFAULT_CHAT_PROVIDER, chatProviderCapabilities, type ChatProvider } from '../../shared/chat-provider.js';
+import { DEFAULT_CHAT_PROVIDER, chatProviderCapabilities, chatProviderForStoredConversation, type ChatProvider } from '../../shared/chat-provider.js';
 import type { AgentPlan } from '../../shared/agent-plan.js';
+import { localBindingInstructionBudget } from './local-binding.js';
+import { nativeSkillBudget, optionalNativeSkillGuidance } from './native-skill.js';
 
 export interface PrepareHandoffInput {
   sessionId: string;
@@ -74,10 +76,21 @@ function handoffPlanNotice(plan: AgentPlan | null): string {
     '\nContinue the unfinished work using this plan and the brief. Report progress with update_plan.';
 }
 
-/** Exact body budget of the already-supported native Resume message, including its framing. */
+async function resumeMarkdownBudget(plan: string, token: string, provider: ChatProvider) {
+  const framing = resumeBootstrapText('', token) + plan;
+  const authorization = localBindingInstructionBudget(provider);
+  const skill = await optionalNativeSkillGuidance(provider);
+  const budget = nativeSkillBudget({ maxChars: chatProviderCapabilities(provider).maxMessageChars,
+    maxBytes: skill ? 128_000 : 1024 * 1024 }, skill);
+  return {
+    chars: budget.maxChars - framing.length - authorization.chars,
+    bytes: budget.maxBytes - Buffer.byteLength(framing, 'utf8') - authorization.bytes
+  };
+}
+
+/** The maximum Markdown that leaves room for the complete native Resume message. */
 export async function handoffMarkdownLimit(sessionId: string, token: string, provider: ChatProvider = DEFAULT_CHAT_PROVIDER): Promise<number> {
-  return chatProviderCapabilities(provider).maxMessageChars - resumeBootstrapText('', token).length -
-    handoffPlanNotice(await readSessionPlan(sessionId)).length;
+  return (await resumeMarkdownBudget(handoffPlanNotice(await readSessionPlan(sessionId)), token, provider)).chars;
 }
 
 /**
@@ -200,22 +213,23 @@ export async function prepareHandoff(input: PrepareHandoffInput): Promise<Handof
   if (!text.trim()) throw new Error('A handoff cannot be empty');
   const summary = await getSession(input.sessionId);
   if (!summary) throw new Error('That session no longer exists');
+  const sourceConversationId = input.sourceConversationId === undefined
+    ? summary.conversationId
+    : input.sourceConversationId;
+  const provider = input.sourceReceipt?.provider ?? chatProviderForStoredConversation(sourceConversationId) ?? DEFAULT_CHAT_PROVIDER;
   // Freeze the actual saved plan with the brief. A pointer to the removed session
   // tool cannot supply it to the replacement model. Budget this same snapshot once.
   const planNotice = handoffPlanNotice(await readSessionPlan(input.sessionId));
-  const overhead = resumeBootstrapText('', input.continuationToken).length + planNotice.length;
-  const limit = chatProviderCapabilities(input.sourceReceipt?.provider ?? DEFAULT_CHAT_PROVIDER).maxMessageChars - overhead;
-  if (exactMarkdown && (text.length > limit || Buffer.byteLength(text + planNotice, 'utf8') > 1024 * 1024))
-    throw new Error(`HANDOFF_TOO_LARGE: the complete Markdown must fit ${limit} characters. Nothing was saved or truncated.`);
-  if (!exactMarkdown) text = boundBrief(text, limit);
+  const budget = await resumeMarkdownBudget(planNotice, input.continuationToken ?? '', provider);
+  if (budget.chars < MIN_BRIEF_CHARS) throw new Error('The saved plan and Resume instructions leave too little room for a handoff.');
+  if (!exactMarkdown) text = boundBrief(text, budget.chars);
+  if (text.length > budget.chars || Buffer.byteLength(text, 'utf8') > budget.bytes)
+    throw new Error(`HANDOFF_TOO_LARGE: the complete Markdown must fit ${budget.chars} characters and ${budget.bytes} UTF-8 bytes.`);
   // Checked again here, and not only at the bridge route that can word the refusal well,
   // because this is the one function that writes a handoff to disk. A stub that reaches the
   // store is indistinguishable from a real brief for the rest of its life.
   const shortfall = briefShortfall(text, input.sourceTokens ?? summary.estimatedTokens);
   if (shortfall) throw new Error(shortfall);
-  const sourceConversationId = input.sourceConversationId === undefined
-    ? summary.conversationId
-    : input.sourceConversationId;
   const sourceIndex = sourceConversationId ? summary.chatIds.indexOf(sourceConversationId) : -1;
   const id = newHandoffId();
   const body = text + planNotice;

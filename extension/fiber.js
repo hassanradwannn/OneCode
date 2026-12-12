@@ -41,7 +41,7 @@
   'use strict';
 
   /** Keep the descriptor reader and the recorder on the same capture contract. */
-  const VERSION = 53;
+  const VERSION = 54;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -2786,16 +2786,15 @@
     return { events, notifications: [] };
   }
 
-  /** The opening exchange can paint public DIL prose before its text reaches the model snapshot. */
+  /** The live exchange can paint public DIL prose before its text reaches the model snapshot. */
   function shellVisibleProse(shell, section, conversation, currentBranch, metadata, rendered, budget) {
     if (conversation.conflict) return;
-    const question = shellQuestion(shell);
-    if (!question || shell.messages.filter(message => message.author?.role === 'user').length !== 1 ||
-        (currentBranch && currentBranch.user.messageId !== question)) return;
+    const question = currentBranch?.user.messageId ?? shellQuestion(shell);
+    if (!question || (!currentBranch && shell.messages.filter(message => message.author?.role === 'user').length !== 1)) return;
     const nativeUser = section.getAttribute('data-turn-key') === question ||
       [...section.querySelectorAll('[data-chatgpt-search-unit-key$=":user"][data-chatgpt-search-message-ids]')].some(node =>
         node.closest('[data-turn-key]') === section && node.getAttribute('data-chatgpt-search-message-ids')?.trim() === question);
-    if (!nativeUser) return;
+    if (!nativeUser && !currentBranch) return;
     const skip = `${TOOL},${OWN_SURFACES},[hidden],[aria-hidden="true"],[inert],[contenteditable],[data-user-message-bubble]`;
     const wrappers = [...section.querySelectorAll('[data-dil-source-message-id][data-markdown-copy="contents"]')];
     if (wrappers.length > MAX_ROWS) return;
@@ -2812,6 +2811,9 @@
           wrapper.closest('[data-turn-key]') !== section || !wrapper.parentElement?.closest(MARKDOWN) || wrapper.closest(skip)) continue;
       const source = metadata.find(message => message.id === id);
       if (source && (!source.visibleProse || source.responseToQuestionId && source.responseToQuestionId !== question)) continue;
+      // A follow-up can share a shell section with an earlier question. Only
+      // its exact native assistant membership can stand in for a visible user.
+      if (!nativeUser && !currentBranch.assistantIds.includes(id) && source?.responseToQuestionId !== question) continue;
       const responses = [...wrapper.querySelectorAll('[data-dil-response]')];
       const body = responses[0];
       if (responses.length !== 1 || body.getAttribute('data-dil-message-id') !== id || body.closest(skip) ||

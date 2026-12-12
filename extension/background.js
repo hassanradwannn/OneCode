@@ -1647,7 +1647,8 @@ async function drainCommandAcks(targetId = null) {
       const inputReceipt = entry.kind === 'input';
       const withdrawn = inputReceipt && entry.withdrawnBeforeClick === true;
       const payload = inputReceipt ? { id: entry.id, owner: entry.owner, conversationId: entry.conversationId,
-        ...(withdrawn ? { detail: 'send-withdrawn-before-click' } : { messageId: entry.messageId }) } : commandAckPayload(
+        ...(withdrawn ? { detail: 'send-withdrawn-before-click', ...(entry.draftCleared ? { draftCleared: true } : {}) }
+          : { messageId: entry.messageId }) } : commandAckPayload(
         entry.id,
         entry.status === 'failed' ? 'failed' : 'sent',
         entry.error,
@@ -1743,7 +1744,7 @@ async function retireFailedCommandTab(entry) {
 /** A definite browser delivery outcome goes through the existing durable ACK journal.
  * Replays never read the current tab or send text: the captured owner and conversation
  * remain authoritative after navigation, MV3 suspension and browser/app restart. */
-async function ackDesktopInput(id, owner, conversationId, messageId, withdrawnBeforeClick = false) {
+async function ackDesktopInput(id, owner, conversationId, messageId, withdrawnBeforeClick = false, draftCleared = false) {
   await load();
   if (!conversationId || !withdrawnBeforeClick && (typeof messageId !== 'string' || !messageId || messageId.length > 256)) return { ok: false, error: 'missing_send_receipt' };
   // An older Companion can only offer this as an ACK. An empty native ID is
@@ -1751,11 +1752,12 @@ async function ackDesktopInput(id, owner, conversationId, messageId, withdrawnBe
   const receiptMessageId = withdrawnBeforeClick ? '' : messageId;
   const previous = commandAckOutbox.find(entry => entry.kind === 'input' && entry.id === id);
   if (previous && (previous.owner !== owner || previous.conversationId !== conversationId || previous.messageId !== receiptMessageId ||
-      Boolean(previous.withdrawnBeforeClick) !== withdrawnBeforeClick)) return { ok: false, error: 'conflicting_send_receipt' };
+      Boolean(previous.withdrawnBeforeClick) !== withdrawnBeforeClick ||
+      Boolean(previous.draftCleared) !== draftCleared)) return { ok: false, error: 'conflicting_send_receipt' };
   if (!previous) {
     if (commandAckOutbox.length >= 200) return { ok: false, error: 'receipt_journal_full' };
     commandAckOutbox.push({ kind: 'input', id, owner, conversationId, messageId: receiptMessageId, queuedAt: Date.now(),
-      ...(withdrawnBeforeClick ? { withdrawnBeforeClick: true } : {}) });
+      ...(withdrawnBeforeClick ? { withdrawnBeforeClick: true, ...(draftCleared ? { draftCleared: true } : {}) } : {}) });
   }
   await persistLive();
   scheduleRetry();
@@ -5333,7 +5335,7 @@ const HANDLERS = {
             !await currentGeminiDocument(source, null, id))))
         return { ok: false, error: 'stale_send_receipt' };
       if (!conversationId) return call('/input/fail', { method: 'POST', body: JSON.stringify({ id, owner, conversationId, detail: message.detail }) });
-      return ackDesktopInput(id, owner, conversationId, undefined, true);
+      return ackDesktopInput(id, owner, conversationId, undefined, true, provider === 'chatgpt' && message.draftCleared === true);
     }
     if (typeof message.attachmentId === 'string') {
       if (message.owner !== owner || !ownsDocument(source)) return { ok: false };
@@ -6562,7 +6564,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 178;
+const PAGE_RECORDER_VERSION = 179;
 
 let deferredRecoveryWork = null;
 

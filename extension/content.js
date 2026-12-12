@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 178;
+  const RECORDER_VERSION = 179;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -4262,7 +4262,7 @@
   // 35: adds a bounded mounted-history cursor so repeated scans backfill older native public
   //     thoughts/activity instead of permanently rereading only the newest six turn groups.
   // 53: retains exact DIL diagram images and admits the authored inline slot.
-  const FIBER_VERSION = 53;
+  const FIBER_VERSION = 54;
   const FIBER_TIMEOUT_MS = 1500;
   const FIBER_MAX_ROWS = 400;
   /** Assistant turns whose per-call evidence is accepted from one scan. */
@@ -15540,11 +15540,12 @@
       }
       withdrawableRecoveryDraft = Boolean(input.recovery) && !(input.images || []).length && !(input.attachments || []).length;
       // A chat ChatGPT deleted fails every check after it (its tab moves home); say why instead.
-      const fail = async (error, detail) => {
+      const fail = async (error, detail, draftCleared = false) => {
         intakeStage('failed');
         const why = target && deletedConversations.has(target.toLowerCase()) ? CONVERSATION_DELETED :
           detail && /^[a-z-]{1,40}$/.test(detail) ? `${error} (${detail})` : error;
-        await ask({ type: 'desktop_input', id: input.id, owner: input.owner, fail: true, error: why, ...(detail ? { detail } : {}) }); return false;
+        await ask({ type: 'desktop_input', id: input.id, owner: input.owner, fail: true, error: why,
+          ...(detail ? { detail } : {}), ...(draftCleared ? { draftCleared: true } : {}) }); return false;
       };
       // A fresh ChatGPT page can hydrate shared text. Preserve Claude's draft
       // and existing-chat text unless it matches this claim. Files can only
@@ -15796,8 +15797,17 @@
           const ownSection = owned ? nativeReceiptParent.receiptSection?.deref() : null;
           const parents = owned ? nativeReceiptParent.receiptParents || [] : [];
           const priorSourceIds = new Set(nativeReceiptParent?.receiptPriorIds || []); priorSourceIds.add(expected);
+          const sourceAnchor = userAnchorByMessage.get(expected);
+          // Hydrating an already recorded predecessor cannot replace the current
+          // question. Its temporary incomplete body grants no receipt evidence.
           const sourceChanged = owned && [...fiberTurns.values()].some(frame => frame && !frame.conversationConflict && frame.conversationId === target &&
-            (frame.messages || []).some(row => row.role === 'user' && (row.stable !== true || !priorSourceIds.has(row.rawMessageId || row.messageId))));
+            (frame.messages || []).some(row => {
+              if (row.role !== 'user') return false;
+              const nativeId = row.rawMessageId || row.messageId;
+              if (nativeId === expected) return row.stable !== true;
+              const anchor = userAnchorByMessage.get(nativeId);
+              return !priorSourceIds.has(nativeId) && !(sourceAnchor && anchor && anchor.seq > 0 && anchor.seq < sourceAnchor.seq);
+            }));
           if (sourceChanged) {
             nativeReceiptDiagnostic('snapshot', { currentSource, ownAccepted: owned, sourceChanged: true, prepared: false });
             return { refused: true };
@@ -16105,6 +16115,16 @@
         if (CLF_DOM.provider === 'gemini' && CLF_DOM.warmupRecoveryPending?.()) return false;
         if ((CLF_DOM.provider === 'gemini' || (CLF_DOM.provider === 'chatgpt' && message.directTurn)) &&
             !input.recovery && authorizing && !sendAttempted && !receipt) {
+          if (nativeSendRefusal && /^[a-z-]{1,48}$/.test(nativeSendRefusal))
+            console.info('[OneCode input withdrawal] ' + JSON.stringify({ reason: nativeSendRefusal }));
+          if (CLF_DOM.provider === 'chatgpt') {
+            let cleared = false;
+            try { cleared = await draft.withdrawBeforeSend(() => alive && epoch === forEpoch && CLF_DOM.conversationId() === target); }
+            catch { /* Preserve any draft whose cleanup cannot be proved. */ }
+            preserveAttachmentDraft = true;
+            return fail(cleared ? 'OneCode cleared its unsent draft. Retry the message in OneCode.'
+              : t('content_delivery_draft_preserved', 'The composer changed; your draft was preserved'), 'send-withdrawn-before-click', cleared);
+          }
           preserveAttachmentDraft = true;
           return fail(t('content_delivery_draft_preserved', 'The composer changed; your draft was preserved'), 'send-withdrawn-before-click');
         }

@@ -3,6 +3,9 @@ import { isWorkspaceArchive, workspaceDeliverableHref, workspaceDeliverableLinks
   type WorkspaceDeliverables, type WorkspaceDocument } from '../shared/workspace-link.js';
 import { positionOf } from '../shared/chronology.js';
 import { answerAnchors, completedTurnIds } from '../shared/markdown-export.js';
+import type { SessionEvent } from '../shared/session.js';
+import { readArtifact } from './artifacts/service.js';
+import { isArtifactId } from './artifacts/store.js';
 import { effectiveCapabilities, getConfig } from './config.js';
 import { getSessionProject } from './projects.js';
 import { rawPromises as fs } from './rawfs.js';
@@ -63,11 +66,34 @@ async function resolveWorkspaceLink(sessionId: string, projectId: string | undef
   return target;
 }
 
+async function recordedArtifactMarkdown(sessionId: string, event: Extract<SessionEvent, { kind: 'assistant_message' }>, requested: string) {
+  const [, artifactId, filePath] = /^\/([^/]+)\/(.+\.(?:md|markdown))$/i.exec(requested) ?? [];
+  if (!artifactId || !filePath || !isArtifactId(artifactId) || !event.final || event.message.truncated ||
+      getConfig().roots.some(root => root.name.toLowerCase() === artifactId.toLowerCase())) return null;
+  // Older replies sometimes formatted an artifact's UUID as a workspace root.
+  // Use the newest presentation available when the recorded reply was written.
+  const bound = event.finalContentSeq ?? event.contentSeq ?? event.seq;
+  const progress = await readEvents(sessionId, { kinds: ['progress'] });
+  const ready = progress.filter(row => row.kind === 'progress' && row.seq < bound && row.presentation?.status === 'ready' &&
+    row.presentation.kind === 'markdown' && row.presentation.artifactId === artifactId && row.presentation.revision !== undefined)
+    .sort((left, right) => right.seq - left.seq)[0];
+  if (ready?.kind !== 'progress' || ready.presentation?.revision === undefined) return null;
+  const snapshot = await readArtifact(sessionId, artifactId, ready.presentation.revision);
+  const file = snapshot?.artifact.sessionId === sessionId && snapshot.artifact.kind === 'markdown'
+    ? snapshot.revision.files.find(entry => entry.path === filePath) : undefined;
+  if (!await getSession(sessionId) || !canRead()) throw new Error('This workspace link is unavailable.');
+  if (!file) throw new Error('This artifact file or revision is no longer available in the chat.');
+  return { name: path.posix.basename(file.path), path: requested, text: file.text };
+}
+
 export async function listWorkspaceDeliverables(sessionId: string, messageId: string): Promise<WorkspaceDeliverables> {
   const { session, event, links, mayAutoOpen } = await recordedWorkspaceLinks(sessionId, messageId);
   const entries = await Promise.all([...links.keys()].slice(0, 24).map(async href => {
     try {
-      const target = await resolveWorkspaceLink(sessionId, session.projectId, workspaceLinkPath(href)!);
+      const requested = workspaceLinkPath(href)!;
+      const artifact = await recordedArtifactMarkdown(sessionId, event, requested);
+      if (artifact) return { href, name: artifact.name, path: artifact.path };
+      const target = await resolveWorkspaceLink(sessionId, session.projectId, requested);
       if (!(await fs.stat(target.real)).isFile()) return null;
       return { href, name: path.basename(target.real), path: target.virtual };
     } catch { return null; }
@@ -84,8 +110,16 @@ export async function listWorkspaceDeliverables(sessionId: string, messageId: st
 async function readWorkspaceFile(sessionId: string, messageId: string, href: string, maxBytes: number, requireComplete: boolean) {
   const requested = workspaceLinkPath(href);
   if (!requested) throw new Error('This workspace link is unavailable.');
-  const { session, links } = await recordedWorkspaceLinks(sessionId, messageId);
+  const { session, event, links } = await recordedWorkspaceLinks(sessionId, messageId);
   if (!links.has(href)) throw new Error('This file link is not recorded in the chat.');
+  if (!requireComplete) {
+    const artifact = await recordedArtifactMarkdown(sessionId, event, requested);
+    if (artifact) {
+      const { text, ...file } = artifact;
+      const bytes = Buffer.from(text, 'utf8');
+      return { ...file, buffer: bytes.subarray(0, maxBytes), truncated: bytes.length > maxBytes };
+    }
+  }
   const resolve = () => resolveWorkspaceLink(sessionId, session.projectId, requested);
   const target = await resolve();
   const initial = await fs.stat(target.real);

@@ -843,9 +843,10 @@ var CLF_DOM = (() => {
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
     const changed = event => { if (event.isTrusted) touched = true; };
     for (const name of events) host?.addEventListener(name, changed, true);
-    const same = () => !touched && stillCurrent() && composer() === box && box?.isConnected && promptWithoutMentions(box) === insertedText;
-    const ownsAttachments = () => {
-      if (!same() || !host) return false;
+    const ownsEditor = () => !touched && composer() === box && box?.isConnected && promptWithoutMentions(box) === insertedText;
+    const same = () => stillCurrent() && ownsEditor();
+    const ownsAttachments = (ownsText = same) => {
+      if (!ownsText() || !host) return false;
       const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
       return current.length === files.length && current.every(node => files.includes(node)) &&
         files.every((node, i) => {
@@ -857,28 +858,35 @@ var CLF_DOM = (() => {
         }) &&
         !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]');
     };
+    async function clear(ownsText = same) {
+      if (!ownsAttachments(ownsText) || !host) return false;
+      const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
+      for (const node of current) {
+        if (!ownsText() || !host.contains(node)) return false;
+        node.click();
+      }
+      if (current.length) await new Promise(resolve => {
+        let observer, timer;
+        const finish = () => { observer?.disconnect(); clearTimeout(timer); resolve(); };
+        const check = () => { if (!ownsText() || !hasComposerAttachments()) finish(); };
+        observer = new MutationObserver(check);
+        observer.observe(host, { childList: true, subtree: true, attributes: true });
+        timer = setTimeout(finish, 1500); check();
+      });
+      return ownsText() && !hasComposerAttachments() && clearPromptExact(value);
+    }
     return {
       textCurrent: same,
       attachments(nodes, sources) { if (!same()) return false; files = [...nodes]; previews = sources || []; return true; },
-      current: ownsAttachments,
-      async clear() {
-        if (!ownsAttachments() || !host) return false;
-        const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
-        if (current.length !== files.length || current.some(node => !files.includes(node)) ||
-            host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]')) return false;
-        for (const node of current) {
-          if (!same() || !node.isConnected) return false;
-          node.click();
-        }
-        if (current.length) await new Promise(resolve => {
-          let observer, timer;
-          const finish = () => { observer?.disconnect(); clearTimeout(timer); resolve(); };
-          const check = () => { if (!same() || !hasComposerAttachments()) finish(); };
-          observer = new MutationObserver(check);
-          observer.observe(host, { childList: true, subtree: true, attributes: true });
-          timer = setTimeout(finish, 1500); check();
-        });
-        return same() && !hasComposerAttachments() && clearPromptExact(value);
+      current: () => ownsAttachments(),
+      clear: () => clear(),
+      withdrawBeforeSend(sameRoute) {
+        if (!sameRoute() || touched) return false;
+        const next = composer();
+        // A rejected Send cannot leave OneCode's files in front of the next
+        // task. Adopt a replacement editor only inside the still-owned form.
+        if (next && !box?.isConnected && composerBox() === host && promptWithoutMentions(next) === insertedText) box = next;
+        return clear(() => sameRoute() && ownsEditor());
       },
       /*
        * #744: React can remount the composer between insertion and Send and keep the exact text.

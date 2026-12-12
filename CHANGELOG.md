@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.4] — 2026-12-12
+
+Clear OneCode-owned drafts after a confirmed pre-click Steer failure, capture streaming ChatGPT follow-up text, and fit the complete Resume message within the browser limit. Saved chat links can open the recorded revision of a Markdown artifact. See [1.7.4 notes](docs/release-notes/v1.7.4.md).
+
 ## [1.7.2] — 2026-12-12
 
 Keep ChatGPT attachments and Steer drafts through composer redraws, report a confirmed pre-click refusal promptly, and preserve task authorization through interim replies. See [1.7.2 notes](docs/release-notes/v1.7.2.md).
