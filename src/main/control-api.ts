@@ -28,6 +28,7 @@ import { closeEventStreams, eventStreamSession, serveEventStream } from './contr
 import { serveWorkerRead } from './control-workers.js';
 import { serveAcpRead } from './acp-control.js';
 import { requireAcpEnabled } from './acp-sessions.js';
+import { authenticateAcpClient } from './acp-clients.js';
 
 /**
  * The local control API: an opt-in loopback listener for a trusted local caller. It reads by
@@ -340,7 +341,7 @@ function runAction<T>(work: () => Promise<T>): Promise<T> {
   return Promise.race([run, deadline]).finally(() => clearTimeout(timer));
 }
 
-async function handleAction(req: http.IncomingMessage, res: http.ServerResponse, route: string, url: URL): Promise<void> {
+async function handleAction(req: http.IncomingMessage, res: http.ServerResponse, route: string, url: URL, clientId?: string, bearer?: string): Promise<void> {
   if (actionRateLimited()) return reply(res, 429, { error: 'rate_limited' }, { 'retry-after': '60' });
   if (url.search !== '') return reply(res, 400, { error: 'invalid_query', detail: 'actions take no query string' });
   const raw = await readBody(req, res);
@@ -357,7 +358,8 @@ async function handleAction(req: http.IncomingMessage, res: http.ServerResponse,
     const answer = await runAction(async () => {
       // The switch can flip while a body is arriving or an earlier action runs.
       if (!actionsAllowed()) return null;
-      return serveAction(req.method ?? '', route, body);
+      if (clientId && await authenticateAcpClient(bearer ?? '') !== clientId) throw new RequestError(401, 'unauthorized');
+      return serveAction(req.method ?? '', route, body, clientId);
     });
     if (answer === null) return refuseActions(res);
     if (answer === undefined) return reply(res, 404, { error: 'not_found' });
@@ -377,8 +379,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
     return reply(res, 403, { error: 'host_forbidden' });
   }
   const header = req.headers.authorization ?? '';
-  const scoped = header.startsWith('Bearer ') && safeEqual(header.slice(7), acpToken);
-  if (!header.startsWith('Bearer ') || !scoped && !safeEqual(header.slice(7), token)) {
+  const bearer = header.startsWith('Bearer ') ? header.slice(7) : '';
+  const general = safeEqual(bearer, token);
+  const legacyAcp = safeEqual(bearer, acpToken);
+  const clientId = !general && !legacyAcp ? await authenticateAcpClient(bearer) ?? undefined : undefined;
+  const scoped = legacyAcp || Boolean(clientId);
+  if (!general && !scoped) {
     return reply(res, 401, { error: 'unauthorized' });
   }
   // A target that is not plain origin-form is refused before it is parsed, so that no spelling of a
@@ -405,7 +411,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
   // up, so that with the switch off every one of them gets the same answer and nothing changes.
   if (req.method === 'POST' && isActionPath(route)) {
     if (!actionsAllowed()) return refuseActions(res);
-    return handleAction(req, res, route, url);
+    return handleAction(req, res, route, url, clientId, bearer);
   }
   // Charged only after authentication, so another local process cannot spend the budget.
   if (rateLimited()) return reply(res, 429, { error: 'rate_limited' });
@@ -446,7 +452,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
     return reply(res, 200, body);
   }
   try {
-    const body = await withReadDeadline(() => read(route, url.searchParams, scoped));
+    const body = await withReadDeadline(() => read(route, url.searchParams, scoped, clientId));
+    if (clientId && await authenticateAcpClient(bearer) !== clientId) return reply(res, 401, { error: 'unauthorized' });
     if (body !== undefined) return reply(res, 200, body);
   } catch (error) {
     if (error instanceof RequestError) return reply(res, error.status, { error: error.code, ...(error.detail ? { detail: error.detail } : {}) });
@@ -456,8 +463,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, token
 }
 
 /** Every read that asks an owner something. `/v1/health` asks nobody and is answered before this. */
-async function read(route: string, params: URLSearchParams, scoped = false): Promise<unknown> {
-  const acp = await serveAcpRead(route, params, scoped);
+async function read(route: string, params: URLSearchParams, scoped = false, clientId?: string): Promise<unknown> {
+  const acp = await serveAcpRead(route, params, scoped, clientId);
   if (acp !== undefined) return acp;
   if (scoped) return undefined;
   const workers = await serveWorkerRead(route, params);

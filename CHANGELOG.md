@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.6] — 2026-12-12
+
+Restore the Windows and Linux Stable capsule minimum base to 1.3.0 and validate the base before building. Preserve ChatGPT Steer authorization across an exact composer redraw. Extend ACP with provider and model selection, history replay, richer prompts, native Gemini approval, managed HTTP plugins and revocable IDE pairings. See [1.7.6 notes](docs/release-notes/v1.7.6.md).
+
 ## [1.7.5] — 2026-12-12
 
 Generate a persistent ACP configuration with copy, open and reveal actions. Extend the opt-in ACP preview with scoped authentication, saved-session resume, model controls, approved file references, richer tool events, diffs and conservative API-provider streaming. See [1.7.5 notes](docs/release-notes/v1.7.5.md).

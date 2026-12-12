@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { approvalCardView } from "./approval-wait.js";
+import { pluginManager } from "./plugins/manager.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { rawPromises as fs } from "./rawfs.js";
@@ -99,16 +101,16 @@ function catalog(params: URLSearchParams) {
   };
 }
 
-async function sessionList(params: URLSearchParams) {
+async function sessionList(params: URLSearchParams, clientId?: string) {
   const keys = [...params.keys()];
   if (keys.some(key => !["provider", "projectId", "cursor"].includes(key) || params.getAll(key).length !== 1))
     throw new RequestError(400, "invalid_query");
-  const provider = z.enum(CHAT_PROVIDERS).safeParse(params.get("provider"));
+  const provider = z.enum(CHAT_PROVIDERS).nullable().safeParse(params.get("provider"));
   const projectId = params.get("projectId");
   const cursor = params.get("cursor");
   if (!provider.success || projectId !== null && !z.string().uuid().safeParse(projectId).success ||
       cursor !== null && !/^\d{1,16}\.[0-9a-f-]{36}$/.test(cursor)) throw new RequestError(400, "invalid_query");
-  const rows = (await acpOwners()).filter(row => row.provider === provider.data &&
+  const rows = (await acpOwners()).filter(row => row.clientId === clientId && (!provider.data || row.provider === provider.data) &&
     (!projectId || row.projectId === projectId)).sort((a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id));
   const sessions = [];
   let nextCursor: string | undefined;
@@ -133,24 +135,50 @@ function query(params: URLSearchParams, key: string): string {
   return values[0][1];
 }
 
-export async function serveAcpRead(route: string, params: URLSearchParams, scoped = false): Promise<unknown | undefined> {
+export async function serveAcpRead(route: string, params: URLSearchParams, scoped = false, clientId?: string): Promise<unknown | undefined> {
   const match = INPUT.exec(route);
   const sessionMatch = SESSION.exec(route);
-  if (!["/v1/acp/project", "/v1/acp/reference", "/v1/acp/catalog", "/v1/acp/sessions"].includes(route) && !match && !sessionMatch) return undefined;
+  if (!["/v1/acp/project", "/v1/acp/reference", "/v1/acp/catalog", "/v1/acp/sessions", "/v1/acp/mcp"].includes(route) && !match && !sessionMatch) return undefined;
   if (!actionsAllowed()) throw new RequestError(403, "actions_disabled");
   if (getConfig().controlApi.acpEnabled !== true) throw new RequestError(403, "acp_disabled");
   if (!getConfig().sessions.record) throw new RequestError(409, "session_recording_required");
   if (route === "/v1/acp/reference") return reference(params);
+  if (route === "/v1/acp/mcp") {
+    const endpoint = query(params, "endpoint");
+    if (endpoint.length > 2048) throw new RequestError(400, "invalid_mcp_endpoint");
+    const approved = pluginManager.snapshot().plugins.filter(plugin =>
+      plugin.enabled && plugin.status === "ready" && plugin.source.kind === "remote" && plugin.source.url === endpoint);
+    if (approved.length !== 1) throw new RequestError(403, "mcp_endpoint_not_authorized");
+    return { name: redactSecretText(approved[0]!.name) };
+  }
   if (route === "/v1/acp/catalog") return catalog(params);
-  if (route === "/v1/acp/sessions") return sessionList(params);
+  if (route === "/v1/acp/sessions") return sessionList(params, clientId);
   if (sessionMatch) {
-    if (!z.string().uuid().safeParse(sessionMatch[1]).success || [...params].length)
+    if (!z.string().uuid().safeParse(sessionMatch[1]).success) throw new RequestError(400, "invalid_query");
+    const history = params.get("inputId");
+    const before = params.get("before");
+    const keys = [...params.keys()];
+    if (keys.some(key => !["inputId", "before"].includes(key) || params.getAll(key).length !== 1) ||
+        keys.length && !z.string().uuid().safeParse(history).success ||
+        before !== null && (!/^\d{1,16}$/u.test(before) || !Number.isSafeInteger(Number(before)) || Number(before) < 1))
       throw new RequestError(400, "invalid_query");
-    const owner = await acpOwner(sessionMatch[1]!);
+    const owner = await acpOwner(sessionMatch[1]!, clientId);
     const summary = await settledAcpSession(owner);
-    const detail = await serveRead("/v1/sessions/" + owner.id, new URLSearchParams({ live: "1" }));
-    const after = await settledAcpSession(owner);
-    if (after.conversationId !== summary.conversationId) throw new RequestError(409, "acp_session_changed");
+    if (history !== null && history !== owner.lastInputId) throw new RequestError(409, "acp_session_changed");
+    let detail: unknown;
+    if (history !== null) {
+      const page = await readSessionEvents(owner.id, { before: before === null ? undefined : Number(before),
+        limit: PAGE, byResidence: false, kinds: ["user_message", "assistant_message", "tool_call"] });
+      if (!page || page.summary.conversationId !== summary.conversationId) throw new RequestError(409, "acp_session_changed");
+      detail = { events: page.events.map(event => projectReadableEvent(event, true)), nextBefore: page.nextBefore };
+    } else {
+      const session = await serveRead("/v1/sessions/" + owner.id, new URLSearchParams({ live: "1" }));
+      detail = { ...session as object, lastInputId: owner.lastInputId };
+    }
+    const currentOwner = await acpOwner(owner.id, clientId);
+    const after = await settledAcpSession(currentOwner);
+    if (currentOwner.lastInputId !== owner.lastInputId || after.conversationId !== summary.conversationId)
+      throw new RequestError(409, "acp_session_changed");
     return detail;
   }
   if (route === "/v1/acp/project") {
@@ -164,7 +192,7 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
     return { projectId: projects[0]!.id };
   }
   if (!z.string().uuid().safeParse(match![1]).success) throw new RequestError(400, "invalid_input_id");
-  const owner = scoped ? await acpInputOwner(match![1]!) : null;
+  const owner = scoped ? await acpInputOwner(match![1]!, clientId) : null;
   const cursor = query(params, "from");
   if (!/^\d{1,8}$/.test(cursor) || Number(cursor) > 10_000_000) throw new RequestError(400, "invalid_query");
   const from = Number(cursor);
@@ -209,7 +237,8 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
         const truncated = e.message.truncated || end < full.length;
         const appendOnly = api && e.source === "app" && !truncated;
         events.push({ ...projected, message: { text: full.slice(0, end), chars: e.message.chars, truncated },
-          ...(appendOnly ? { acpAppendOnly: true, streamText: apiStreamingPrefix(e.message.text) } : {}) });
+          ...(!truncated ? { streamText: apiStreamingPrefix(e.message.text) } : {}),
+          ...(appendOnly ? { acpAppendOnly: true } : {}) });
       } else if (e.kind === "tool_call" && projected.tool && !projected.unreadable && after.projectId) {
         const locations: string[] = [];
         const diffs: Array<{ path: string; oldText: string; newText: string }> = [];
@@ -242,14 +271,16 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
         !latestTurn || latestTurn.questionId !== row.messageId || latestTurn.origin !== turn.origin ||
         Object.values(latest.timelineTurns ?? {}).filter(t => t.questionId === row.messageId).length !== 1)
       throw new RequestError(409, "session_changed");
-    if (owner) await acpInputOwner(match![1]!);
+    if (owner) await acpInputOwner(match![1]!, clientId);
     if (!actionsAllowed() || getConfig().controlApi.acpEnabled !== true) throw new RequestError(403, "acp_disabled");
     if (!getConfig().sessions.record) throw new RequestError(409, "session_recording_required");
     // A recorded end while tool receipts are still landing is not enough to release a prompt.
     const canStop = latest.activeTurnId === turnId && latestTurn.endOrigin === undefined;
     const settled = latest.activeTurnId !== turnId && !!row.conversationId && inFlightToolCalls(row.conversationId) === 0;
+    const card = canStop && provider === "gemini" && row.conversationId ? approvalCardView(row.conversationId) : null;
+    const permission = card && !card.answer ? { id: card.id, allow: card.allow, lines: card.lines.map(redactSecretText) } : null;
     const runningTools = latest.activeTurnId === turnId && row.conversationId ?
       runningAcpTools(row.conversationId, sessionId, turnId).map(tool => ({ ...tool, title: redactSecretText(tool.title).slice(0, 240) })) : [];
-    return { input, turnId, canStop, endOrigin: settled ? latestTurn.endOrigin ?? null : null, events, runningTools, nextFrom: page.nextFrom };
+    return { input, turnId, canStop, endOrigin: settled ? latestTurn.endOrigin ?? null : null, events, runningTools, permission, nextFrom: page.nextFrom };
   } finally { reading--; }
 }

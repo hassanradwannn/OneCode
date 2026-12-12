@@ -1,23 +1,23 @@
 # OneCode ACP developer preview
 
-This is an ACP v1 adapter for the running OneCode Desktop application. It is not a general-purpose CLI or an independent agent runtime. The adapter uses newline-delimited JSON-RPC over standard input/output, while Desktop owns durable input delivery, provider conversations, tool execution, permissions and recording.
+OneCode Desktop supports ACP v1 and the ACP v2 preview over stdio. It is not a general-purpose CLI or an independent agent runtime. The adapter uses newline-delimited JSON-RPC over standard input/output, while Desktop owns durable input delivery, provider conversations, tool execution, permissions and recording.
 
 ## Coding-agent development milestone
 
 - ACP initialization, connection-local session creation, text prompts, session updates and cancellation.
-- Existing provider routes: ChatGPT, Gemini, Claude, OpenRouter and Ollama. The selected provider is fixed for the connection and each Desktop conversation retains its provider. Live provider acceptance has not yet been performed.
-- A new ACP session reserves its UUID before its first input; a durable ACP registry binds that UUID to the exact Desktop chat and latest admitted input. Session listing and resume are supported for settled ACP-owned sessions. Close releases the connection-local handle, not the Desktop history.
+- Existing provider routes: ChatGPT, Gemini, Claude, OpenRouter and Ollama. The exported provider is the default for new sessions. Use the Provider selector or `/provider` before the first prompt. Each Desktop conversation retains its provider.
+- A new ACP session reserves its UUID before its first input; a durable ACP registry binds that UUID to the exact Desktop chat and latest admitted input. List, resume, and replay settled ACP-owned sessions. Use `session/load` in v1 or `session/resume` with the `start` replay cursor in v2. Close releases the connection-local handle, not the Desktop history.
 - IDE working directories must match an existing OneCode project and an approved, accessible folder. Neither ACP nor IDE-supplied metadata grants a root, adds a project, installs plugins or runs commands.
 - The Desktop outbox remains the only prompt delivery owner. An uncertain HTTP mutation is reconciled by the original input UUID, not resent.
-- Text and approved local file references are supported. Additional directories must already belong to the approved project context.
-- Observed provider model and reasoning options are exposed through ACP configuration options and validated again at send time.
+- Send text, embedded text resources, approved local file references, or up to four PNG, JPEG, WebP or GIF images within the 320,000-character combined base64 limit. Additional directories must already belong to the approved project context.
+- The model picker and `/model` use the selected provider’s observed models. The adapter validates the model and reasoning choice again at send time.
 - Exact live tool identities, recorded completion, bounded results, approved locations and retained edit-review diffs are projected into ACP tool cards. Successful recorded plan updates become ACP plan updates.
-- API-runner output supports conservative incremental text at safe completed-line boundaries. Browser-provider snapshots remain buffered until exact turn completion because ACP text chunks are append-only and native observations can revise text. This is not universal token streaming.
+- API-provider output streams at completed-line boundaries. ACP v2 can also update previously displayed browser text when the provider revises a snapshot. ACP v1 and OpenIDEA 0.1.x browser replies use the settled transcript. OpenIDEA 0.1.x appends replacements and could otherwise duplicate revised text.
 - Cancellation uses the existing cancel-input and exact-turn Stop paths. Opening input cancellation can be refused by the existing owner. A request is not considered cancelled without a recorded cancelled/not-sent input or a stopped turn.
 
 ## Installed preview setup
 
-Open Settings → Agent. Turn on Local control API and Allow actions, ensure session recording is enabled, then enable ACP. Select a provider and use **Copy acp.json**, **Open acp.json**, or **Open file location**. The generated file lives at `acp-preview/acp.json` under the effective OneCode profile and is refreshed when the provider changes while ACP is enabled or when any export button is used. Import this file into the IDE, or enter its command, args and environment fields in the IDE's custom agent dialog. Keep OneCode running and approve the IDE's exact project directory in OneCode Workspace. The installed app materializes its adapter with the bundled Node runtime; reopen or copy the configuration after updates to use the latest adapter. No key is present in the exported JSON. Turning ACP off disables the ACP-specific credential and routes, not the separately enabled general control API.
+Open Settings → Agent. Turn on Local control API and Allow actions, ensure session recording is enabled, then enable ACP. Name and pair each IDE to make its configuration independently revocable, or use the shared local client for existing ACP sessions. Select a provider and use **Copy acp.json**, **Open acp.json**, or **Open file location**. The shared configuration lives at `acp-preview/acp.json` in the active profile. Each pairing has its own configuration file in the same folder. Import this file into the IDE, or enter its command, args and environment fields in the IDE's custom agent dialog. Keep OneCode running and approve the IDE's exact project directory in OneCode Workspace. The installed app materializes its adapter with the bundled Node runtime; reopen or copy the configuration after updates to use the latest adapter. No key is present in the exported JSON. Turning ACP off disables the ACP-specific credential and routes, not the separately enabled general control API.
 
 ## Developer setup
 
@@ -72,9 +72,11 @@ The executable checks the loopback endpoint, protocol, process identity, actions
 
 ## Security and compatibility boundaries
 
-This opt-in preview uses a separate random ACP bearer, stored in the private control discovery directory and rotated on listener restart. It cannot authorize general control routes. ACP-owned inputs and sessions are checked against the durable registry. This remains a trusted same-user local IDE integration, not OS sandboxing or individually revocable IDE pairing. A process with access to the whole profile could independently read other credentials. Old adapters using the general bearer should be replaced by copying the new configuration.
+Shared and paired ACP credentials are limited to ACP routes. Pairing a client assigns it a distinct credential and limits it to its own ACP sessions. Revoke the selected pairing from Settings → Agent. The scope relies on a trusted local OS account and its private OneCode profile.
 
-Resume is not full history replay via `session/load`: the client must retain its transcript. Unsettled, pruned, superseded or externally advanced sessions fail closed. IDE-supplied MCP servers are refused; OpenIDEA honors the explicit stdio-disabled compatibility flag, but this is not complete ACP v1 MCP support. Embedded resources, images, audio, IDE-native permission dialogs and file/terminal delegation are not implemented. Existing OneCode permissions remain authoritative. No ACP service is opened when the existing Control API is disabled.
+Gemini approval cards can appear as ACP permission requests tied to the current recorded turn. OneCode applies the selected answer once to that exact native card. Other provider or application permission surfaces remain in OneCode. ACP supports HTTP MCP declarations for matching enabled, connected plugins already configured in OneCode. Authentication and tool dispatch stay with OneCode Plugins. The adapter refuses IDE-supplied headers and executables.
+
+Unsettled, pruned, or externally advanced sessions can be unavailable for resume. The IDE receives the retained redacted messages and tool results. Provider-owned image output, IDE filesystem and terminal delegation, and audio are outside the current preview.
 
 If a transport failure, ambiguous ownership, abnormal end, truncation, or timeout occurs after admission, the preview fails closed. Inspect the original task in Desktop; do not automatically send it again. Disconnecting the IDE does not imply cancellation of a dispatched provider task.
 

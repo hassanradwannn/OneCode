@@ -841,8 +841,13 @@ var CLF_DOM = (() => {
     let files = [];
     let previews = [];
     const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
-    const changed = event => { if (event.isTrusted) touched = true; };
-    for (const name of events) host?.addEventListener(name, changed, true);
+    // The composer can be replaced before React enables Send. Observe native
+    // edits in the replacement as well as the original for this lease's lifetime.
+    const changed = event => {
+      if (event.isTrusted && (host?.contains(event.target) ||
+          (composerBox() || composerActions()?.host)?.contains(event.target))) touched = true;
+    };
+    for (const name of events) document.addEventListener(name, changed, true);
     const ownsEditor = () => !touched && composer() === box && box?.isConnected && promptWithoutMentions(box) === insertedText;
     const same = () => stillCurrent() && ownsEditor();
     const ownsAttachments = (ownsText = same) => {
@@ -875,17 +880,26 @@ var CLF_DOM = (() => {
       });
       return ownsText() && !hasComposerAttachments() && clearPromptExact(value);
     }
+    const rebindBeforeSend = routeCurrent => {
+      if (!routeCurrent() || touched || rebound || box?.isConnected) return false;
+      const next = composer(), nextHost = composerBox() || composerActions()?.host;
+      if (!next?.isConnected || !nextHost || promptWithoutMentions(next) !== insertedText) return false;
+      // Attachments belong to their original mounted form. Across a whole form
+      // replacement, require the unique task proof and no file on either side.
+      if (nextHost !== host && (host?.isConnected || files.length || hasComposerAttachments() ||
+          !/^\/\/ onecode-session: sk-onecode-session-[A-Za-z0-9_-]{43}$/m.test(value))) return false;
+      box = next; host = nextHost; rebound = true;
+      return true;
+    };
     return {
       textCurrent: same,
+      rebindBeforeSend,
       attachments(nodes, sources) { if (!same()) return false; files = [...nodes]; previews = sources || []; return true; },
       current: () => ownsAttachments(),
       clear: () => clear(),
       withdrawBeforeSend(sameRoute) {
         if (!sameRoute() || touched) return false;
-        const next = composer();
-        // A rejected Send cannot leave OneCode's files in front of the next
-        // task. Adopt a replacement editor only inside the still-owned form.
-        if (next && !box?.isConnected && composerBox() === host && promptWithoutMentions(next) === insertedText) box = next;
+        if (!ownsEditor()) rebindBeforeSend(sameRoute);
         return clear(() => sameRoute() && ownsEditor());
       },
       /*
@@ -901,9 +915,7 @@ var CLF_DOM = (() => {
         // An in-flight upload can replace the editor while leaving its form and
         // attachment picker in place. The original form still observes trusted edits.
         if (uploadHost ? box?.isConnected || host !== uploadHost || nextHost !== uploadHost : hasComposerAttachments()) return false;
-        for (const name of events) host?.removeEventListener(name, changed, true);
         box = next; host = nextHost; rebound = true;
-        for (const name of events) host?.addEventListener(name, changed, true);
         return same();
       },
       /**
@@ -919,15 +931,13 @@ var CLF_DOM = (() => {
         if (current !== box) {
           if (withdrawRebound) return false;
           const nextHost = composerBox() || composerActions()?.host;
-          for (const name of events) host?.removeEventListener(name, changed, true);
           box = current; host = nextHost; withdrawRebound = true;
-          for (const name of events) host?.addEventListener(name, changed, true);
         }
         current = composer();
         if (touched || current !== box || !box?.isConnected || promptWithoutMentions(box) !== insertedText || hasComposerAttachments()) return false;
         return clearPromptExact(value);
       },
-      dispose() { for (const name of events) host?.removeEventListener(name, changed, true); }
+      dispose() { for (const name of events) document.removeEventListener(name, changed, true); }
     };
   }
 
@@ -2716,7 +2726,14 @@ var CLF_DOM = (() => {
         let done = false;
         let attempted = false;
         let authorizing = false;
-        const steerForm = whileGenerating && beforeSend && initialDraft ? box.closest('form') : null;
+        const steerDraft = whileGenerating && beforeSend && initialDraft;
+        const sameChat = () => !done && stillCurrent() && conversationId() === beforeConversation;
+        const refreshSteerEditor = () => {
+          if (!steerDraft || !sameChat() || box.isConnected || mentioning || mentionAdded) return;
+          const next = composer();
+          if (next && draftText(next) === submitted &&
+              (initialDraft.current() || initialDraft.rebindBeforeSend?.(sameChat) && initialDraft.current())) box = next;
+        };
         let pendingSteerClick = null;
         let observer = null;
         let timer = null;
@@ -2828,6 +2845,7 @@ var CLF_DOM = (() => {
             return;
           }
           if (mentioning) return settleMention();
+          refreshSteerEditor();
           if (pendingSteerClick) return pendingSteerClick();
           // React can enable/mount Send after accepting our editor input. Observe that
           // readiness through this same bounded operation; neither a guessed Enter nor
@@ -2857,14 +2875,15 @@ var CLF_DOM = (() => {
             if (done) return;
             // Authorization can await the app. The exact editor, text and native control
             // must still agree. An app-owned Steer can retain that draft through
-            // a redraw of the native Send control in the same form.
-            const control = resumed || steerForm ? sendButton() : button;
+            // a redraw of the native editor or Send control within the same lease.
+            refreshSteerEditor();
+            const control = resumed || steerDraft ? sendButton() : button;
             if (!stillCurrent() || conversationId() !== beforeConversation || composer() !== box ||
                 !box.isConnected || draftText() !== (mentionedDraft ?? submitted) || busy() ||
-                (steerForm && (box.closest('form') !== steerForm || !initialDraft.current()))) return finish(false, 'send-not-ready');
+                (steerDraft && !initialDraft.current())) return finish(false, 'send-not-ready');
             if (!sendButtonEnabled(control) || sendButton() !== control ||
                 box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') {
-              if (!steerForm) return finish(false, 'send-not-ready');
+              if (!steerDraft) return finish(false, 'send-not-ready');
               pendingSteerClick = () => click(resumed);
               return;
             }
@@ -2891,6 +2910,8 @@ var CLF_DOM = (() => {
             // Retain it while still pre-click; never learn prior identity from
             // the question this Send is about to create.
             if (retainPriorUserIds() === false) return finish(false, 'source-changed');
+            try { if (onSendAttempt?.() === false) return finish(false, 'source-changed'); }
+            catch { return finish(false, 'source-changed'); }
             attempted = true;
             // The deadline bounds readiness, not an already-dispatched receipt.
             // Keep this same observer and exact send lifetime until the provider
@@ -2905,7 +2926,7 @@ var CLF_DOM = (() => {
             }
             clickedAt = Date.now();
             try {
-              onSendAttempt?.(); control.click();
+              control.click();
               if (nativeReceiptSourcePinned) nativeUserReceipts({ phase: 'clicked', clickedAt });
             } catch { return finish(false); }
             check(); // Synchronous navigation/cancellation during click also re-proves ownership.

@@ -16033,7 +16033,10 @@
         try { console.info('[OneCode input authorization] ' + JSON.stringify({ stage: 'checked', allowed: authorized?.data?.ok === true,
           sendCurrent: sendCurrent(), sourceCurrent: onTarget(), draftCurrent: draft.current(), joining: sourceProjectionPending() })); } catch { /* Fixed flags only. */ }
         if (authorized?.data?.ok !== true) noteWithdraw('app-refused');
-        if (!sendCurrent() || authorized?.data?.ok !== true || !onTarget() || !draft.current()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
+        const authorizedSource = () => sendCurrent() && onTarget();
+        if (authorized?.data?.ok === true && message.directTurn && CLF_DOM.provider === 'chatgpt' &&
+            authorizedSource() && !draft.current()) draft.rebindBeforeSend(authorizedSource);
+        if (!authorizedSource() || authorized?.data?.ok !== true || !draft.current()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
         if (uploadedModelSelection) {
           const current = () => sendCurrent() && onTarget() && draft.current();
           if (!await CLF_DOM.confirmModelSelection(current, uploadedModelSelection, true, reason => { modelFailure = reason; }) || !current()) {
@@ -16074,7 +16077,11 @@
       requiresCoreMention() ? currentCoreMention() : null,
       since => acceptedUserSince(since, submittedDigest) || sentRequestSince(since, forEpoch), !!message.directTurn, draft, prepareAttachments,
       input.coreMention === false && !input.recovery && !agent,
-      () => { sendAttempted = true; if (directGeminiOpening) geminiOpeningAwaitingAck = true; },
+      () => {
+        if (CLF_DOM.provider === 'chatgpt' && message.directTurn && !onTarget()) return false;
+        sendAttempted = true;
+        if (directGeminiOpening) geminiOpeningAwaitingAck = true;
+      },
       requiresCoreMention(), priorUserIdsForNode, nativeUserReceipts, input.model, input.reasoningEffort,
       CLF_DOM.provider === 'chatgpt' && input.opening && !target && !temporary && !input.images?.length && !input.attachments?.length
         ? async (action, current) => {

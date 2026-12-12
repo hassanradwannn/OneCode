@@ -250,7 +250,7 @@ const UNCONFIRMED_SEND = 'Stopped waiting for delivery confirmation. The message
  */
 const RECEIPT_UNCONFIRMED = 'Native Send receipt was not confirmed.';
 const GEMINI_SEND_WITHDRAWN = 'OneCode did not click Send. Review the draft in Gemini.';
-const CHATGPT_SEND_WITHDRAWN = 'OneCode did not click Send. Review the draft in ChatGPT.';
+const CHATGPT_SEND_WITHDRAWN = 'ChatGPT kept the unsent draft. Clear it in ChatGPT and retry from OneCode for fresh authorization.';
 const CHATGPT_SEND_CLEARED = 'OneCode cleared its unsent draft. Retry the message in OneCode.';
 /** The page clicked Send, yet its exact text stayed in the composer and no new user row appeared. */
 const SEND_NOT_TAKEN = 'Native Send did not take the message.';

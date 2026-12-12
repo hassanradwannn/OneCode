@@ -22,6 +22,7 @@ export const CONTROL_API_ROUTES = [
   '/v1/acp/project',
   '/v1/acp/reference',
   '/v1/acp/catalog',
+  '/v1/acp/mcp',
   '/v1/acp/sessions',
   '/v1/acp/sessions/{id}',
   '/v1/acp/inputs/{id}',
@@ -35,7 +36,7 @@ export const CONTROL_API_ROUTES = [
  * Routes that change something. They are served only while the user has also switched on
  * `controlApi.allowActions`, and are listed apart from `CONTROL_API_ROUTES` for that reason.
  */
-export const CONTROL_API_ACTION_ROUTES = ['POST /v1/acp/inputs', 'POST /v1/acp/inputs/{id}/cancel', 'POST /v1/acp/sessions/{id}/stop',
+export const CONTROL_API_ACTION_ROUTES = ['POST /v1/acp/inputs', 'POST /v1/acp/inputs/{id}/cancel', 'POST /v1/acp/sessions/{id}/stop', 'POST /v1/acp/sessions/{id}/permission',
   'POST /v1/inputs', 'POST /v1/inputs/{id}/cancel',
   'POST /v1/workers/{ownerId}/spawn', 'POST /v1/workers/{ownerId}/message', 'POST /v1/workers/{ownerId}/ack',
   'POST /v1/sessions/{id}/stop'] as const;

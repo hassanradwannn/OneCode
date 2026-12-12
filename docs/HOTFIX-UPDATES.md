@@ -22,6 +22,8 @@ gh workflow run draft-app-build.yml --repo hassanradwannn/OneCode --ref release 
   -f base_version_win32=VERIFIED_WINDOWS_BASE -f base_version_linux=VERIFIED_LINUX_BASE
 ```
 
+The frozen source records the minimum Stable base for each platform in [stable-capsule-bases.json](../scripts/stable-capsule-bases.json). Stable capsule jobs reject a dispatch that disagrees with that file before building. If a runtime change requires a different base, review and change the affected platform entry in source and verify the new published base against the compatibility contract.
+
 Use the platform-specific base inputs whenever Windows and Linux intentionally retain different complete bases. The legacy `base_version` input remains a shared fallback when both platforms use the same published base. Each matrix leg validates only its own selected base/runtime before it can upload a capsule. The checksum finalizer uses the matching platform/base for a one-platform retry and still requires both platform checksum sidecars before it can publish the canonical register, so a retry cannot finalize an incomplete cross-platform release.
 
 `stable-capsule` remains available for exceptional hotfix-only releases, but it is no longer the normal stable publication shape. `stable-full-backfill` is a guarded repair operation for adding missing full artifacts to an already-published stable tag without replacing existing assets; do not use it as the normal release workflow.

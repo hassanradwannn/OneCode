@@ -9,20 +9,24 @@ export class RuntimeError extends Error {
 
 // Developer preview uses the already opt-in trusted-local Control API.
 // Credentials stay in this process, never in ACP messages or stdout.
-export async function connectRuntime(directory) {
+export async function connectRuntime(directory, clientId = '') {
+  if (clientId && !/^[0-9a-f-]{36}$/u.test(clientId)) throw new Error('Invalid OneCode ACP pairing');
   if (!directory || !path.isAbsolute(directory)) throw new Error('Set ONECODE_CONTROL_DIR to the absolute control-api directory of the running OneCode profile');
   const endpoint = JSON.parse(await readFile(path.join(directory, 'endpoint.json'), 'utf8'));
-  const token = (await readFile(path.join(directory, 'acp-token'), 'utf8')).trim();
+  const token = (await readFile(path.join(directory, clientId ? 'acp-client-' + clientId : 'acp-token'), 'utf8')).trim();
   if (endpoint.protocol !== 1 || !Number.isInteger(endpoint.port) || endpoint.port < 1 || endpoint.port > 65535 ||
       !Number.isInteger(endpoint.pid) || !/^[A-Za-z0-9_-]{43}$/.test(token))
     throw new Error('Invalid OneCode control endpoint');
   const base = 'http://127.0.0.1:' + endpoint.port;
   async function request(route, body) {
+    const payload = body === undefined ? undefined : JSON.stringify(body);
+    if (payload !== undefined && Buffer.byteLength(payload) > 512 * 1024)
+      throw new RuntimeError('OneCode request exceeds the local transfer limit', 413, true);
     let response;
     try {
       response = await fetch(base + route, { method: body === undefined ? 'GET' : 'POST',
-        headers: { Authorization: 'Bearer ' + token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'error',
+        headers: { Authorization: 'Bearer ' + (clientId ? clientId + '.' : '') + token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        ...(payload === undefined ? {} : { body: payload }), redirect: 'error',
         signal: AbortSignal.timeout(body === undefined ? 15000 : 30000) });
     } catch { throw new RuntimeError('OneCode connection interrupted; delivery may be unresolved'); }
     if (!response.ok) {
@@ -42,9 +46,14 @@ export async function connectRuntime(directory) {
     project: async cwd => (await request('/v1/acp/project?' + new URLSearchParams({ cwd }))).projectId,
     reference: (projectId, target, kind) => request('/v1/acp/reference?' + new URLSearchParams({ projectId, target, kind })),
     catalog: provider => request('/v1/acp/catalog?' + new URLSearchParams({ provider })),
+    mcp: health.routes.includes('/v1/acp/mcp') ? endpoint => request('/v1/acp/mcp?' + new URLSearchParams({ endpoint })) : null,
+    permission: (id, turnId, cardId, choice) => request('/v1/acp/sessions/' + encodeURIComponent(id) + '/permission',
+      { turnId, cardId, choice }),
     sessions: (provider, projectId, cursor) => request('/v1/acp/sessions?' + new URLSearchParams({
-      provider, ...(projectId ? { projectId } : {}), ...(cursor ? { cursor } : {}) })),
+      ...(provider ? { provider } : {}), ...(projectId ? { projectId } : {}), ...(cursor ? { cursor } : {}) })),
     session: id => request('/v1/acp/sessions/' + encodeURIComponent(id)),
+    history: (id, inputId, before) => request('/v1/acp/sessions/' + encodeURIComponent(id) + '?' +
+      new URLSearchParams({ inputId, ...(before === null ? {} : { before }) })),
     send: body => request('/v1/acp/inputs', body),
     input: (id, from) => request('/v1/acp/inputs/' + encodeURIComponent(id) + '?from=' + from),
     cancel: id => request('/v1/acp/inputs/' + encodeURIComponent(id) + '/cancel', {}),

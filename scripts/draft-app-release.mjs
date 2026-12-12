@@ -33,6 +33,14 @@ function validateInputs() {
   if (!['win32', 'linux'].includes(platform)) fail('Only Windows x64 and Linux x64 are supported.');
   if (selectedOperation === 'beta-capsule' || selectedOperation === 'beta-release' || selectedOperation === 'stable-capsule' || selectedOperation === 'stable-release') {
     if (!/^\d+\.\d+\.\d+$/.test(baseVersion)) fail('Capsule operations require base_version in X.Y.Z form.');
+    if (channelFor() === 'stable') {
+      const stableBases = JSON.parse(readFileSync(path.join(source, 'scripts/stable-capsule-bases.json'), 'utf8'));
+      const requiredBase = stableBases[platform];
+      if (typeof requiredBase !== 'string' || !/^\d+\.\d+\.\d+$/.test(requiredBase))
+        fail(`The frozen source does not declare a valid Stable capsule base for ${platform}.`);
+      if (baseVersion !== requiredBase)
+        fail(`The frozen source requires Stable capsule base ${requiredBase} for ${platform}; received ${baseVersion}.`);
+    }
   } else if (baseVersion) {
     fail('base_version is only valid for capsule operations.');
   }

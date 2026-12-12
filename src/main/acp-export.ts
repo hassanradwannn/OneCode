@@ -7,12 +7,14 @@ import stdio from '../acp/stdio.mjs?raw';
 import { getConfig } from './config.js';
 import { stablePluginNodeRuntime } from './plugins/node-runtime.js';
 import { controlApiPort } from './control-api.js';
+import { acpClients } from './acp-clients.js';
 
 /** Materialize the bundled adapter outside ASAR, with a stable path even on AppImage.
  * No token is exported: the trusted local IDE process reads the private ACP-only
  * credential and endpoint. Content-addressing avoids overwriting active agents.
  */
-export async function createAcpConfiguration(profile: string, provider: string): Promise<string> {
+export async function createAcpConfiguration(profile: string, provider: string, clientId?: string): Promise<string> {
+  if (clientId && !(await acpClients()).some(client => client.id === clientId)) throw new Error('This ACP pairing was revoked.');
   const enabled = () => {
     const config = getConfig();
     return config.controlApi.enabled && config.controlApi.allowActions && config.controlApi.acpEnabled === true && config.sessions.record && controlApiPort() !== null;
@@ -39,16 +41,17 @@ export async function createAcpConfiguration(profile: string, provider: string):
   } finally { await rm(stage, { recursive: true, force: true }); }
   if (!enabled()) throw new Error('ACP was disabled during configuration.');
   return JSON.stringify({ agent_servers: { OneCode: { command: node.node, args: [path.join(target, 'launch.mjs')],
-    env: { ONECODE_CONTROL_DIR: path.join(profile, 'control-api'), ONECODE_ACP_PROVIDER: provider } } } }, null, 2);
+    env: { ONECODE_CONTROL_DIR: path.join(profile, 'control-api'), ONECODE_ACP_PROVIDER: provider,
+      ...(clientId ? { ONECODE_ACP_CLIENT: clientId } : {}) } } } }, null, 2);
 }
 
 // Serialize exports so changing the provider and immediately opening/copying
 // cannot leave a stale selection on disk. The file contains only launch metadata.
 let exportQueue: Promise<unknown> = Promise.resolve();
-export function saveAcpConfiguration(profile: string, provider: string): Promise<{ file: string; json: string }> {
+export function saveAcpConfiguration(profile: string, provider: string, clientId?: string): Promise<{ file: string; json: string }> {
   const work = exportQueue.then(async () => {
-    const json = await createAcpConfiguration(profile, provider);
-    const file = path.join(profile, 'acp-preview', 'acp.json');
+    const json = await createAcpConfiguration(profile, provider, clientId);
+    const file = path.join(profile, 'acp-preview', clientId ? 'acp-' + clientId + '.json' : 'acp.json');
     const temp = file + '.' + randomUUID() + '.tmp';
     try {
       await writeFile(temp, json + '\n', { mode: 0o600, flag: 'wx' });

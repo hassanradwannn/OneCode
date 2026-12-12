@@ -12,6 +12,8 @@ import { mainText, setMainTextTranslations } from './main-texts.js';
 import { applyLoginStartup, supportsLoginStartup } from './window-lifecycle.js';
 import { startControlApi, stopControlApi } from './control-api.js';
 import { saveAcpConfiguration } from './acp-export.js';
+import { acpClients, pairAcpClient, revokeAcpClient } from './acp-clients.js';
+import { requireAcpEnabled } from './acp-sessions.js';
 import { agentApiBaseUrl, agentApiKeyForClipboard, restartAgentApi, rotateAgentApiKey, startAgentApi, stopAgentApi } from './agent-api.js';
 import { remoteStatus, setRemoteEnabled, revokeRemoteDevice, refreshRemoteLink, setRemoteTransport, issueRemotePairingLink } from './remote/server.js';
 import { relayConfigured, saveRelayEnrollment } from './tunnel/relay-enrollment.js';
@@ -1648,18 +1650,31 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     await rotateAgentApiKey();
     return true;
   }, getWindow);
+  handle('acp:clients', () => acpClients(), getWindow);
+  handle('acp:pairClient', async payload => {
+    const { name } = z.object({ name: z.string().trim().min(1).max(80) }).strict().parse(payload);
+    requireAcpEnabled();
+    return pairAcpClient(app.getPath('userData'), name);
+  }, getWindow);
+  handle('acp:revokeClient', async payload => {
+    const { id } = z.object({ id: z.string().uuid() }).strict().parse(payload);
+    await revokeAcpClient(app.getPath('userData'), id);
+    return true;
+  }, getWindow);
   handle('acp:copyConfig', async payload => {
-    const { provider } = z.object({ provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']) }).strict().parse(payload);
-    const { json } = await saveAcpConfiguration(app.getPath('userData'), provider);
+    const { provider, clientId } = z.object({ provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']),
+      clientId: z.string().uuid().optional() }).strict().parse(payload);
+    const { json } = await saveAcpConfiguration(app.getPath('userData'), provider, clientId);
     await clipboard.writeText(json);
     return true;
   }, getWindow);
   handle('acp:configFile', async payload => {
-    const { provider, action } = z.object({
+    const { provider, action, clientId } = z.object({
       provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']),
+      clientId: z.string().uuid().optional(),
       action: z.enum(['save', 'open', 'reveal'])
     }).strict().parse(payload);
-    const { file } = await saveAcpConfiguration(app.getPath('userData'), provider);
+    const { file } = await saveAcpConfiguration(app.getPath('userData'), provider, clientId);
     if (action === 'open') {
       const error = await shell.openPath(file);
       if (error) throw new Error(error);

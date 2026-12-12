@@ -7,7 +7,14 @@ export class RpcError extends Error {
 }
 const invalid = message => new RpcError(-32602, message);
 const failed = message => new RpcError(-32000, message);
-const providers = new Set(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']);
+const providers = new Map([
+  ['chatgpt', 'ChatGPT'], ['gemini', 'Gemini'], ['claude', 'Claude'],
+  ['openrouter', 'OpenRouter'], ['ollama', 'Ollama']
+]);
+const commands = [
+  { name: 'provider', description: 'Show providers or select one before the first prompt', input: { hint: '[provider ID]' } },
+  { name: 'model', description: 'Show available models or select a model for this session', input: { hint: '[model ID or current]' } }
+];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const terminalOutcomes = new Set(['completed', 'failed', 'stopped', 'interrupted', 'stalled', 'unknown']);
 const toolKinds = new Map([['read', 'read'], ['search', 'search'], ['edit', 'edit'], ['create', 'edit'],
@@ -16,13 +23,16 @@ const planStatuses = new Set(['pending', 'in_progress', 'completed']);
 const CURRENT = '__onecode_current__';
 function configOptions(session) {
   const catalog = session.catalog;
-  if (!catalog?.models?.length) return [];
+  const provider = { id: 'provider', name: 'Provider', type: 'select', category: '_onecode/provider',
+    currentValue: session.provider, options: [...providers].map(([value, name]) => ({ value, name })) };
+  const options = session.runtimeId ? [] : [provider];
+  if (!catalog) return options;
   const models = catalog.models;
   const model = models.find(m => m.id === session.model);
-  const options = [{ id: 'model', name: 'Model', type: 'select', category: 'model',
+  options.push({ id: 'model', name: 'Model', type: 'select', category: 'model',
     currentValue: model ? 'model:' + model.id : CURRENT,
     options: [{ value: CURRENT, name: catalog.defaultModelLabel || 'Current model' },
-      ...models.map(m => ({ value: 'model:' + m.id, name: m.name }))] }];
+      ...models.map(m => ({ value: 'model:' + m.id, name: m.name }))] });
   if (model?.efforts?.length) options.push({ id: 'reasoning', name: 'Reasoning effort', type: 'select',
     category: 'thought_level', currentValue: session.reasoningEffort ?? CURRENT,
     options: [{ value: CURRENT, name: catalog.defaultEffortLabel || 'Current effort' },
@@ -58,40 +68,71 @@ function recordedPlan(tool) {
 
 // Connection-local ACP handles, not native provider identities.
 export class AcpAgent {
-  constructor(runtime, notify, { provider = 'chatgpt', version = '0.1.0-preview', pollMs = 1500,
+  constructor(runtime, notify, { provider = 'chatgpt', version = '0.1.0-preview', pollMs = 1500, requestClient,
     timeoutMs = 60 * 60 * 1000 } = {}) {
     if (!providers.has(provider)) throw new Error('Unsupported configured provider');
     this.runtime = runtime; this.notify = notify; this.provider = provider; this.version = version;
     this.pollMs = pollMs; this.timeoutMs = timeoutMs;
-    this.initialized = false; this.sessions = new Map(); this.closed = false;
+    this.requestClient = requestClient;
+    this.protocol = 0; this.replaceBrowserText = false; this.started = false; this.sessions = new Map(); this.closed = false;
   }
-  async dispatch(method, params = {}) {
+  async dispatch(method, params = {}, transport = {}) {
     if (!params || typeof params !== 'object' || Array.isArray(params)) throw invalid('Invalid params');
     if (method === 'initialize') {
-      if (this.initialized) throw failed('Already initialized');
+      if (this.started || this.closed) throw failed('Already initialized');
       if (!Number.isSafeInteger(params.protocolVersion) || params.protocolVersion < 1) throw invalid('Invalid protocol version');
-      this.initialized = true;
-      return { protocolVersion: 1, agentInfo: { name: 'onecode', title: 'OneCode ACP Preview', version: this.version },
-        agentCapabilities: { loadSession: false, promptCapabilities: { image: false, audio: false, embeddedContext: false },
-          mcpCapabilities: { http: false, sse: false, stdio: false },
+      const info = { name: 'onecode', title: 'OneCode ACP Preview', version: this.version };
+      if (params.protocolVersion >= 2 && params.info &&
+          typeof params.info.name === 'string' && typeof params.info.version === 'string') {
+        this.protocol = 2;
+        // OpenIDEA 0.1.x flattens whole-message replacements into appended chunks.
+        this.replaceBrowserText = !/openidea/i.test(params.info.name) || !/^0\.1\./.test(params.info.version);
+        return { protocolVersion: 2, info, capabilities: { session: {
+          prompt: { image: {}, embeddedContext: {} }, ...(this.runtime.mcp ? { mcp: { http: {} } } : {})
+        } }, authMethods: [] };
+      }
+      this.protocol = 1;
+      return { protocolVersion: 1, agentInfo: info,
+        agentCapabilities: { loadSession: Boolean(this.runtime.history),
+          promptCapabilities: { image: true, audio: false, embeddedContext: true },
+          mcpCapabilities: { http: Boolean(this.runtime.mcp), sse: false, stdio: false },
           sessionCapabilities: { close: {}, resume: {}, list: {} } }, authMethods: [] };
     }
-    if (!this.initialized || this.closed) throw failed('ACP connection is not initialized');
+    if (!this.protocol || this.closed) throw failed('ACP connection is not initialized');
+    this.started = true;
     switch (method) {
       case 'session/new': return this.newSession(params);
       case 'session/resume': return this.resumeSession(params);
+      case 'session/load':
+        if (this.protocol === 1) return this.resumeSession(params, true);
+        throw new RpcError(-32601, 'Use session/resume with a replay cursor');
       case 'session/list': return this.listSessions(params);
       case 'session/set_config_option': return this.setConfig(params);
-      case 'session/prompt': return this.prompt(params);
-      case 'session/cancel': this.cancel(params); return null;
+      case 'session/set_model': {
+        if (this.protocol !== 1) throw new RpcError(-32601, 'Use session/set_config_option');
+        if (typeof params.modelId !== 'string') throw invalid('Invalid model ID');
+        const value = params.modelId === CURRENT ? CURRENT : 'model:' + params.modelId;
+        const result = await this.setConfig({ sessionId: params.sessionId, configId: 'model', value });
+        this.update(this.session(params.sessionId), { sessionUpdate: 'config_option_update', ...result });
+        return {};
+      }
+      case 'session/prompt': return this.prompt(params, transport);
+      case 'session/cancel': this.cancel(params); return this.protocol === 2 ? {} : null;
       case 'session/close': return this.closeSession(params);
       default: throw new RpcError(-32601, 'Method not supported by OneCode ACP Preview');
     }
   }
   async workspace({ cwd, mcpServers, additionalDirectories = [], systemPrompt }) {
+    if (mcpServers === undefined && this.protocol === 2) mcpServers = [];
     if (typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.length > 32768) throw invalid('An absolute workspace directory is required');
     if (!Array.isArray(mcpServers)) throw invalid('mcpServers must be an array');
-    if (mcpServers.length) throw invalid('IDE-supplied MCP servers are not supported; configure tools in OneCode');
+    if (mcpServers.length > 16 || mcpServers.some(server => server?.type !== 'http' ||
+        typeof server.url !== 'string' || !Array.isArray(server.headers ?? []) || server.headers?.length))
+      throw invalid('Use only HTTP MCP plugins already enabled in OneCode, without IDE-supplied headers');
+    for (const server of mcpServers) {
+      if (!this.runtime.mcp) throw invalid('Managed MCP plugins require an updated OneCode runtime');
+      await this.runtime.mcp(server.url);
+    }
     if (systemPrompt != null) throw invalid('Custom system prompts are not supported');
     const projectId = await this.runtime.project(cwd);
     if (!uuid.test(projectId)) throw failed('Invalid project receipt');
@@ -108,25 +149,88 @@ export class AcpAgent {
     const projectId = await this.workspace(params);
     if (this.closed || this.sessions.size >= 32) throw failed('Connection closed or too many ACP sessions');
     const id = randomUUID();
-    const session = { id, cwd: params.cwd, projectId, runtimeId: null, active: null, blocked: false,
-      catalog: this.runtime.catalog ? await this.runtime.catalog(this.provider) : null, model: null, reasoningEffort: null };
-    this.sessions.set(id, session);
-    return { sessionId: id, configOptions: configOptions(session) };
+    const session = await this.openSession(id, params.cwd, projectId, this.provider, null);
+    return { sessionId: id, ...this.sessionOptions(session) };
   }
-  async resumeSession(params) {
+  async resumeSession(params, load = false) {
     const id = params.sessionId;
+    const cursor = params.replayFrom;
+    if (cursor != null && (this.protocol !== 2 || cursor?.type !== 'start'))
+      throw invalid('Only the start replay cursor is supported');
+    const replay = load || cursor != null;
     if (typeof id !== 'string' || !uuid.test(id) || this.sessions.has(id)) throw invalid('Invalid or already open ACP session');
     const projectId = await this.workspace(params);
     const detail = await this.runtime.session(id);
-    if (detail?.session?.id !== id || detail.session.projectId !== projectId || detail.session.provider !== this.provider ||
+    if (detail?.session?.id !== id || detail.session.projectId !== projectId || !providers.has(detail.session.provider) ||
       !detail.session.conversationId || detail.session.activeTurnId || !detail.live ||
       detail.live.activeTurnId || detail.live.stopPending || detail.live.blocked)
       throw failed('Saved OneCode session is unavailable, busy, or belongs to another project/provider');
-    const session = { id, cwd: params.cwd, projectId, runtimeId: id, active: null, blocked: false,
-      catalog: this.runtime.catalog ? await this.runtime.catalog(this.provider) : null, model: null, reasoningEffort: null };
+    const history = replay ? await this.readHistory(id, detail.lastInputId) : [];
+    const session = await this.openSession(id, params.cwd, projectId, detail.session.provider, id);
+    for (const event of history) this.replayEvent(session, event);
+    if (this.protocol === 2) {
+      if (replay) this.update(session, { sessionUpdate: 'replay_complete' });
+      this.update(session, { sessionUpdate: 'state_update', state: 'idle' });
+    }
+    return this.sessionOptions(session);
+  }
+  async openSession(id, cwd, projectId, provider, runtimeId) {
+    const catalog = this.runtime.catalog ? await this.runtime.catalog(provider) : null;
     if (this.closed || this.sessions.size >= 32 || this.sessions.has(id)) throw failed('Connection closed or too many ACP sessions');
+    const session = { id, cwd, projectId, provider, runtimeId, catalog,
+      active: null, configuring: false, blocked: false, model: null, reasoningEffort: null };
     this.sessions.set(id, session);
-    return { configOptions: configOptions(session) };
+    return session;
+  }
+  async readHistory(sessionId, inputId) {
+    if (!this.runtime.history || !uuid.test(inputId ?? '')) throw failed('Saved history requires an updated OneCode runtime');
+    const history = [];
+    let before = null, bytes = 0;
+    do {
+      const page = await this.runtime.history(sessionId, inputId, before);
+      if (!Array.isArray(page?.events) || page.events.length > 32 ||
+          (page.nextBefore !== null && (!Number.isSafeInteger(page.nextBefore) ||
+           page.nextBefore < 1 || before !== null && page.nextBefore >= before)))
+        throw failed('Invalid history receipt');
+      if (page.events.some(event => event.unreadable)) throw failed('OneCode could not read the saved history');
+      bytes += Buffer.byteLength(JSON.stringify(page.events));
+      if (bytes > 12 * 1024 * 1024 || history.length >= 256) throw failed('Saved history exceeds the replay limit');
+      history.push(page.events);
+      before = page.nextBefore;
+    } while (before !== null);
+    return history.reverse().flatMap(events => events.toSorted((a, b) => a.position - b.position));
+  }
+  replayEvent(session, event) {
+    const { kind, message, messageId, tool } = event;
+    if ((kind === 'user_message' || kind === 'assistant_message') && messageId && message) {
+      const role = kind === 'user_message' ? 'user_message' : 'agent_message';
+      const text = message.text + (message.truncated ? '\n[OneCode transcript truncated]' : '');
+      const content = { type: 'text', text };
+      this.update(session, this.protocol === 2 ? { sessionUpdate: role, messageId, content: [content] }
+        : { sessionUpdate: role + '_chunk', messageId, content });
+    } else if (kind === 'tool_call' && tool?.callId) {
+      this.update(session, { sessionUpdate: 'tool_call', toolCallId: tool.callId, ...toolUpdate(tool) });
+      const plan = recordedPlan(tool);
+      if (plan) this.update(session, { sessionUpdate: 'plan', entries: plan });
+    }
+  }
+  options(session) {
+    return configOptions(session).map(({ id, ...option }) => this.protocol === 2 ? { configId: id, ...option } : { id, ...option });
+  }
+  sessionOptions(session) {
+    const options = this.options(session);
+    if (this.protocol === 2) return { configOptions: options,
+      availableCommands: commands.map(command => ({ ...command, type: 'command', input: { type: 'text', ...command.input } })) };
+    const model = options.find(option => option.id === 'model');
+    return { configOptions: options, ...(model ? { models: {
+      currentModelId: session.model ?? CURRENT,
+      availableModels: model.options.map(option => ({ modelId: option.value === CURRENT ? CURRENT : option.value.slice(6), name: option.name }))
+    } } : {}) };
+  }
+  afterResponse(method, params, result) {
+    if (this.protocol !== 1 || (method !== 'session/new' && method !== 'session/resume' && method !== 'session/load')) return;
+    const session = this.sessions.get(result?.sessionId ?? params.sessionId);
+    if (session) this.update(session, { sessionUpdate: 'available_commands_update', availableCommands: commands });
   }
   async listSessions({ cwd, cursor }) {
     if (!this.runtime.sessions) throw failed('Session listing requires an updated OneCode runtime');
@@ -134,16 +238,32 @@ export class AcpAgent {
     if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 128)) throw invalid('Invalid session cursor');
     const projectId = cwd === undefined ? undefined : await this.runtime.project(cwd);
     if (projectId !== undefined && !uuid.test(projectId)) throw failed('Invalid project receipt');
-    return this.runtime.sessions(this.provider, projectId, cursor);
+    return this.runtime.sessions(undefined, projectId, cursor);
   }
-  async setConfig({ sessionId, configId, value }) {
+  async setConfig({ sessionId, configId, value }, activeCommand = null) {
     const session = this.session(sessionId);
-    if (session.active || session.blocked) throw failed('Session is busy or unresolved');
+    if (session.active !== activeCommand || session.configuring || session.blocked) throw failed('Session is busy or unresolved');
     if (typeof value !== 'string' || !this.runtime.catalog) throw invalid('Invalid configuration value');
-    const catalog = await this.runtime.catalog(this.provider);
-    if (session.active || session.blocked || this.sessions.get(sessionId) !== session) throw failed('Session changed');
+    const provider = configId === 'provider' ? value : session.provider;
+    if (!providers.has(provider)) throw invalid('Unknown provider');
+    if (provider !== session.provider && session.runtimeId) throw invalid('Open a new session to change the provider');
+    session.configuring = true;
+    try {
+      const catalog = await this.runtime.catalog(provider);
+      if (this.closed || this.sessions.get(sessionId) !== session || activeCommand?.cancelRequested) throw failed('Session changed');
+      this.applyConfig(session, configId, value, provider, catalog);
+      return { configOptions: this.options(session) };
+    } finally { session.configuring = false; }
+  }
+  applyConfig(session, configId, value, provider, catalog) {
     const selected = catalog.models.find(m => 'model:' + m.id === value);
-    if (configId === 'model') {
+    if (configId === 'provider') {
+      if (session.provider !== provider) {
+        session.provider = provider;
+        session.model = null;
+        session.reasoningEffort = null;
+      }
+    } else if (configId === 'model') {
       if (value !== CURRENT && !selected) throw invalid('Model unavailable in the current provider catalog');
       session.model = selected?.id ?? null;
       session.reasoningEffort = null;
@@ -153,49 +273,111 @@ export class AcpAgent {
       session.reasoningEffort = value === CURRENT ? null : value;
     } else throw invalid('Unknown configuration option');
     session.catalog = catalog;
-    return { configOptions: configOptions(session) };
+  }
+  async runCommand(session, task, command) {
+    const [, name, argument = ''] = command;
+    const isProvider = name === 'provider';
+    const labels = isProvider ? [...providers].map(([id, name]) => id + ' — ' + name)
+      : (session.catalog?.models ?? []).map(model => model.id + ' — ' + model.name);
+    if (task.cancelRequested) return { stopReason: 'cancelled' };
+    task.accept(randomUUID());
+    if (argument) {
+      const value = isProvider ? argument.toLowerCase() : argument === 'current' ? CURRENT : 'model:' + argument;
+      const update = await this.setConfig({ sessionId: session.id, configId: name, value }, task);
+      this.update(session, { sessionUpdate: 'config_option_update', ...update });
+    }
+    if (task.cancelRequested) return { stopReason: 'cancelled' };
+    const current = isProvider ? providers.get(session.provider) :
+      session.catalog?.models.find(model => model.id === session.model)?.name ??
+      session.catalog?.defaultModelLabel ?? 'Current model';
+    const choices = isProvider && session.runtimeId ? '\nOpen a new session to change the provider.' :
+      labels.length ? '\n' + labels.join('\n') : '\nNo additional models are available in OneCode yet.';
+    this.update(session, { sessionUpdate: 'agent_message_chunk', messageId: randomUUID(),
+      content: { type: 'text', text: current + (!argument ? choices : '') } });
+    return { stopReason: 'end_turn' };
   }
   session(id) {
     const session = this.sessions.get(id);
-    if (!session) throw invalid('Unknown session on this ACP connection');
+    if (!session) throw this.protocol === 2 ? new RpcError(-32002, 'Unknown session') : invalid('Unknown session on this ACP connection');
     return session;
   }
   cancel({ sessionId }) {
     const session = this.session(sessionId);
     if (session.active) session.active.cancelRequested = true;
   }
-  closeSession({ sessionId }) {
+  async closeSession({ sessionId }) {
+    if (this.protocol === 2 && !this.sessions.has(sessionId)) return {};
     const session = this.session(sessionId);
-    if (session.active) throw failed('Cancel and wait for the active prompt before closing');
+    if (session.active && this.protocol === 2) {
+      session.active.cancelRequested = true;
+      await session.active.done;
+    }
+    if (session.active || session.configuring) throw failed('Wait for the active operation before closing');
+    if (session.blocked) throw failed('The provider turn is unresolved; inspect it in OneCode');
     this.sessions.delete(sessionId);
     return {};
   }
   close() { this.closed = true; }
   update(session, update) {
-    if (!this.closed) this.notify('session/update', { sessionId: session.id, update });
+    if (this.closed) return;
+    if (this.protocol === 2) {
+      if (update.sessionUpdate === 'tool_call') update = { ...update, sessionUpdate: 'tool_call_update' };
+      if (update.sessionUpdate === 'plan') update = { sessionUpdate: 'plan_update',
+        plan: { type: 'items', planId: 'onecode-plan', entries: update.entries } };
+    }
+    this.notify('session/update', { sessionId: session.id, update });
   }
-  async prompt({ sessionId, prompt }) {
+  async prompt({ sessionId, prompt }, { respond, signal } = {}) {
     const session = this.session(sessionId);
     if (session.blocked) throw failed('Previous delivery is unresolved; review it in OneCode Desktop and open a new ACP session');
-    if (session.active) throw failed('A prompt is already running in this session');
+    if (session.active || session.configuring) throw this.protocol === 2 ?
+      new RpcError(-32017, 'Session is busy') : failed('A prompt or configuration change is already running in this session');
     if ([...this.sessions.values()].filter(s => s.active).length >= 2) throw failed('Too many active ACP prompts on this connection');
     if (!Array.isArray(prompt) || !prompt.length || prompt.length > 128)
       throw invalid('Invalid prompt content');
-    const task = { id: session.runtimeId ? randomUUID() : session.id, cancelRequested: false, cancelAttempted: false, stopAttempted: false,
-      turnId: null, dispatched: false };
+    let done, acceptedId, outcome, acceptedFailure;
+    const task = { id: session.runtimeId ? randomUUID() : session.id, cancelRequested: signal?.aborted ?? false,
+      cancelAttempted: false, stopAttempted: false, turnId: null, dispatched: false,
+      done: new Promise(resolve => { done = resolve; }),
+      accept: messageId => {
+        if (this.protocol !== 2 || acceptedId) return;
+        acceptedId = messageId;
+        this.update(session, { sessionUpdate: 'user_message', messageId, content: prompt });
+        this.update(session, { sessionUpdate: 'state_update', state: 'running' });
+        respond?.({ messageId });
+      }
+    };
+    const abort = () => { task.cancelRequested = true; };
+    signal?.addEventListener('abort', abort, { once: true });
     session.active = task;
     try {
       if (await this.runtime.project(session.cwd) !== session.projectId) throw failed('Workspace approval or project changed');
-      const parts = [];
+      const command = prompt.length === 1 && prompt[0]?.type === 'text' && typeof prompt[0].text === 'string' &&
+        /^\/(provider|model)(?:[ \t]+([^\r\n]+))?$/u.exec(prompt[0].text.trim());
+      if (command) {
+        outcome = await this.runCommand(session, task, command);
+        return this.promptResult(outcome, acceptedId);
+      }
+      const parts = [], images = [];
+      let imageBytes = 0;
       for (const block of prompt) {
         if (block?.type === 'text' && typeof block.text === 'string') parts.push(block.text);
-        else if (block?.type === 'resource_link' && typeof block.uri === 'string' && this.runtime.reference) {
+        else if (block?.type === 'resource' && typeof block.resource?.text === 'string') {
+          const label = typeof block.resource.uri === 'string' ? block.resource.uri.slice(0, 1000) : '';
+          parts.push('IDE-provided resource ' + JSON.stringify(label) + ':\n' + block.resource.text);
+        } else if (block?.type === 'image' && typeof block.data === 'string' &&
+            /^image\/(png|jpeg|webp|gif)$/.test(block.mimeType)) {
+          imageBytes += block.data.length;
+          if (images.length >= 4 || imageBytes > 320_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(block.data))
+            throw invalid('Images must use base64 and fit the 320,000-character combined transfer limit');
+          images.push({ data: block.data, mimeType: block.mimeType });
+        } else if (block?.type === 'resource_link' && typeof block.uri === 'string' && this.runtime.reference) {
           const ref = await this.runtime.reference(session.projectId, block.uri, 'file');
           if (typeof ref?.virtual !== 'string' || !ref.virtual.startsWith('/')) throw failed('Invalid file reference receipt');
           parts.push('Referenced project file (use OneCode read tools): ' + JSON.stringify(ref.virtual));
-        } else throw invalid('Only text and approved local file links are supported in this preview');
+        } else throw invalid('Use text, embedded text resources, approved local file links, or PNG, JPEG, WebP and GIF images');
       }
-      const text = parts.join('\n').trim();
+      const text = parts.join('\n').trim() || (images.length ? 'See the attached image(s).' : '');
       if (!text || text.length > 64000) throw invalid('Prompt must contain 1 to 64000 characters');
       if (session.runtimeId) {
         const detail = await this.runtime.session(session.runtimeId);
@@ -204,25 +386,71 @@ export class AcpAgent {
             detail.live.activeTurnId || detail.live.stopPending || detail.live.blocked)
           throw failed('Desktop session changed or is busy');
       }
-      if (task.cancelRequested) return { stopReason: 'cancelled' };
+      if (task.cancelRequested) return this.promptResult({ stopReason: 'cancelled' }, acceptedId);
       if (this.closed) throw failed('ACP connection closed');
       const expectedId = session.runtimeId ?? task.id;
       task.dispatched = true;
       // Never replay an uncertain POST. Reconcile only its original durable input ID.
       try {
         const response = await this.runtime.send({ id: task.id, acpSessionId: session.id, text,
-          provider: this.provider, projectId: session.projectId,
-          model: session.model, reasoningEffort: session.reasoningEffort });
+          provider: session.provider, projectId: session.projectId,
+          model: session.model, reasoningEffort: session.reasoningEffort, ...(images.length ? { images } : {}) });
         if (response?.input?.id !== task.id || response.input.sessionId !== expectedId)
           throw failed('Unexpected input receipt');
       } catch (error) {
         if (error?.definitive) { task.dispatched = false; throw error; }
       }
-      return await this.follow(session, task, expectedId);
+      outcome = await this.follow(session, task, expectedId);
+      return this.promptResult(outcome, acceptedId);
     } catch (error) {
       if (task.dispatched) session.blocked = true;
+      if (acceptedId) { acceptedFailure = error; return { messageId: acceptedId }; }
       throw error;
-    } finally { session.active = null; }
+    } finally {
+      task.permission?.controller.abort();
+      signal?.removeEventListener('abort', abort);
+      session.active = null;
+      if (acceptedId) this.update(session, { sessionUpdate: 'state_update', state: 'idle',
+        stopReason: outcome?.stopReason ?? 'error', ...(acceptedFailure ? { error: {
+          code: -32000, message: acceptedFailure instanceof RpcError || acceptedFailure?.name === 'RuntimeError' ?
+            acceptedFailure.message : 'OneCode could not complete the provider turn'
+        } } : {}) });
+      done();
+    }
+  }
+  promptResult(outcome, acceptedId) {
+    if (this.protocol === 1) return outcome;
+    if (acceptedId) return { messageId: acceptedId };
+    if (outcome.stopReason === 'cancelled') throw new RpcError(-32800, 'Request cancelled');
+    throw failed('OneCode did not confirm insertion of the prompt');
+  }
+  offerPermission(session, task, expectedId, card) {
+    if (task.permission?.id === card?.id) return;
+    const wasWaiting = Boolean(task.permission);
+    task.permission?.controller.abort();
+    task.permission = null;
+    if (!card || task.cancelRequested || !this.requestClient || !this.runtime.permission || !task.turnId) {
+      if (this.protocol === 2 && wasWaiting && !task.cancelRequested)
+        this.update(session, { sessionUpdate: 'state_update', state: 'running' });
+      return;
+    }
+    if (this.protocol === 2) this.update(session, { sessionUpdate: 'state_update', state: 'requires_action' });
+    const controller = new AbortController();
+    const turnId = task.turnId;
+    task.permission = { id: card.id, controller };
+    const title = 'Provider tool approval';
+    const toolCall = { toolCallId: 'provider-approval:' + card.id, title, kind: 'other', status: 'pending',
+      content: [{ type: 'content', content: { type: 'text', text: card.lines.join('\n') } }] };
+    const options = [{ optionId: 'deny', name: 'Deny', kind: 'reject_once' }];
+    if (card.allow) options.unshift({ optionId: 'allow', name: 'Allow once', kind: 'allow_once' });
+    const request = { sessionId: session.id, options, ...(this.protocol === 1 ? { toolCall } :
+      { title, description: card.lines.join('\n'), subject: { type: 'tool_call', toolCall } }) };
+    void this.requestClient('session/request_permission', request, controller.signal).then(result => {
+      const choice = result?.outcome?.optionId;
+      if (!controller.signal.aborted && !task.cancelRequested && task.permission?.controller === controller &&
+          result?.outcome?.outcome === 'selected' && options.some(option => option.optionId === choice))
+        return this.runtime.permission(expectedId, turnId, card.id, choice);
+    }).catch(() => { /* The exact native card remains available in OneCode. */ });
   }
   async follow(session, task, expectedId) {
     let from = 0, terminal = null, stableEnd = null, seenReceipt = false;
@@ -239,7 +467,7 @@ export class AcpAgent {
     };
     const flushApiBefore = position => {
       for (const answer of [...answers.values()].sort((a, b) => a.position - b.position)) {
-        if (answer.acpAppendOnly && answer.position < position && !answer.message.truncated)
+        if (this.protocol === 1 && answer.acpAppendOnly && answer.position < position && !answer.message.truncated)
           emitAnswer(answer, answer.message.text);
       }
     };
@@ -263,11 +491,18 @@ export class AcpAgent {
         throw failed('OneCode did not deliver the prompt; review Desktop');
       }
       if (row.delivery === 'unconfirmed') throw failed('Delivery unconfirmed; inspect the original task in Desktop');
-      if (row.delivery === 'sent') session.runtimeId = expectedId;
+      if (row.delivery === 'sent' && page.turnId && typeof row.messageId === 'string' && row.messageId) {
+        task.accept(row.messageId);
+        if (!session.runtimeId) {
+          session.runtimeId = expectedId;
+          this.update(session, { sessionUpdate: 'config_option_update', configOptions: this.options(session) });
+        }
+      }
       if (page.turnId) {
         if (task.turnId && task.turnId !== page.turnId) throw failed('Turn ownership changed');
         task.turnId = page.turnId;
       }
+      this.offerPermission(session, task, expectedId, task.cancelRequested ? null : page.permission);
       if (task.cancelRequested && row.delivery === 'pending' && !task.cancelAttempted) {
         task.cancelAttempted = true;
         try { await this.runtime.cancel(task.id); } catch { /* only the original receipt can prove cancellation */ }
@@ -284,13 +519,20 @@ export class AcpAgent {
         if (event.kind === 'assistant_message' && event.messageId && event.message) {
           // Browser snapshots may revise old text. Only explicitly identified
           // API-runner prefixes may be streamed before canonical settlement.
-          if (!event.message.text.startsWith(emitted.get(event.messageId) ?? ''))
+          if (this.protocol === 1 && !event.message.text.startsWith(emitted.get(event.messageId) ?? ''))
             throw failed('OneCode revised previously streamed text; inspect the canonical Desktop transcript');
           answerChars += event.message.text.length - (answers.get(event.messageId)?.message.text.length ?? 0);
           if (answerChars > 4 * 1024 * 1024 || answers.size >= 4096 && !answers.has(event.messageId))
             throw failed('OneCode response exceeded the preview projection budget');
           answers.set(event.messageId, event);
-          if (event.acpAppendOnly && typeof event.streamText === 'string') {
+          if (this.protocol === 2 && (this.replaceBrowserText || event.acpAppendOnly) && typeof event.streamText === 'string') {
+            const text = event.final ? event.message.text : event.streamText;
+            if (text !== (emitted.get(event.messageId) ?? '')) {
+              this.update(session, { sessionUpdate: 'agent_message', messageId: event.messageId,
+                content: [{ type: 'text', text }] });
+              emitted.set(event.messageId, text);
+            }
+          } else if (event.acpAppendOnly && typeof event.streamText === 'string') {
             flushApiBefore(event.position);
             emitAnswer(event, event.streamText);
           }
@@ -330,7 +572,11 @@ export class AcpAgent {
             throw failed('A running tool has no durable completion receipt; inspect Desktop');
           }
           for (const answer of [...answers.values()].sort((a, b) => a.position - b.position)) {
-            if (answer.message.text) emitAnswer(answer, answer.message.text);
+            if (!answer.message.text) continue;
+            if (this.protocol === 1) emitAnswer(answer, answer.message.text);
+            else if (emitted.get(answer.messageId) !== answer.message.text)
+              this.update(session, { sessionUpdate: 'agent_message', messageId: answer.messageId,
+                content: [{ type: 'text', text: answer.message.text }] });
           }
           return { stopReason: terminal.outcome === 'stopped' ? 'cancelled' : 'end_turn' };
         }

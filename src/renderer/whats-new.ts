@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.6': {
+    lead: () => 'Smaller updates for compatible installations and expanded IDE integration.',
+    highlights: [
+      { icon: 'i-steps', title: () => 'Update from a compatible older base', text: () => 'Stable application capsules again support the verified 1.3.0 runtime on Windows and Linux.' },
+      { icon: 'i-chat', title: () => 'Send across a ChatGPT redraw', text: () => 'Steer follows the same unchanged draft when ChatGPT replaces its composer during authorization.' },
+      { icon: 'i-pulse', title: () => 'Choose a model from your IDE', text: () => 'ACP clients can show provider and model controls, replay saved history and connect with an individually revocable pairing.' }
+    ]
+  },
   '1.7.5': {
     lead: () => 'Easier ACP configuration and richer coding-agent integration.',
     highlights: [

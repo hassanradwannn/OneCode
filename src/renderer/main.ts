@@ -1936,8 +1936,12 @@ function apply(next: AppState): void {
   applyChecked($<HTMLInputElement>('acpEnabled'), config.controlApi?.acpEnabled === true, previousState?.config.controlApi?.acpEnabled);
   const acpAvailable = config.controlApi?.enabled === true && config.controlApi?.allowActions === true && config.sessions.record === true;
   $<HTMLInputElement>('acpEnabled').disabled = !acpAvailable;
-  for (const id of ['acpCopyConfig', 'acpOpenConfig', 'acpRevealConfig'])
-    $<HTMLButtonElement>(id).disabled = !acpAvailable || config.controlApi?.acpEnabled !== true;
+  const acpEnabled = acpAvailable && config.controlApi?.acpEnabled === true;
+  for (const id of ['acpCopyConfig', 'acpOpenConfig', 'acpRevealConfig', 'acpPairClient'])
+    $<HTMLButtonElement>(id).disabled = !acpEnabled;
+  $<HTMLInputElement>('acpClientName').disabled = !acpEnabled;
+  if (!previousState || previousState.config.controlApi?.acpEnabled !== config.controlApi?.acpEnabled)
+    void refreshAcpClients();
   applyChecked(
     $<HTMLInputElement>('minimizeToTray'),
     config.ui.minimizeToTray,
@@ -3033,18 +3037,43 @@ $('agentApiRotateKey').addEventListener('click', async () => {
   if (!window.confirm(t('Rotate the OneCode API key? Existing IDEs and clients will stop authenticating until you paste the new key.'))) return;
   if (await run(api.rotateAgentApiKey())) toast(t('OneCode API key rotated'));
 });
+function selectedAcpClient(): string | undefined { return $<HTMLSelectElement>('acpClient').value || undefined; }
+function updateAcpRevoke(): void { $<HTMLButtonElement>('acpRevokeClient').disabled = !selectedAcpClient(); }
+async function refreshAcpClients(select = selectedAcpClient()): Promise<void> {
+  const clients = await run(api.acpClients());
+  if (!clients) return;
+  const picker = $<HTMLSelectElement>('acpClient');
+  picker.replaceChildren(new Option(t('Shared local client'), ''), ...clients.map(client => new Option(client.name, client.id)));
+  picker.value = clients.some(client => client.id === select) ? select! : '';
+  picker.disabled = clients.length === 0;
+  updateAcpRevoke();
+}
+$('acpClient').addEventListener('change', updateAcpRevoke);
+$('acpPairClient').addEventListener('click', async () => {
+  const field = $<HTMLInputElement>('acpClientName');
+  if (!field.value.trim()) { field.focus(); return; }
+  const client = await run(api.pairAcpClient(field.value));
+  if (!client) return;
+  field.value = '';
+  await refreshAcpClients(client.id);
+});
+$('acpRevokeClient').addEventListener('click', async () => {
+  const client = selectedAcpClient();
+  if (client && window.confirm(t('Revoke this IDE pairing? Its copy of the ACP configuration will stop working.')) &&
+      await run(api.revokeAcpClient(client))) await refreshAcpClients();
+});
 $('acpCopyConfig').addEventListener('click', async () => {
-  if (await run(api.copyAcpConfig($<HTMLSelectElement>('acpProvider').value))) toast(t('ACP configuration copied'));
+  if (await run(api.copyAcpConfig($<HTMLSelectElement>('acpProvider').value, selectedAcpClient()))) toast(t('ACP configuration copied'));
 });
 $('acpOpenConfig').addEventListener('click', async () => {
-  await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'open'));
+  await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'open', selectedAcpClient()));
 });
 $('acpRevealConfig').addEventListener('click', async () => {
-  await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'reveal'));
+  await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'reveal', selectedAcpClient()));
 });
 $('acpProvider').addEventListener('change', async () => {
   if (!$<HTMLButtonElement>('acpCopyConfig').disabled)
-    await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'save'));
+    await run(api.acpConfigFile($<HTMLSelectElement>('acpProvider').value, 'save', selectedAcpClient()));
 });
 
 $('tunnelKind').addEventListener('change', () => {

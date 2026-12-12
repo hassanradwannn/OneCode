@@ -10,7 +10,7 @@ import { RequestError } from './control-reads.js';
 
 const id = z.string().uuid().refine(value => value === value.toLowerCase());
 const ownerSchema = z.object({
-  id, projectId: id, provider: z.enum(CHAT_PROVIDERS), lastInputId: id,
+  id, projectId: id, provider: z.enum(CHAT_PROVIDERS), lastInputId: id, clientId: id.optional(),
   createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative()
 }).strict();
 const catalogSchema = z.array(ownerSchema).max(512).refine(rows =>
@@ -41,16 +41,16 @@ export async function requireAcpProject(projectId: string) {
   return project;
 }
 
-export async function acpOwner(id: string): Promise<AcpOwner> {
-  const row = (await acpOwners()).find(row => row.id === id);
+export async function acpOwner(id: string, clientId?: string): Promise<AcpOwner> {
+  const row = (await acpOwners()).find(row => row.id === id && row.clientId === clientId);
   if (!row) throw new RequestError(404, 'acp_session_not_found');
   await requireAcpProject(row.projectId);
   requireAcpEnabled();
   return row;
 }
 
-export async function acpInputOwner(inputId: string): Promise<AcpOwner> {
-  const row = (await acpOwners()).find(row => row.lastInputId === inputId);
+export async function acpInputOwner(inputId: string, clientId?: string): Promise<AcpOwner> {
+  const row = (await acpOwners()).find(row => row.lastInputId === inputId && row.clientId === clientId);
   if (!row) throw new RequestError(404, 'acp_input_not_found');
   await requireAcpProject(row.projectId);
   requireAcpEnabled();
@@ -79,14 +79,14 @@ export async function settledAcpSession(owner: AcpOwner) {
 }
 
 /** Reserve before the existing send path. An uncertain reservation is never replayed. */
-export async function reserveAcpInput(sessionId: string, inputId: string, projectId: string, provider: AcpOwner['provider']) {
+export async function reserveAcpInput(sessionId: string, inputId: string, projectId: string, provider: AcpOwner['provider'], clientId?: string) {
   requireAcpEnabled();
   await requireAcpProject(projectId);
   const owners = await acpOwners();
   const index = owners.findIndex(row => row.id === sessionId);
   const previous = owners[index];
   if (previous) {
-    if (previous.projectId !== projectId || previous.provider !== provider || inputId === sessionId ||
+    if (previous.clientId !== clientId || previous.projectId !== projectId || previous.provider !== provider || inputId === sessionId ||
         inputId === previous.lastInputId) throw new RequestError(409, 'acp_session_changed');
     await settledAcpSession(previous);
   } else if (sessionId !== inputId || owners.length >= 512) {
@@ -98,7 +98,7 @@ export async function reserveAcpInput(sessionId: string, inputId: string, projec
     throw new RequestError(409, 'acp_input_conflict');
   requireAcpEnabled();
   const now = Date.now();
-  const record: AcpOwner = { id: sessionId, projectId, provider, lastInputId: inputId,
+  const record: AcpOwner = { id: sessionId, projectId, provider, lastInputId: inputId, ...(clientId ? { clientId } : {}),
     createdAt: previous?.createdAt ?? now, updatedAt: now };
   if (index < 0) owners.push(record); else owners[index] = record;
   await writeDurableNow(NAME, catalogSchema.parse(owners));

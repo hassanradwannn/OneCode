@@ -15,6 +15,8 @@ import { cancelDesktopInput, sendDesktopInput } from './session/start-input.js';
 import { getChatModels } from './chat-models.js';
 import { nativeReasoningControl } from '../shared/chat-models.js';
 import { REASONING_EFFORTS } from '../shared/session.js';
+import { normalizeInputImage } from './session/input-images.js';
+import { requestApprovalAnswer } from './approval-wait.js';
 import { acpInputOwner, acpOwner, requireAcpEnabled, reserveAcpInput, releaseAcpInput } from './acp-sessions.js';
 
 /**
@@ -66,17 +68,22 @@ const cancelBody = z.object({}).strict();
 
 // Stop names the exact answer it ends (`live.activeTurnId`), so a late request never stops a newer one.
 const stopBody = z.object({ turnId: z.string().min(1).max(256) }).strict();
+const permissionBody = stopBody.extend({ cardId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/u),
+  choice: z.enum(['allow', 'deny']) }).strict();
+const acpImage = z.object({ mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  data: z.string().min(4).max(320_000).regex(/^[A-Za-z0-9+/]+={0,2}$/u) }).strict();
 const acpSendBody = z.object({ id: lowerUuid, acpSessionId: lowerUuid, projectId: lowerUuid,
   provider: z.enum(CHAT_PROVIDERS), text: z.string().max(MAX_TEXT).refine(value => value.trim().length > 0),
-  model: z.string().max(200).nullable().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional()
-}).strict();
+  model: z.string().max(200).nullable().optional(), reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+  images: z.array(acpImage).max(4).optional()
+}).strict().refine(body => (body.images ?? []).reduce((sum, image) => sum + image.data.length, 0) <= 320_000);
 
 const CANCEL_ROUTE = /^\/v1\/inputs\/([0-9a-f-]{36})\/cancel$/;
 const STOP_ROUTE = /^\/v1\/sessions\/([0-9a-z-]{8,64})\/stop$/;
 
 /** Every path an action can arrive on, whatever the id, so one gate can refuse them all alike. */
 export function isActionPath(route: string): boolean {
-  return route === '/v1/acp/inputs' || /^\/v1\/acp\/(?:inputs\/[^/]+\/cancel|sessions\/[^/]+\/stop)$/.test(route) ||
+  return route === '/v1/acp/inputs' || /^\/v1\/acp\/(?:inputs\/[^/]+\/cancel|sessions\/[^/]+\/(?:stop|permission))$/.test(route) ||
     route === '/v1/inputs' || /^\/v1\/inputs\/[^/]+\/cancel$/.test(route) || /^\/v1\/workers\/[^/]+\/(spawn|message|ack)$/.test(route) ||
     /^\/v1\/sessions\/[^/]+\/stop$/.test(route);
 }
@@ -119,7 +126,7 @@ async function controllable(sessionId: string | null): Promise<void> {
   if (origin === 'worker' || origin === 'helper') throw new RequestError(409, 'session_not_controllable');
 }
 
-async function send(rawBody: unknown, acp?: Pick<InputArgs, 'model' | 'modelSurface' | 'reasoningEffort'>): Promise<ActionReply> {
+async function send(rawBody: unknown, acp?: Pick<InputArgs, 'model' | 'modelSurface' | 'reasoningEffort' | 'images'>): Promise<ActionReply> {
   const body = parse(sendBody, rawBody);
   const text = body.text.trim();
 
@@ -164,6 +171,7 @@ async function send(rawBody: unknown, acp?: Pick<InputArgs, 'model' | 'modelSurf
     model: acp?.model ?? null,
     reasoningEffort: acp?.reasoningEffort ?? null,
     ...(acp?.modelSurface ? { modelSurface: acp.modelSurface } : {}),
+    ...(acp?.images?.length ? { images: acp.images } : {}),
     authoredSource: 'text'
   };
   // The switch can flip while the lookups above run; this is the last point before the outbox.
@@ -187,7 +195,7 @@ async function send(rawBody: unknown, acp?: Pick<InputArgs, 'model' | 'modelSurf
   return { status: 202, body: reply };
 }
 
-async function acpSend(rawBody: unknown): Promise<ActionReply> {
+async function acpSend(rawBody: unknown, clientId?: string): Promise<ActionReply> {
   const body = parse(acpSendBody, rawBody);
   requireAcpEnabled();
   const catalog = getChatModels(body.provider);
@@ -195,11 +203,19 @@ async function acpSend(rawBody: unknown): Promise<ActionReply> {
   if (body.model && !selected) throw new RequestError(400, 'acp_model_unavailable');
   if (body.reasoningEffort && (!selected || !nativeReasoningControl(selected, body.provider) ||
       !selected.efforts.includes(body.reasoningEffort))) throw new RequestError(400, 'acp_effort_unavailable');
-  const { previous, record } = await reserveAcpInput(body.acpSessionId, body.id, body.projectId, body.provider);
+  const images = [];
+  for (const [index, image] of (body.images ?? []).entries()) {
+    const bytes = Buffer.from(image.data, 'base64');
+    if (bytes.toString('base64') !== image.data) throw new RequestError(400, 'acp_image_invalid');
+    const name = 'IDE image ' + (index + 1) + '.' + image.mimeType.slice(6);
+    try { images.push(await normalizeInputImage(bytes, name)); }
+    catch { throw new RequestError(400, 'acp_image_invalid'); }
+  }
+  const { previous, record } = await reserveAcpInput(body.acpSessionId, body.id, body.projectId, body.provider, clientId);
   try {
     return await send({ id: body.id, text: body.text, ...(previous ? { sessionId: previous.id } :
       { provider: body.provider, projectId: body.projectId }) }, {
-      model: body.model ?? null, reasoningEffort: body.reasoningEffort ?? null, modelSurface: selected?.nativeSurface
+      model: body.model ?? null, reasoningEffort: body.reasoningEffort ?? null, modelSurface: selected?.nativeSurface, images
     });
   } catch (error) {
     // Unknown delivery stays reserved. No automatic replay is authorized.
@@ -214,7 +230,7 @@ const notCancellable = (row: InputEntry, detail?: string): ActionReply => ({
   body: { error: 'not_cancellable', ...(detail ? { detail } : {}), input: projectInput(row) }
 });
 
-async function cancel(id: string, rawBody: unknown, acp = false): Promise<ActionReply> {
+async function cancel(id: string, rawBody: unknown, acp = false, clientId?: string): Promise<ActionReply> {
   parse(cancelBody, rawBody);
   const row = await find(id);
   if (!row || row.purpose === 'decision') throw new RequestError(404, 'input_not_found');
@@ -238,7 +254,7 @@ async function cancel(id: string, rawBody: unknown, acp = false): Promise<Action
   }
 
   if (acp) {
-    const owner = await acpInputOwner(id);
+    const owner = await acpInputOwner(id, clientId);
     if (row.sessionId !== owner.id || (row.deliveredSessionId && row.deliveredSessionId !== owner.id))
       throw new RequestError(409, 'acp_session_changed');
     requireAcpEnabled();
@@ -282,19 +298,20 @@ async function stop(sessionId: string, rawBody: unknown, acp = false): Promise<A
 }
 
 /** Undefined when the method and path are not an action. */
-export async function serveAction(method: string, route: string, body: unknown): Promise<ActionReply | undefined> {
+export async function serveAction(method: string, route: string, body: unknown, clientId?: string): Promise<ActionReply | undefined> {
   if (method !== 'POST') return undefined;
-  if (route === '/v1/acp/inputs') return acpSend(body);
+  if (route === '/v1/acp/inputs') return acpSend(body, clientId);
   const acpCancel = /^\/v1\/acp\/inputs\/([0-9a-f-]{36})\/cancel$/.exec(route);
   if (acpCancel) {
-    await acpInputOwner(acpCancel[1]!);
-    return cancel(acpCancel[1]!, body, true);
+    await acpInputOwner(acpCancel[1]!, clientId);
+    return cancel(acpCancel[1]!, body, true, clientId);
   }
-  const acpStop = /^\/v1\/acp\/sessions\/([0-9a-f-]{36})\/stop$/.exec(route);
-  if (acpStop) {
-    const owner = await acpOwner(acpStop[1]!);
+  const acpTurnAction = /^\/v1\/acp\/sessions\/([0-9a-f-]{36})\/(stop|permission)$/.exec(route);
+  if (acpTurnAction) {
+    const owner = await acpOwner(acpTurnAction[1]!, clientId);
     const input = (await listInputs()).find(row => row.id === owner.lastInputId);
-    const request = parse(stopBody, body);
+    const permission = acpTurnAction[2] === 'permission' ? parse(permissionBody, body) : null;
+    const request = permission ?? parse(stopBody, body);
     const session = await readSession(owner.id);
     const turn = session?.timelineTurns?.[request.turnId];
     if (!input || deliveryProof(input) !== 'sent' || input.sessionId !== owner.id ||
@@ -304,6 +321,12 @@ export async function serveAction(method: string, route: string, body: unknown):
         Object.values(session.timelineTurns ?? {}).filter(t => t.questionId === input.messageId).length !== 1)
       throw new RequestError(409, 'acp_turn_not_owned');
     requireAcpEnabled();
+    if (permission) {
+      if (owner.provider !== 'gemini' || !input.conversationId) throw new RequestError(403, 'acp_permission_unavailable');
+      const answer = requestApprovalAnswer(input.conversationId, permission.cardId, permission.choice);
+      if (!answer.ok) throw new RequestError(409, 'acp_permission_card_changed');
+      return { status: 202, body: { accepted: true } };
+    }
     return stop(owner.id, body, true);
   }
   const worker = await serveWorkerAction(method, route, body, () => {
