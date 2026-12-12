@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "Bağlamı sıkıştır",
+  "Compacting saved context": "Kayıtlı bağlam sıkıştırılıyor",
+  "Retry compaction": "Sıkıştırmayı yeniden dene",
+  "Compacting context — running tasks are retained": "Bağlam sıkıştırılıyor. Çalışan görevler korunur",
+  "Use an imported Skill when its exact name appears in your message.": "İçe aktarılan bir beceriyi, tam adı mesajınızda geçtiğinde kullanın.",
+  "Global sub-agent limit": "Genel alt ajan sınırı",
+  "Compact & Resume": "Sıkıştır ve sürdür",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "Otomatik devam, sağlayıcının önceki turun sona erdiğini doğrulamasını bekliyor.",
+  "OneCode did not click Send. Review the draft in Gemini.": "OneCode Gönder düğmesine tıklamadı. Gemini’deki taslağı gözden geçirin.",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "Tarayıcı yenilendiğinde yeni sayfa doğrulanmadığı için otomatik devam iptal edildi.",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "Mesaj gönderilmedi. Tarayıcı hazırlığı zaman aşımına uğradı ve bu deneme iptal edildi.",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "İlgili sohbetin yenilenmesi ve sağlayıcının durdurmayı doğrulaması bekleniyor.",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "Sağlayıcıdaki ilgili sohbetin yeniden açılması ve durdurma isteğinin sonuçlanması bekleniyor.",
+  "Allow tools only in trusted chats": "Araçlara yalnızca güvenilen sohbetlerde izin ver",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "Seçili sağlayıcı için geçerlidir. Bir sohbete güvenmek için kenar çubuğundaki menüsünü kullanın."
 }

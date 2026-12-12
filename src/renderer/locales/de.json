@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "Kontext komprimieren",
+  "Compacting saved context": "Gespeicherter Kontext wird komprimiert",
+  "Retry compaction": "Komprimierung erneut versuchen",
+  "Compacting context — running tasks are retained": "Kontext wird komprimiert – laufende Aufgaben bleiben erhalten",
+  "Use an imported Skill when its exact name appears in your message.": "Eine importierte Fähigkeit verwenden, wenn ihr genauer Name in deiner Nachricht steht.",
+  "Global sub-agent limit": "Globales Limit für Unteragenten",
+  "Compact & Resume": "Komprimieren & Fortsetzen",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "Das automatische Fortsetzen wartet darauf, dass der Anbieter das Ende des vorherigen Durchlaufs bestätigt.",
+  "OneCode did not click Send. Review the draft in Gemini.": "OneCode hat nicht auf „Senden“ geklickt. Prüfe den Entwurf in Gemini.",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "Automatisches Fortsetzen abgebrochen: Beim Neuladen des Browsers wurde keine Ersatzseite bestätigt.",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "Nicht gesendet: Die Vorbereitung im Browser hat zu lange gedauert. Dieser Versuch wurde abgebrochen.",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "OneCode wartet darauf, dass genau dieser Chat neu geladen wird und das Stoppen beim Anbieter bestätigt.",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "OneCode wartet darauf, dass genau dieser Chat beim Anbieter erneut geöffnet wird und die Stoppanforderung verarbeitet ist.",
+  "Allow tools only in trusted chats": "Tools nur in vertrauenswürdigen Chats zulassen",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "Gilt für den ausgewählten Anbieter. Lege im Seitenleistenmenü eines Chats fest, dass du ihm vertraust."
 }

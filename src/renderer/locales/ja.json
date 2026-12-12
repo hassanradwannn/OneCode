@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "コンテキストを圧縮",
+  "Compacting saved context": "保存済みのコンテキストを圧縮中",
+  "Retry compaction": "圧縮を再試行",
+  "Compacting context — running tasks are retained": "コンテキストを圧縮中。実行中のタスクは保持されます",
+  "Use an imported Skill when its exact name appears in your message.": "メッセージにインポート済みスキルの正確な名前が含まれる場合、そのスキルを使用します。",
+  "Global sub-agent limit": "サブエージェントの全体上限",
+  "Compact & Resume": "圧縮して再開",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "自動続行は、前のターンが終了したことをプロバイダーが確認するまで待機しています。",
+  "OneCode did not click Send. Review the draft in Gemini.": "OneCode は送信ボタンをクリックしていません。Gemini で下書きを確認してください。",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "ブラウザーの再読み込みで新しいページを確認できなかったため、自動続行を取り消しました。",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "未送信です。ブラウザーの準備がタイムアウトしたため、この試行を取り消しました。",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "対象のチャットが再読み込みされ、プロバイダー側で停止が確認されるまで待機しています。",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "対象のプロバイダーチャットが開き直され、停止要求の処理が完了するまで待機しています。",
+  "Allow tools only in trusted chats": "信頼済みのチャットのみでツールを許可",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "選択したプロバイダーに適用されます。チャットを信頼済みにするには、サイドバーのメニューを使用してください。"
 }

@@ -7,6 +7,8 @@ export function updateErrorText(source: string): string {
       return t('GitHub could not be reached. Check your connection');
     case 'There is no downloaded update to install yet':
     case 'the Linux application layer manifest is missing':
+    case 'The Linux application layer manifest is missing':
+    case 'The verified Linux application layer was not prepared':
     case 'The combined Linux update has no verified base and application layer':
     case 'The Linux successor installation is missing':
     case 'The mounted AppImage identity changed':

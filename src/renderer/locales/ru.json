@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "Сжать контекст",
+  "Compacting saved context": "Сжатие сохранённого контекста",
+  "Retry compaction": "Повторить сжатие",
+  "Compacting context — running tasks are retained": "Сжатие контекста. Выполняющиеся задачи сохраняются",
+  "Use an imported Skill when its exact name appears in your message.": "Использовать импортированный навык, если в сообщении указано его точное название.",
+  "Global sub-agent limit": "Общий лимит субагентов",
+  "Compact & Resume": "Сжать и продолжить",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "Автоматическое продолжение ожидает подтверждения, что провайдер завершил предыдущий ход.",
+  "OneCode did not click Send. Review the draft in Gemini.": "OneCode не нажимал кнопку «Отправить». Проверьте черновик в Gemini.",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "Автоматическое продолжение отменено: после обновления браузера новая страница не была подтверждена.",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "Сообщение не отправлено. Время подготовки браузера истекло, и попытка была отменена.",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "Ожидание обновления именно этого чата и подтверждения остановки со стороны провайдера.",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "Ожидание повторного открытия именно этого чата у провайдера и завершения запроса на остановку.",
+  "Allow tools only in trusted chats": "Разрешать инструменты только в доверенных чатах",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "Применяется к выбранному провайдеру. Чтобы сделать чат доверенным, воспользуйтесь его меню на боковой панели."
 }

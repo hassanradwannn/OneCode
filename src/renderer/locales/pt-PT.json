@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "Compactar contexto",
+  "Compacting saved context": "A compactar o contexto guardado",
+  "Retry compaction": "Voltar a tentar compactar",
+  "Compacting context — running tasks are retained": "A compactar o contexto. As tarefas em execução são mantidas",
+  "Use an imported Skill when its exact name appears in your message.": "Utilizar uma competência importada quando o seu nome exato aparecer na sua mensagem.",
+  "Global sub-agent limit": "Limite global de subagentes",
+  "Compact & Resume": "Compactar e retomar",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "A continuação automática aguarda a confirmação do fornecedor de que o turno anterior terminou.",
+  "OneCode did not click Send. Review the draft in Gemini.": "O OneCode não clicou em Enviar. Reveja o rascunho no Gemini.",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "A continuação automática foi cancelada porque o recarregamento do navegador não confirmou uma página de substituição.",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "A mensagem não foi enviada. O tempo de preparação do navegador expirou e a tentativa foi cancelada.",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "A aguardar que a conversa exata seja recarregada e que o fornecedor confirme a interrupção.",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "A aguardar que a conversa exata seja reaberta no fornecedor e que o pedido de interrupção seja concluído.",
+  "Allow tools only in trusted chats": "Permitir ferramentas apenas em conversas de confiança",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "Aplica-se ao fornecedor selecionado. Marque uma conversa como de confiança no respetivo menu da barra lateral."
 }

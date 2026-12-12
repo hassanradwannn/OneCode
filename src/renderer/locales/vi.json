@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "Nén ngữ cảnh",
+  "Compacting saved context": "Đang nén ngữ cảnh đã lưu",
+  "Retry compaction": "Thử nén lại",
+  "Compacting context — running tasks are retained": "Đang nén ngữ cảnh. Các tác vụ đang chạy vẫn được giữ lại",
+  "Use an imported Skill when its exact name appears in your message.": "Sử dụng kỹ năng đã nhập khi tên chính xác của kỹ năng xuất hiện trong tin nhắn của bạn.",
+  "Global sub-agent limit": "Giới hạn tác tử phụ toàn cục",
+  "Compact & Resume": "Compact & Resume",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "Tính năng tự động tiếp tục đang chờ nhà cung cấp xác nhận lượt trước đã kết thúc.",
+  "OneCode did not click Send. Review the draft in Gemini.": "OneCode chưa bấm Gửi. Hãy kiểm tra bản nháp trong Gemini.",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "Đã hủy tự động tiếp tục vì lần tải lại trình duyệt không xác nhận được trang thay thế.",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "Tin nhắn chưa được gửi. Quá thời gian chuẩn bị trình duyệt, nên lần thử này đã bị hủy.",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "Đang chờ tải lại đúng cuộc trò chuyện và chờ nhà cung cấp xác nhận đã dừng.",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "Đang chờ mở lại đúng cuộc trò chuyện ở nhà cung cấp và chờ xử lý xong yêu cầu dừng.",
+  "Allow tools only in trusted chats": "Chỉ cho phép công cụ trong cuộc trò chuyện tin cậy",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "Áp dụng cho nhà cung cấp đã chọn. Dùng menu của cuộc trò chuyện trong thanh bên để đánh dấu là tin cậy."
 }

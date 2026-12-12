@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "Claude contenait déjà un brouillon avant que OneCode puisse envoyer le message. Vérifiez le brouillon dans l’onglet Claude." },
+  "content_delivery_answer_resumed": { "message": "OneCode attend, car la réponse a repris." },
   "content_app_did_not_answer": {
     "message": "L’application n’a pas répondu."
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "dans ce navigateur"
+  },
+  "popup_detail_maintenance": {
+    "message": "maintenance"
+  },
+  "popup_detail_input_intake": {
+    "message": "réception des entrées"
+  },
+  "popup_detail_input_guards": {
+    "message": "protection des entrées"
+  },
+  "popup_detail_input_source": {
+    "message": "source de l’entrée"
   },
   "popup_detail_last_delivery": {
     "message": "dernière livraison"

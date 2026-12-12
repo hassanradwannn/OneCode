@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "Claude đã có bản nháp trước khi OneCode có thể gửi tin nhắn. Hãy kiểm tra bản nháp trong thẻ Claude." },
+  "content_delivery_answer_resumed": { "message": "OneCode đang chờ vì câu trả lời đã tiếp tục." },
   "content_app_did_not_answer": {
     "message": "Ứng dụng không phản hồi."
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "trong trình duyệt này"
+  },
+  "popup_detail_maintenance": {
+    "message": "bảo trì"
+  },
+  "popup_detail_input_intake": {
+    "message": "tiếp nhận dữ liệu nhập"
+  },
+  "popup_detail_input_guards": {
+    "message": "bảo vệ dữ liệu nhập"
+  },
+  "popup_detail_input_source": {
+    "message": "nguồn dữ liệu nhập"
   },
   "popup_detail_last_delivery": {
     "message": "lần gửi gần nhất"

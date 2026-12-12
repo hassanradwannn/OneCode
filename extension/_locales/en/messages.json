@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "Claude already had a draft before OneCode could send. Review the existing draft in the Claude tab." },
+  "content_delivery_answer_resumed": { "message": "Waiting because the answer resumed." },
   "content_app_did_not_answer": {
     "message": "The app did not answer."
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "in this browser"
+  },
+  "popup_detail_maintenance": {
+    "message": "maintenance"
+  },
+  "popup_detail_input_intake": {
+    "message": "input intake"
+  },
+  "popup_detail_input_guards": {
+    "message": "input guards"
+  },
+  "popup_detail_input_source": {
+    "message": "input source"
   },
   "popup_detail_last_delivery": {
     "message": "last delivery"

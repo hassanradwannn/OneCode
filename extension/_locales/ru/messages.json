@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "До того как OneCode успел отправить сообщение, в Claude уже был черновик. Проверьте его на вкладке Claude." },
+  "content_delivery_answer_resumed": { "message": "OneCode ждёт, так как ответ возобновился." },
   "content_app_did_not_answer": {
     "message": "Приложение не ответило."
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "в этом браузере"
+  },
+  "popup_detail_maintenance": {
+    "message": "обслуживание"
+  },
+  "popup_detail_input_intake": {
+    "message": "приём ввода"
+  },
+  "popup_detail_input_guards": {
+    "message": "защита ввода"
+  },
+  "popup_detail_input_source": {
+    "message": "источник ввода"
   },
   "popup_detail_last_delivery": {
     "message": "последняя доставка"

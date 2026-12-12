@@ -1,5 +1,13 @@
 # OneCode changelog
 
+## [1.7.1] — 2026-12-12
+
+Recover Compact & Resume from the exact completed browser reply and make manual API compaction cancellable. Verify native connector identity against the configured connector surface. See [1.7.1 notes](docs/release-notes/v1.7.1.md).
+
+## [1.7.0] — 2026-12-12
+
+Deliver Steer promptly to its existing browser document and report command and tool recovery outcomes more reliably. See [1.7.0 notes](docs/release-notes/v1.7.0.md).
+
 ## [1.4.1] — 2026-11-23
 
 Recover clickable links to verified workspace deliverables when a completed reply leaves out the file path. See [1.4.1 notes](docs/release-notes/v1.4.1.md).

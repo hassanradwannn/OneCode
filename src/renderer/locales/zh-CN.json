@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "压缩上下文",
+  "Compacting saved context": "正在压缩已保存的上下文",
+  "Retry compaction": "重试压缩",
+  "Compacting context — running tasks are retained": "正在压缩上下文，运行中的任务将保留",
+  "Use an imported Skill when its exact name appears in your message.": "消息中出现已导入技能的确切名称时使用该技能。",
+  "Global sub-agent limit": "子代理总数上限",
+  "Compact & Resume": "压缩并继续",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "自动继续正在等待服务提供方确认上一轮已结束。",
+  "OneCode did not click Send. Review the draft in Gemini.": "OneCode 未点击发送。请在 Gemini 中检查草稿。",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "自动继续已取消，因为浏览器刷新后未能确认替换页面。",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "消息未发送。浏览器准备超时，本次尝试已取消。",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "正在等待目标聊天刷新，并确认已在服务提供方的页面上停止。",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "正在等待服务提供方重新打开目标聊天，并处理完停止请求。",
+  "Allow tools only in trusted chats": "仅允许受信任的聊天使用工具",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "适用于所选服务提供方。可在侧栏的聊天菜单中将该聊天设为受信任。"
 }

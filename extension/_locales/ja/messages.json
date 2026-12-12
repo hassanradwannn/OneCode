@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "OneCode が送信する前から Claude に下書きがありました。Claude のタブで既存の下書きを確認してください。" },
+  "content_delivery_answer_resumed": { "message": "応答が再開したため、OneCode は待機しています。" },
   "content_app_did_not_answer": {
     "message": "アプリが応答しませんでした。"
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "このブラウザー内"
+  },
+  "popup_detail_maintenance": {
+    "message": "メンテナンス"
+  },
+  "popup_detail_input_intake": {
+    "message": "入力の受け付け"
+  },
+  "popup_detail_input_guards": {
+    "message": "入力の保護"
+  },
+  "popup_detail_input_source": {
+    "message": "入力元"
   },
   "popup_detail_last_delivery": {
     "message": "前回の送信"

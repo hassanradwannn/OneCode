@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "OneCode mesajı göndermeden önce Claude’da zaten bir taslak vardı. Claude sekmesindeki taslağı inceleyin." },
+  "content_delivery_answer_resumed": { "message": "Yanıt devam ettiği için OneCode bekliyor." },
   "content_app_did_not_answer": {
     "message": "Uygulama yanıt vermedi."
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "bu tarayıcıda"
+  },
+  "popup_detail_maintenance": {
+    "message": "bakım"
+  },
+  "popup_detail_input_intake": {
+    "message": "girdi kabulü"
+  },
+  "popup_detail_input_guards": {
+    "message": "girdi korumaları"
+  },
+  "popup_detail_input_source": {
+    "message": "girdi kaynağı"
   },
   "popup_detail_last_delivery": {
     "message": "son iletim"

@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "Compactar el contexto",
+  "Compacting saved context": "Compactando el contexto guardado",
+  "Retry compaction": "Reintentar la compactación",
+  "Compacting context — running tasks are retained": "Compactando el contexto. Las tareas activas se conservan",
+  "Use an imported Skill when its exact name appears in your message.": "Usar una habilidad importada cuando su nombre exacto aparezca en tu mensaje.",
+  "Global sub-agent limit": "Límite global de subagentes",
+  "Compact & Resume": "Compactar y continuar",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "La continuación automática espera a que el proveedor confirme que terminó el turno anterior.",
+  "OneCode did not click Send. Review the draft in Gemini.": "OneCode no pulsó Enviar. Revisa el borrador en Gemini.",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "Se canceló la continuación automática porque la recarga del navegador no confirmó una página de reemplazo.",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "No se envió el mensaje. Se agotó el tiempo de preparación del navegador y se canceló el intento.",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "Esperando a que se recargue el chat exacto y el proveedor confirme que se detuvo.",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "Esperando a que se vuelva a abrir el chat exacto del proveedor y se resuelva su solicitud de detención.",
+  "Allow tools only in trusted chats": "Permitir herramientas solo en chats de confianza",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "Se aplica al proveedor seleccionado. Marca un chat como de confianza desde su menú en la barra lateral."
 }

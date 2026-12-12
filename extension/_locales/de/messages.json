@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "In Claude war bereits ein Entwurf vorhanden, bevor OneCode die Nachricht senden konnte. Prüfe den Entwurf im Claude-Tab." },
+  "content_delivery_answer_resumed": { "message": "OneCode wartet, weil die Antwort fortgesetzt wurde." },
   "content_app_did_not_answer": {
     "message": "Die App hat nicht geantwortet."
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "in diesem Browser"
+  },
+  "popup_detail_maintenance": {
+    "message": "Wartung"
+  },
+  "popup_detail_input_intake": {
+    "message": "Eingabeannahme"
+  },
+  "popup_detail_input_guards": {
+    "message": "Eingabeschutz"
+  },
+  "popup_detail_input_source": {
+    "message": "Eingabequelle"
   },
   "popup_detail_last_delivery": {
     "message": "letzte Zustellung"

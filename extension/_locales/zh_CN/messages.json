@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "OneCode 发送前，Claude 中已有草稿。请在 Claude 标签页中查看该草稿。" },
+  "content_delivery_answer_resumed": { "message": "回复已继续生成，OneCode 正在等待。" },
   "content_app_did_not_answer": {
     "message": "应用未响应。"
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "在此浏览器中"
+  },
+  "popup_detail_maintenance": {
+    "message": "维护"
+  },
+  "popup_detail_input_intake": {
+    "message": "接收输入"
+  },
+  "popup_detail_input_guards": {
+    "message": "输入保护"
+  },
+  "popup_detail_input_source": {
+    "message": "输入来源"
   },
   "popup_detail_last_delivery": {
     "message": "上次发送"

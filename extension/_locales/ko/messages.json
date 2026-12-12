@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "OneCode가 메시지를 보내기 전에 Claude에 이미 초안이 있었습니다. Claude 탭에서 기존 초안을 확인하세요." },
+  "content_delivery_answer_resumed": { "message": "응답이 재개되어 OneCode가 대기 중입니다." },
   "content_app_did_not_answer": {
     "message": "앱이 응답하지 않았습니다."
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "이 브라우저에서"
+  },
+  "popup_detail_maintenance": {
+    "message": "유지보수"
+  },
+  "popup_detail_input_intake": {
+    "message": "입력 수신"
+  },
+  "popup_detail_input_guards": {
+    "message": "입력 보호"
+  },
+  "popup_detail_input_source": {
+    "message": "입력 출처"
   },
   "popup_detail_last_delivery": {
     "message": "마지막 전송"

@@ -3056,6 +3056,7 @@ var CLF_DOM = (() => {
     const route = /^#settings\/Plugins\/plugin_(asdk_app_[a-zA-Z0-9_-]+)$/.exec(location.hash) ||
       (!location.hash ? /^\/(?:settings\/plugins-settings|plugins)\/plugin_(asdk_app_[a-zA-Z0-9_-]+)$/.exec(location.pathname) : null);
     if (!snapshot || snapshot.connectorName !== connectorName || snapshot.appId !== route?.[1] ||
+        !appMatchesConnectorSurface(snapshot.appId, proven) ||
         (expectedAppId ? snapshot.appId !== expectedAppId : !ownSnapshot(snapshot, connectorName)) ||
         !Array.isArray(snapshot.tools) || (snapshot.tools.length < 1 && !externalPlugins) || snapshot.tools.length > (externalPlugins ? 257 : 128) || JSON.stringify(snapshot.tools).length > 300000 ||
         snapshot.tools.some(tool => !tool || typeof tool.name !== 'string' || !/^[a-z][a-z0-9_]{0,79}$/.test(tool.name) || typeof tool.description !== 'string' || tool.inputSchema?.type !== 'object') ||
@@ -3072,6 +3073,9 @@ var CLF_DOM = (() => {
   function ownSnapshot(snapshot, connectorName) {
     const proven = provenAppsFor(connectorName);
     return proven !== null && snapshot.connectorName === connectorName && (!proven.length || proven.some(app => app.appId === snapshot.appId));
+  }
+  function appMatchesConnectorSurface(appId, proven) {
+    return !ownApps.some(app => app.appId === appId) || proven.some(app => app.appId === appId);
   }
   function pluginInstalledButtons(connectorName) {
     const proven = provenAppsFor(connectorName);
@@ -3090,7 +3094,8 @@ var CLF_DOM = (() => {
             const url = new URL(button.href, location.href);
             const route = /^\/settings\/plugins-settings\/plugin_(asdk_app_[a-zA-Z0-9_-]+)$/.exec(url.pathname);
             if (url.origin !== location.origin || !route || url.hash) return false;
-            if (proven.length && !proven.some(app => app.appId === route[1])) return false;
+            if (!appMatchesConnectorSurface(route[1], proven) ||
+                (proven.length && !proven.some(app => app.appId === route[1]))) return false;
           }
           return [...button.querySelectorAll('*')].some(node => !node.children.length && named(node));
         });

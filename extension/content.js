@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 176;
+  const RECORDER_VERSION = 177;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -8650,8 +8650,14 @@
       // Nothing is typed here; maybeSendGoalReply below owns that, after the pull has
       // finished and the page has been repainted with what the draft is doing.
       const goalBefore = JSON.stringify([goalConfig?.enabled ?? null, goalConfig?.objective ?? null, bootstrap]);
-      goalConfig = data.goal && typeof data.goal === 'object' ? data.goal : null;
-      if (goalConfig) goalDraft = goalConfig.draft || null;
+      const goalFromApp = data.goal && typeof data.goal === 'object' ? data.goal : null;
+      // The opening already owns this one Send. Its newly assigned route can
+      // poll before the native user receipt allows the app to store the Goal.
+      // An explicit per-chat setting can still override the pending opening.
+      if (!pendingObjectiveSend || pendingObjectiveSend.accepted || goalFromApp?.own === true) {
+        goalConfig = goalFromApp;
+        goalDraft = goalConfig?.draft || null;
+      }
       const nextBootstrap = data.bootstrap === 'resume' || data.bootstrap === 'worker' ? data.bootstrap : null;
       bootstrapOwner = nextBootstrap && typeof data.bootstrapMessageId === 'string' && data.bootstrapMessageId
         ? { conversationId: forId, epoch: forEpoch, messageId: data.bootstrapMessageId } : null;

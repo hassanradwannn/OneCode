@@ -1,4 +1,6 @@
 {
+  "content_delivery_claude_existing_draft": { "message": "Já existia um rascunho no Claude antes de o OneCode poder enviar a mensagem. Reveja o rascunho no separador do Claude." },
+  "content_delivery_answer_resumed": { "message": "O OneCode está a aguardar porque a resposta foi retomada." },
   "content_app_did_not_answer": {
     "message": "A app não respondeu."
   },
@@ -832,6 +834,18 @@
   },
   "popup_detail_in_this_browser": {
     "message": "neste navegador"
+  },
+  "popup_detail_maintenance": {
+    "message": "manutenção"
+  },
+  "popup_detail_input_intake": {
+    "message": "receção de entradas"
+  },
+  "popup_detail_input_guards": {
+    "message": "proteção de entradas"
+  },
+  "popup_detail_input_source": {
+    "message": "origem da entrada"
   },
   "popup_detail_last_delivery": {
     "message": "último envio"

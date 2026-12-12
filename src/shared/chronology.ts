@@ -147,19 +147,20 @@ export function turnOpenAt(turns: TimelineTurns | undefined, at: number): string
 /** Store-owned, rebuildable identity projection. Raw events and MCP attribution stay intact. */
 export function applyTurnIdentity(identity: TurnIdentity, event: Chronological): void {
   const origin = positionOf(event);
-  if (event.kind === 'user_message' && event.messageId && !event.historyBeforeQuestionId && !injectedUserMessage(event, identity.timelineTurns) &&
-      (!identity.nativeQuestion || origin > identity.nativeQuestion.origin)) {
-    identity.nativeQuestion = { messageId: event.messageId, origin };
+  const nativeQuestionId = event.kind === 'user_message' && !event.historyBeforeQuestionId &&
+    !injectedUserMessage(event, identity.timelineTurns) ? event.messageId : undefined;
+  if (nativeQuestionId && (!identity.nativeQuestion || origin > identity.nativeQuestion.origin)) {
+    identity.nativeQuestion = { messageId: nativeQuestionId, origin };
   }
   let turns = identity.timelineTurns ?? {};
-  if (event.kind === 'user_message' && event.source === 'app' && event.inputDelivery === 'confirmed' &&
-      event.inputId && event.messageId && event.turnId && turns[event.turnId] &&
+  if (nativeQuestionId && event.source === 'app' && event.inputDelivery === 'confirmed' &&
+      event.inputId && event.turnId && turns[event.turnId] &&
       turns[event.turnId]!.origin < origin && turns[event.turnId]!.endOrigin === undefined &&
-      turns[event.turnId]!.questionId !== event.messageId) {
+      turns[event.turnId]!.questionId !== nativeQuestionId) {
     // The input receipt owner attached a late automatic rotation to its one
-    // proven successor. Replace only this turn's stale previous question pointer;
-    // the native Send, immutable event history and source-turn provenance remain.
-    identity.timelineTurns = turns = { ...turns, [event.turnId]: { ...turns[event.turnId]!, questionId: event.messageId } };
+    // proven successor. Replace only this turn's stale previous question pointer.
+    // Acknowledged tool handouts belong to the existing question and keep its grant.
+    identity.timelineTurns = turns = { ...turns, [event.turnId]: { ...turns[event.turnId]!, questionId: nativeQuestionId } };
   }
   if (event.turnId && event.kind === 'turn_start' && !Object.hasOwn(turns, event.turnId)) {
     identity.timelineTurns = turns = { ...turns, [event.turnId]: { origin, time: event.time,

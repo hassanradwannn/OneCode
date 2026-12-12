@@ -2748,5 +2748,20 @@
   "Connection fixes included": "Connection fixes included",
   "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.": "Public checks allow slow valid replies. A timeout is reported separately from a TLS failure.",
   "More patient connection checks and smaller future updates.": "More patient connection checks and smaller future updates.",
-  "Time for a valid reply": "Time for a valid reply"
+  "Time for a valid reply": "Time for a valid reply",
+  "Compact context": "컨텍스트 압축",
+  "Compacting saved context": "저장된 컨텍스트 압축 중",
+  "Retry compaction": "압축 다시 시도",
+  "Compacting context — running tasks are retained": "컨텍스트 압축 중. 실행 중인 작업은 유지됩니다",
+  "Use an imported Skill when its exact name appears in your message.": "메시지에 가져온 스킬의 정확한 이름이 있으면 해당 스킬을 사용합니다.",
+  "Global sub-agent limit": "전체 하위 에이전트 한도",
+  "Compact & Resume": "압축 후 계속",
+  "Automatic Continue is waiting for the provider to confirm the previous turn ended.": "자동 계속은 제공업체가 이전 턴의 종료를 확인할 때까지 기다립니다.",
+  "OneCode did not click Send. Review the draft in Gemini.": "OneCode에서 보내기를 누르지 않았습니다. Gemini에서 초안을 확인하세요.",
+  "Automatic Continue cancelled: the browser refresh did not confirm a replacement page.": "브라우저를 새로 고친 후 대체 페이지가 확인되지 않아 자동 계속을 취소했습니다.",
+  "Not sent: browser preparation timed out. This attempt was cancelled.": "전송되지 않았습니다. 브라우저 준비 시간이 초과되어 이번 시도가 취소되었습니다.",
+  "Waiting for the exact chat to refresh and confirm its native Stop.": "해당 채팅이 새로 고쳐지고 제공업체에서 중지가 확인되기를 기다리는 중입니다.",
+  "Waiting for the exact provider chat to reopen and settle its Stop request.": "제공업체에서 해당 채팅이 다시 열리고 중지 요청이 처리되기를 기다리는 중입니다.",
+  "Allow tools only in trusted chats": "신뢰하는 채팅에서만 도구 허용",
+  "Applies to the selected provider. Trust a chat from its sidebar menu.": "선택한 제공업체에 적용됩니다. 채팅의 사이드바 메뉴에서 신뢰 여부를 설정하세요."
 }

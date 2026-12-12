@@ -979,6 +979,13 @@ async function rebuildSummaryFromHistory(
   return summary;
 }
 
+function hasToolInputQuestion(summary: SessionSummary): boolean {
+  // Older checkpoints could promote an acknowledged tool handout to a native
+  // question. Replay the journal for those sessions to recover the real owner.
+  return Object.values(summary.timelineTurns ?? {}).some(turn => typeof turn?.questionId === 'string' &&
+    /^input:[a-f0-9-]{36}$/i.test(turn.questionId));
+}
+
 /**
  * Reads the durable source of truth without making the session live.
  *
@@ -1011,6 +1018,7 @@ async function readDurableSnapshot(id: string): Promise<DurableSessionSnapshot |
       !checkpoint.outcomeCountersMissing &&
       !checkpoint.activityBoundaryMissing &&
       checkpoint.summary.timelineTurns !== undefined &&
+      !hasToolInputQuestion(checkpoint.summary) &&
       checkpoint.summary.requestTurns !== undefined &&
       checkpoint.summary.nativeQuestion !== undefined &&
       checkpoint.summary.finishTurn !== undefined
@@ -2872,6 +2880,7 @@ async function readCatalogSummary(id: string): Promise<SessionSummary | null> {
     const checkpoint = normalizeSummary(id, await fs.readFile(path.join(dir, 'meta.json'), 'utf8'));
     if (checkpoint && checkpoint.historySeq !== null && checkpoint.canonicalProjectionCurrent && checkpoint.tokenEstimateCurrent &&
         !checkpoint.outcomeCountersMissing && !checkpoint.activityBoundaryMissing && checkpoint.summary.finishTurn !== undefined && !legacyContextTitle(checkpoint.summary) &&
+        !hasToolInputQuestion(checkpoint.summary) &&
         // Old Plan helpers and project page titles are repaired by the full read below, once.
         !legacyLabelPending(checkpoint.summary)) {
       const mutations = await Promise.all(['events.jsonl', 'messages.json', 'messages'].map(async name => {
