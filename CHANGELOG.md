@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.11] — 2026-12-13
+
+Keep the ACP model picker in sync when switching providers in OpenIDEA. Delayed selections for an old picker can no longer reverse a provider or model change. See [1.7.11 notes](docs/release-notes/v1.7.11.md).
+
 ## [1.7.10] — 2026-12-13
 
 ACP uses the folder open in the IDE without a separate OneCode Workspace approval. File tools use that directory for the IDE task. See [1.7.10 notes](docs/release-notes/v1.7.10.md).

@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.11': {
+    lead: () => 'The IDE model picker follows your selected provider.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Switch IDE providers', text: () => 'OpenIDEA sees the selected provider’s models even when it has saved choices for the previous provider.' }
+    ]
+  },
   '1.7.10': {
     lead: () => 'Start coding in the folder already open in your IDE.',
     highlights: [
