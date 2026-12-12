@@ -6,7 +6,7 @@ import { getConfig } from "../config.js";
 import { flushDurableName, readDurable, writeDurableNow } from "../durable.js";
 import { appendEvent, getSession, readLatestUserMessage, upsertMessageEvent, conversationWasSuperseded } from "../session/store.js";
 import { isChatBlocked } from '../session/blocked-chats.js';
-import { acknowledgeOpenRouterInput, claimOpenRouterInput, failBrowserInput, noteInputStartupError, noteApiInputRecovery, listInputs, type InputEntry } from "../session/input.js";
+import { acknowledgeOpenRouterInput, claimOpenRouterInput, failBrowserInput, noteInputStartupError, noteApiInputRecovery, recordApiCancellationBeforeInsertion, listInputs, type InputEntry } from "../session/input.js";
 import { notifyChanged } from "../session/recorder.js";
 import { ApiError, type ApiMessage, type ApiModel, type ApiToolCall } from "./types.js";
 import { apiProvider, apiInputOwner } from "./providers.js";
@@ -138,6 +138,15 @@ export function stopApiTurn(sessionId: string, expectedTurnId: string): boolean 
   }
   return false;
 }
+const acpStop = new Error('ACP user requested Stop');
+
+export function cancelAcpApiInput(inputId: string, sessionId: string): boolean {
+  const active = controllers.get(inputId);
+  if (!active || active.sessionId !== sessionId || active.controller.signal.aborted) return false;
+  active.controller.abort(acpStop);
+  return true;
+}
+
 export function cancelApiInput(inputId: string): boolean {
   const active = controllers.get(inputId);
   if (!active || active.controller.signal.aborted) return false;
@@ -755,8 +764,12 @@ async function perform(entry: InputEntry): Promise<void> {
     // Only the inference operation above is retryable. Never replay a local tool or storage write.
     if (!admitted && !controller.signal.aborted)
       await noteInputStartupError(entry.id, "Message queued. " + description).catch(() => undefined);
-    if (admitted && !accepted) await failBrowserInput(entry.id, apiInputOwner(entry.chatProvider ?? "openrouter"),
-      (networkAttempted ? 'API dispatch was not confirmed. ' : 'Message was not sent. ') + description).catch(() => undefined);
+    if (admitted && !accepted) {
+      const owner = apiInputOwner(entry.chatProvider ?? "openrouter");
+      if (controller.signal.reason === acpStop) await recordApiCancellationBeforeInsertion(entry.id, owner).catch(() => false);
+      else await failBrowserInput(entry.id, owner,
+        (networkAttempted ? 'API dispatch was not confirmed. ' : 'Message was not sent. ') + description).catch(() => undefined);
+    }
     if (entry.apiWorker && !accepted) {
       failAgent(entry.apiWorker.agentId, 'API worker could not start (' + code + '). Inspect its saved input before assigning more work.',
         undefined, {}, entry.apiWorker.runId);

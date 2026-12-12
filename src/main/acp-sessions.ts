@@ -3,14 +3,14 @@ import { CHAT_PROVIDERS, chatProviderForStoredConversation } from '../shared/cha
 import { readDurable, writeDurableNow } from './durable.js';
 import { getConfig } from './config.js';
 import { getProject, resolveRelatedFolder } from './projects.js';
-import { listInputs, deliveryProof } from './session/input.js';
+import { listInputs, deliveryProof, type InputEntry } from './session/input.js';
 import { readSession } from './session/read-model.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import { RequestError } from './control-reads.js';
 
 const id = z.string().uuid().refine(value => value === value.toLowerCase());
 const ownerSchema = z.object({
-  id, projectId: id, provider: z.enum(CHAT_PROVIDERS), lastInputId: id, clientId: id.optional(),
+  id, projectId: id, provider: z.enum(CHAT_PROVIDERS), lastInputId: id, previousInputId: id.optional(), clientId: id.optional(),
   createdAt: z.number().int().nonnegative(), updatedAt: z.number().int().nonnegative()
 }).strict();
 const catalogSchema = z.array(ownerSchema).max(512).refine(rows =>
@@ -57,9 +57,26 @@ export async function acpInputOwner(inputId: string, clientId?: string): Promise
   return row;
 }
 
+export function acpCancelledBeforeInsertion(row: InputEntry): boolean {
+  return row.state === 'cancelled' && row.cancelledByUser === true &&
+    (row.apiCancelledBeforeInsertion === true || deliveryProof(row) === 'not_sent');
+}
+
 /** Prove the last admitted turn settled before opening a new prompt or resuming. */
 export async function settledAcpSession(owner: AcpOwner) {
-  const row = (await listInputs()).find(row => row.id === owner.lastInputId && row.purpose !== 'decision');
+  const inputs = await listInputs();
+  let row = inputs.find(row => row.id === owner.lastInputId && row.purpose !== 'decision');
+  if (row?.sessionId === owner.id && acpCancelledBeforeInsertion(row)) {
+    if (owner.previousInputId) row = inputs.find(row => row.id === owner.previousInputId);
+    else {
+      const summary = await readSession(owner.id);
+      if (!row.conversationId || summary?.conversationId !== row.conversationId ||
+          summary.projectId !== owner.projectId || summary.activeTurnId || Object.keys(summary.timelineTurns ?? {}).length)
+        throw new RequestError(409, 'acp_delivery_unresolved');
+      requireAcpEnabled();
+      return summary;
+    }
+  }
   if (!row || deliveryProof(row) !== 'sent' || row.sessionId !== owner.id ||
       (row.deliveredSessionId && row.deliveredSessionId !== owner.id) || !row.messageId || !row.historyAnchored || !row.historySeq)
     throw new RequestError(409, 'acp_delivery_unresolved');
@@ -98,8 +115,10 @@ export async function reserveAcpInput(sessionId: string, inputId: string, projec
     throw new RequestError(409, 'acp_input_conflict');
   requireAcpEnabled();
   const now = Date.now();
+  const last = previous && (await listInputs()).find(row => row.id === previous.lastInputId);
+  const previousInputId = last && acpCancelledBeforeInsertion(last) ? previous?.previousInputId : previous?.lastInputId;
   const record: AcpOwner = { id: sessionId, projectId, provider, lastInputId: inputId, ...(clientId ? { clientId } : {}),
-    createdAt: previous?.createdAt ?? now, updatedAt: now };
+    ...(previousInputId ? { previousInputId } : {}), createdAt: previous?.createdAt ?? now, updatedAt: now };
   if (index < 0) owners.push(record); else owners[index] = record;
   await writeDurableNow(NAME, catalogSchema.parse(owners));
   return { previous, record };

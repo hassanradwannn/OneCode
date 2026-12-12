@@ -13,7 +13,7 @@ OneCode Desktop supports ACP v1 and the ACP v2 preview over stdio. It is not a g
 - The model picker and `/model` use the selected provider’s observed models. The adapter validates the model and reasoning choice again at send time.
 - Exact live tool identities, recorded completion, bounded results, approved locations and retained edit-review diffs are projected into ACP tool cards. Successful recorded plan updates become ACP plan updates.
 - API-provider output streams at completed-line boundaries. ACP v2 can also update previously displayed browser text when the provider revises a snapshot. ACP v1 and OpenIDEA 0.1.x browser replies use the settled transcript. OpenIDEA 0.1.x appends replacements and could otherwise duplicate revised text.
-- Cancellation uses the existing cancel-input and exact-turn Stop paths. Opening input cancellation can be refused by the existing owner. A request is not considered cancelled without a recorded cancelled/not-sent input or a stopped turn.
+- Cancellation uses the existing cancel-input and exact-turn Stop paths. A Stop can cancel an unaccepted API request owned by the IDE. ChatGPT and other browser providers need an exact native receipt before OneCode can stop the submitted turn. OpenIDEA Send Now uses Stop followed by the queued correction. A request is not considered cancelled without a recorded cancelled/not-sent input or a stopped turn.
 
 ## Installed preview setup
 

@@ -15,7 +15,7 @@ import { positionOf } from "../shared/chronology.js";
 import { getConfig } from "./config.js";
 import { inFlightToolCalls, runningAcpTools } from "./mcp/call-context.js";
 import { readAsset } from "./session/store.js";
-import { acpInputOwner, acpOwner, acpOwners, requireAcpProject, settledAcpSession } from "./acp-sessions.js";
+import { acpCancelledBeforeInsertion, acpInputOwner, acpOwner, acpOwners, requireAcpProject, settledAcpSession } from "./acp-sessions.js";
 import { CHAT_PROVIDERS, chatProviderForStoredConversation } from "../shared/chat-provider.js";
 import { getChatModels } from "./chat-models.js";
 import { currentModelChoiceLabel, currentEffortChoiceLabel, nativeReasoningControl } from "../shared/chat-models.js";
@@ -204,7 +204,12 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
     if (owner && (row.sessionId !== owner.id || row.deliveredSessionId && row.deliveredSessionId !== owner.id))
       throw new RequestError(409, "acp_session_changed");
     const input = projectInput(row);
-    const empty = { input, turnId: null, canStop: false, endOrigin: null, events: [], nextFrom: from };
+    const cancelledBeforeInsertion = owner && acpCancelledBeforeInsertion(row);
+    const empty = { input, turnId: null, canStop: false, endOrigin: null, events: [], nextFrom: from,
+      canCancel: row.state === "queued" || row.state === "browser" &&
+        (deliveryProof(row) === "pending" || owner?.provider === "ollama" || owner?.provider === "openrouter"),
+      cancelledBeforeInsertion: Boolean(cancelledBeforeInsertion),
+      reusableAfterCancel: Boolean(cancelledBeforeInsertion && (owner.previousInputId || row.conversationId)) };
     const sessionId = row.deliveredSessionId ?? row.sessionId;
     if (deliveryProof(row) !== "sent" || !sessionId || !row.messageId || !row.historyAnchored || !row.historySeq) return empty;
     const session = await readSession(sessionId);

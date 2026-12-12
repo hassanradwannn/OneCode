@@ -185,7 +185,7 @@ export class AcpAgent {
     const catalog = this.runtime.catalog ? await this.runtime.catalog(provider) : null;
     if (this.closed || this.sessions.size >= 32 || this.sessions.has(id)) throw failed('Connection closed or too many ACP sessions');
     const session = { id, cwd, projectId, provider, runtimeId, catalog,
-      active: null, configuring: false, blocked: false, model: null, reasoningEffort: null };
+      active: null, held: [], openingId: id, configuring: false, blocked: false, model: null, reasoningEffort: null };
     this.sessions.set(id, session);
     return session;
   }
@@ -330,12 +330,13 @@ export class AcpAgent {
   cancel({ sessionId }) {
     const session = this.session(sessionId);
     if (session.active) session.active.cancelRequested = true;
+    for (const held of session.held) held.abort();
   }
   async closeSession({ sessionId }) {
     if (this.protocol === 2 && !this.sessions.has(sessionId)) return {};
     const session = this.session(sessionId);
     if (session.active && this.protocol === 2) {
-      session.active.cancelRequested = true;
+      this.cancel({ sessionId });
       await session.active.done;
     }
     if (session.active || session.configuring) throw failed('Wait for the active operation before closing');
@@ -356,13 +357,19 @@ export class AcpAgent {
   async prompt({ sessionId, prompt }, { respond, signal } = {}) {
     const session = this.session(sessionId);
     if (session.blocked) throw failed('Previous delivery is unresolved; review it in OneCode Desktop and open a new ACP session');
-    if (session.active || session.configuring) throw this.protocol === 2 ?
-      new RpcError(-32017, 'Session is busy') : failed('A prompt or configuration change is already running in this session');
-    if ([...this.sessions.values()].filter(s => s.active).length >= 2) throw failed('Too many active ACP prompts on this connection');
-    if (!Array.isArray(prompt) || !prompt.length || prompt.length > 128)
-      throw invalid('Invalid prompt content');
+    if (!Array.isArray(prompt) || !prompt.length || prompt.length > 128) throw invalid('Invalid prompt content');
+    if (this.protocol === 2 && (session.active || session.held.length)) await this.waitForTurn(session, signal);
+    if (session.blocked || session.configuring || this.sessions.get(sessionId) !== session) {
+      if (!session.active) session.held[0]?.wake();
+      throw failed('Session is blocked, closed or changing configuration');
+    }
+    if (session.active) throw failed('A prompt is already running in this session');
+    if ([...this.sessions.values()].filter(s => s.active).length >= 2) {
+      session.held[0]?.wake();
+      throw failed('Too many active ACP prompts on this connection');
+    }
     let done, acceptedId, outcome, acceptedFailure;
-    const task = { id: session.runtimeId ? randomUUID() : session.id, cancelRequested: signal?.aborted ?? false,
+    const task = { id: session.runtimeId ? randomUUID() : session.openingId, cancelRequested: signal?.aborted ?? false,
       cancelAttempted: false, stopAttempted: false, turnId: null, dispatched: false,
       done: new Promise(resolve => { done = resolve; }),
       accept: messageId => {
@@ -418,7 +425,7 @@ export class AcpAgent {
       task.dispatched = true;
       // Never replay an uncertain POST. Reconcile only its original durable input ID.
       try {
-        const response = await this.runtime.send({ id: task.id, acpSessionId: session.id, text,
+        const response = await this.runtime.send({ id: task.id, acpSessionId: expectedId, text,
           provider: session.provider, projectId: session.projectId,
           model: session.model, reasoningEffort: session.reasoningEffort, ...(images.length ? { images } : {}) });
         if (response?.input?.id !== task.id || response.input.sessionId !== expectedId)
@@ -429,7 +436,7 @@ export class AcpAgent {
       outcome = await this.follow(session, task, expectedId);
       return this.promptResult(outcome, acceptedId);
     } catch (error) {
-      if (task.dispatched) session.blocked = true;
+      if (task.dispatched && outcome?.stopReason !== 'cancelled') session.blocked = true;
       if (acceptedId) { acceptedFailure = error; return { messageId: acceptedId }; }
       throw error;
     } finally {
@@ -442,6 +449,25 @@ export class AcpAgent {
             acceptedFailure.message : 'OneCode could not complete the provider turn'
         } } : {}) });
       done();
+      session.held[0]?.wake();
+    }
+  }
+  async waitForTurn(session, signal) {
+    if (session.held.length >= 4) throw failed('Too many held prompts in this session');
+    if (signal?.aborted) throw new RpcError(-32800, 'Request cancelled');
+    let waiter, released = false;
+    try {
+      await new Promise((resolve, reject) => {
+        waiter = { wake: resolve, abort: () => reject(new RpcError(-32800, 'Request cancelled')) };
+        session.held.push(waiter);
+        signal?.addEventListener('abort', waiter.abort, { once: true });
+      });
+      released = true;
+    } finally {
+      signal?.removeEventListener('abort', waiter.abort);
+      const wasFirst = session.held[0] === waiter;
+      session.held.splice(session.held.indexOf(waiter), 1);
+      if (!released && wasFirst && !session.active) session.held[0]?.wake();
     }
   }
   promptResult(outcome, acceptedId) {
@@ -512,6 +538,11 @@ export class AcpAgent {
       if (row?.id !== task.id || row.sessionId !== expectedId ||
           (row.deliveredSessionId && row.deliveredSessionId !== expectedId))
         throw failed('Input ownership changed');
+      if (task.cancelRequested && page.cancelledBeforeInsertion === true) {
+        if (!session.runtimeId && page.reusableAfterCancel) session.runtimeId = expectedId;
+        if (!session.runtimeId) session.openingId = randomUUID();
+        return { stopReason: 'cancelled' };
+      }
       if (row.delivery === 'not_sent') {
         if (task.cancelRequested && row.state === 'cancelled') return { stopReason: 'cancelled' };
         throw failed('OneCode did not deliver the prompt; review Desktop');
@@ -532,7 +563,7 @@ export class AcpAgent {
         task.turnId = page.turnId;
       }
       this.offerPermission(session, task, expectedId, task.cancelRequested ? null : page.permission);
-      if (task.cancelRequested && row.delivery === 'pending' && !task.cancelAttempted) {
+      if (task.cancelRequested && (page.canCancel === true || row.delivery === 'pending') && !task.cancelAttempted) {
         task.cancelAttempted = true;
         try { await this.runtime.cancel(task.id); } catch { /* only the original receipt can prove cancellation */ }
       }

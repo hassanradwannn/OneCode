@@ -175,6 +175,7 @@ const entrySchema = inputArgs.extend({
   /** Explicit live Steer may not borrow a retained MCP window after native turn end. */
   toolSteer: z.literal(true).optional(),
   sendAuthorizedAt: z.number().optional(),
+  apiCancelledBeforeInsertion: z.literal(true).optional(),
   providerStartedAt: z.number().optional(),
   /** One native account-rejection Retry and, only if it restores a draft, one Send. */
   rejectedRetry: z.object({ phase: z.enum(['retry-dispatched', 'send-dispatched']), expiresAt: z.number() }).optional(),
@@ -2650,6 +2651,17 @@ export function acknowledgeOpenRouterInput(id: string, conversationId: string, m
 }
 
 /** Explain a live API claim's pre-header recovery without inventing a Send receipt. */
+export function recordApiCancellationBeforeInsertion(id: string, owner: string): Promise<boolean> {
+  return serial(async () => {
+    const rows = await load();
+    const row = rows.find(entry => entry.id === id && entry.owner === owner && entry.state === 'browser');
+    if (!row || row.deliveredAt !== undefined || row.messageId || row.historyAnchored) return false;
+    await commit(rows.map(entry => entry === row ? { ...entry, state: 'cancelled', cancelledByUser: true,
+      apiCancelledBeforeInsertion: true, error: 'The provider request was stopped before OneCode recorded the message.' } : entry));
+    return true;
+  });
+}
+
 export function noteApiInputRecovery(id: string, owner: string, error: string): Promise<void> {
   return serial(async () => {
     const current = await load();

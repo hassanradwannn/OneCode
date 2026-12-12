@@ -17,6 +17,7 @@ import { nativeReasoningControl } from '../shared/chat-models.js';
 import { REASONING_EFFORTS } from '../shared/session.js';
 import { normalizeInputImage } from './session/input-images.js';
 import { requestApprovalAnswer } from './approval-wait.js';
+import { cancelAcpApiInput } from './api/runner.js';
 import { acpInputOwner, acpOwner, requireAcpEnabled, reserveAcpInput, releaseAcpInput } from './acp-sessions.js';
 
 /**
@@ -235,6 +236,15 @@ async function cancel(id: string, rawBody: unknown, acp = false, clientId?: stri
   const row = await find(id);
   if (!row || row.purpose === 'decision') throw new RequestError(404, 'input_not_found');
   await controllable(row.sessionId);
+  if (acp) {
+    const owner = await acpInputOwner(id, clientId);
+    if (row.sessionId !== owner.id || (row.deliveredSessionId && row.deliveredSessionId !== owner.id))
+      throw new RequestError(409, 'acp_session_changed');
+    requireAcpEnabled();
+    if (row.state === 'browser' && deliveryProof(row) === 'unconfirmed' &&
+        (owner.provider === 'ollama' || owner.provider === 'openrouter') && cancelAcpApiInput(id, owner.id))
+      return { status: 202, body: { input: projectInput(row), cancelled: false, stopping: true } };
+  }
 
   // The app's own rules decide what is still cancellable, and this route is narrower than they
   // are: a message whose Send was authorized may already be in Gemini, and withdrawing it here
@@ -248,17 +258,11 @@ async function cancel(id: string, rawBody: unknown, acp = false, clientId?: stri
   if (deliveryProof(row) !== 'pending') return notCancellable(row, 'Send was authorized; it may already be in the provider');
   // A new chat's first message owns a reserved local chat that cancelling deletes, and a pair of
   // rows is cancelled together. Both are decisions for the person at the app.
-  if (row.opening) return notCancellable(row, 'a new chat is opening; cancel it in the app');
+  if (row.opening && !acp) return notCancellable(row, 'a new chat is opening; cancel it in the app');
   if (row.companionInputId || (await listInputs()).some((other) => other.companionInputId === row.id)) {
     return notCancellable(row, 'it is paired with another message; cancel it in the app');
   }
 
-  if (acp) {
-    const owner = await acpInputOwner(id, clientId);
-    if (row.sessionId !== owner.id || (row.deliveredSessionId && row.deliveredSessionId !== owner.id))
-      throw new RequestError(409, 'acp_session_changed');
-    requireAcpEnabled();
-  }
   await cancelDesktopInput(id);
   const after = await find(id);
   if (!after) throw new RequestError(409, 'not_cancellable', 'the message left the outbox while it was being cancelled');
