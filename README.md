@@ -2,7 +2,7 @@
 
 OneCode is an **agentic harness for Windows and Linux**: it connects AI providers to local files, commands, MCP plugins, skills and parallel agents. OneCode manages tool execution, permissions, chat history and worker coordination while your chosen provider runs the model.
 
-**Latest Stable [OneCode 1.7.7](https://github.com/hassanradwannn/OneCode/releases/tag/v1.7.7)** · [Release notes](docs/release-notes/v1.7.7.md)
+**Latest Stable [OneCode 1.7.8](https://github.com/hassanradwannn/OneCode/releases/tag/v1.7.8)** · [Release notes](docs/release-notes/v1.7.8.md)
 
 **Fresh install** · [Windows x64 installer](https://github.com/hassanradwannn/OneCode/releases/download/v1.7.1/OneCode-Setup-x64.exe) · [Linux x64 AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v1.7.1/OneCode-Linux-x64.AppImage) · [Linux x64 DEB](https://github.com/hassanradwannn/OneCode/releases/download/v1.7.1/OneCode-Linux-x64.deb)
 

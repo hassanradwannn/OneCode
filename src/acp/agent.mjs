@@ -6,7 +6,7 @@ export class RpcError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 const invalid = message => new RpcError(-32602, message);
-const failed = message => new RpcError(-32000, message);
+const failed = message => new RpcError(-32603, message);
 const providers = new Map([
   ['chatgpt', 'ChatGPT'], ['gemini', 'Gemini'], ['claude', 'Claude'],
   ['openrouter', 'OpenRouter'], ['ollama', 'Ollama']
@@ -21,6 +21,7 @@ const toolKinds = new Map([['read', 'read'], ['search', 'search'], ['edit', 'edi
   ['delete', 'delete'], ['move', 'move'], ['run', 'execute'], ['process', 'execute'], ['browse', 'fetch']]);
 const planStatuses = new Set(['pending', 'in_progress', 'completed']);
 const CURRENT = '__onecode_current__';
+const currentModel = session => 'current:' + session.provider;
 function configOptions(session) {
   const catalog = session.catalog;
   const provider = { id: 'provider', name: 'Provider', type: 'select', category: '_onecode/provider',
@@ -30,8 +31,9 @@ function configOptions(session) {
   const models = catalog.models;
   const model = models.find(m => m.id === session.model);
   options.push({ id: 'model', name: 'Model', type: 'select', category: 'model',
-    currentValue: model ? 'model:' + model.id : CURRENT,
-    options: [{ value: CURRENT, name: catalog.defaultModelLabel || 'Current model' },
+    currentValue: model ? 'model:' + model.id : currentModel(session),
+    options: [{ value: currentModel(session), name: session.provider === 'ollama' ? 'Select an Ollama model' :
+      providers.get(session.provider) + ' default' },
       ...models.map(m => ({ value: 'model:' + m.id, name: m.name }))] });
   if (model?.efforts?.length) options.push({ id: 'reasoning', name: 'Reasoning effort', type: 'select',
     category: 'thought_level', currentValue: session.reasoningEffort ?? CURRENT,
@@ -107,11 +109,16 @@ export class AcpAgent {
         if (this.protocol === 1) return this.resumeSession(params, true);
         throw new RpcError(-32601, 'Use session/resume with a replay cursor');
       case 'session/list': return this.listSessions(params);
-      case 'session/set_config_option': return this.setConfig(params);
+      case 'session/set_config_option': {
+        const result = await this.setConfig(params);
+        this.publishOptions(this.session(params.sessionId), result);
+        return result;
+      }
       case 'session/set_model': {
         if (this.protocol !== 1) throw new RpcError(-32601, 'Use session/set_config_option');
         if (typeof params.modelId !== 'string') throw invalid('Invalid model ID');
-        const value = params.modelId === CURRENT ? CURRENT : 'model:' + params.modelId;
+        const value = params.modelId === CURRENT || params.modelId.startsWith('current:') ?
+          params.modelId : 'model:' + params.modelId;
         const result = await this.setConfig({ sessionId: params.sessionId, configId: 'model', value });
         this.update(this.session(params.sessionId), { sessionUpdate: 'config_option_update', ...result });
         return {};
@@ -219,18 +226,31 @@ export class AcpAgent {
   }
   sessionOptions(session) {
     const options = this.options(session);
-    if (this.protocol === 2) return { configOptions: options,
-      availableCommands: commands.map(command => ({ ...command, type: 'command', input: { type: 'text', ...command.input } })) };
+    if (this.protocol === 2) return { configOptions: options, availableCommands: this.availableCommands(session) };
     const model = options.find(option => option.id === 'model');
     return { configOptions: options, ...(model ? { models: {
-      currentModelId: session.model ?? CURRENT,
-      availableModels: model.options.map(option => ({ modelId: option.value === CURRENT ? CURRENT : option.value.slice(6), name: option.name }))
+      currentModelId: session.model ?? currentModel(session),
+      availableModels: model.options.map(option => ({ modelId: option.value.replace(/^model:/u, ''), name: option.name }))
     } } : {}) };
+  }
+  availableCommands(session) {
+    const providerChoices = session.runtimeId ? [] : [...providers].map(([name, description]) => ({ name, description }));
+    const modelChoices = [{ name: 'current', description: 'Use the provider default' },
+      ...(session.catalog?.models ?? []).map(model => ({ name: model.id, description: model.name }))];
+    return commands.map(command => {
+      const choices = command.name === 'provider' ? providerChoices : modelChoices;
+      return { ...command, ...(this.protocol === 2 ? { type: 'command' } : {}),
+        input: { ...command.input, ...(this.protocol === 2 ? { type: 'text' } : {}), choices } };
+    });
+  }
+  publishOptions(session, update = { configOptions: this.options(session) }) {
+    this.update(session, { sessionUpdate: 'config_option_update', ...update });
+    this.update(session, { sessionUpdate: 'available_commands_update', availableCommands: this.availableCommands(session) });
   }
   afterResponse(method, params, result) {
     if (this.protocol !== 1 || (method !== 'session/new' && method !== 'session/resume' && method !== 'session/load')) return;
     const session = this.sessions.get(result?.sessionId ?? params.sessionId);
-    if (session) this.update(session, { sessionUpdate: 'available_commands_update', availableCommands: commands });
+    if (session) this.update(session, { sessionUpdate: 'available_commands_update', availableCommands: this.availableCommands(session) });
   }
   async listSessions({ cwd, cursor }) {
     if (!this.runtime.sessions) throw failed('Session listing requires an updated OneCode runtime');
@@ -245,7 +265,7 @@ export class AcpAgent {
     if (session.active !== activeCommand || session.configuring || session.blocked) throw failed('Session is busy or unresolved');
     if (typeof value !== 'string' || !this.runtime.catalog) throw invalid('Invalid configuration value');
     const provider = configId === 'provider' ? value : session.provider;
-    if (!providers.has(provider)) throw invalid('Unknown provider');
+    if (!providers.has(provider)) throw invalid('Unknown provider. Use /provider to see valid commands.');
     if (provider !== session.provider && session.runtimeId) throw invalid('Open a new session to change the provider');
     session.configuring = true;
     try {
@@ -264,7 +284,8 @@ export class AcpAgent {
         session.reasoningEffort = null;
       }
     } else if (configId === 'model') {
-      if (value !== CURRENT && !selected) throw invalid('Model unavailable in the current provider catalog');
+      if (value !== CURRENT && value !== currentModel(session) && !selected)
+        throw invalid('Model unavailable for ' + providers.get(session.provider));
       session.model = selected?.id ?? null;
       session.reasoningEffort = null;
     } else if (configId === 'reasoning') {
@@ -277,23 +298,28 @@ export class AcpAgent {
   async runCommand(session, task, command) {
     const [, name, argument = ''] = command;
     const isProvider = name === 'provider';
-    const labels = isProvider ? [...providers].map(([id, name]) => id + ' — ' + name)
-      : (session.catalog?.models ?? []).map(model => model.id + ' — ' + model.name);
+    const choices = isProvider ? [...providers].map(([id, label]) => ({ id, label })) : session.catalog?.models ?? [];
+    const selected = choices.find(choice => (isProvider ? argument.toLowerCase() : argument) === choice.id ||
+      argument.toLowerCase() === (choice.id + ' — ' + (choice.label ?? choice.name)).toLowerCase());
+    if (task.cancelRequested) return { stopReason: 'cancelled' };
+    let options;
+    if (argument) {
+      const value = isProvider ? selected?.id ?? argument.toLowerCase() :
+        argument === 'current' ? currentModel(session) : 'model:' + (selected?.id ?? argument);
+      options = await this.setConfig({ sessionId: session.id, configId: name, value }, task);
+    } else if (!isProvider && this.runtime.catalog) session.catalog = await this.runtime.catalog(session.provider);
     if (task.cancelRequested) return { stopReason: 'cancelled' };
     task.accept(randomUUID());
-    if (argument) {
-      const value = isProvider ? argument.toLowerCase() : argument === 'current' ? CURRENT : 'model:' + argument;
-      const update = await this.setConfig({ sessionId: session.id, configId: name, value }, task);
-      this.update(session, { sessionUpdate: 'config_option_update', ...update });
-    }
-    if (task.cancelRequested) return { stopReason: 'cancelled' };
-    const current = isProvider ? providers.get(session.provider) :
-      session.catalog?.models.find(model => model.id === session.model)?.name ??
-      session.catalog?.defaultModelLabel ?? 'Current model';
-    const choices = isProvider && session.runtimeId ? '\nOpen a new session to change the provider.' :
-      labels.length ? '\n' + labels.join('\n') : '\nNo additional models are available in OneCode yet.';
+    if (options || !isProvider) this.publishOptions(session, options);
+    const provider = providers.get(session.provider);
+    const current = isProvider ? 'Provider: ' + provider :
+      'Model: ' + (session.catalog?.models.find(model => model.id === session.model)?.name ?? provider + ' default');
+    const entries = isProvider ? choices : session.catalog?.models ?? [];
+    const list = isProvider && session.runtimeId ? '\nOpen a new session to change the provider.' :
+      entries.length ? '\n' + entries.slice(0, 100).map(choice => '/' + name + ' ' + choice.id).join('\n') :
+        '\nOneCode has not detected selectable ' + provider + ' models yet.';
     this.update(session, { sessionUpdate: 'agent_message_chunk', messageId: randomUUID(),
-      content: { type: 'text', text: current + (!argument ? choices : '') } });
+      content: { type: 'text', text: current + (!argument ? list : '') } });
     return { stopReason: 'end_turn' };
   }
   session(id) {
@@ -412,7 +438,7 @@ export class AcpAgent {
       session.active = null;
       if (acceptedId) this.update(session, { sessionUpdate: 'state_update', state: 'idle',
         stopReason: outcome?.stopReason ?? 'error', ...(acceptedFailure ? { error: {
-          code: -32000, message: acceptedFailure instanceof RpcError || acceptedFailure?.name === 'RuntimeError' ?
+          code: acceptedFailure instanceof RpcError ? acceptedFailure.code : -32603, message: acceptedFailure instanceof RpcError || acceptedFailure?.name === 'RuntimeError' ?
             acceptedFailure.message : 'OneCode could not complete the provider turn'
         } } : {}) });
       done();
@@ -498,7 +524,7 @@ export class AcpAgent {
         task.accept(row.messageId);
         if (!session.runtimeId) {
           session.runtimeId = expectedId;
-          this.update(session, { sessionUpdate: 'config_option_update', configOptions: this.options(session) });
+          this.publishOptions(session);
         }
       }
       if (page.turnId) {

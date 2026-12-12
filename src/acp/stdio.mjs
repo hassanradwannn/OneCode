@@ -46,7 +46,7 @@ export function serveStdio(agent, input = process.stdin, output = process.stdout
     } catch (e) {
       if (hasId && !responded) {
         pending.delete(request.id);
-        error(request.id, e instanceof RpcError ? e.code : -32000,
+        error(request.id, e instanceof RpcError ? e.code : -32603,
           e instanceof RpcError || e?.name === 'RuntimeError' ? e.message : 'OneCode runtime request failed');
       }
     }
