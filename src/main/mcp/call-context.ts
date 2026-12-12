@@ -16,6 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AssetRef, FileChange, RunningToolActivity, ToolOutcome } from '../../shared/session.js';
 import type { OutputPublication, ProcessCompletion } from '../codex/unified-exec.js';
 import type { LocalBindingEvidence } from '../session/local-binding.js';
+import type { Root } from '../../shared/types.js';
 import type { ApiWebObserver } from '../api/web-preview.js';
 
 export interface CallEvidence {
@@ -108,6 +109,8 @@ export interface CallContext {
   /** In-process harness check, inherited by children; never accepted from a model or HTTP. */
   localApiCurrent?: () => Promise<boolean>;
   localApiWeb?: ApiWebObserver;
+  /** Short-lived workspace projection obtained by the dispatcher from the exact ACP input. */
+  acpWorkspaceRoot?: Root;
   /**
    * Set by the tool guard, which is the only code that can tell a refusal apart from
    * a genuine failure — both come back to the model as an error result.

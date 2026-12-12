@@ -5,7 +5,7 @@ import { rawPromises as fs } from './rawfs.js';
 import { readDurable, writeDurableNow } from './durable.js';
 import { getConfig } from './config.js';
 import { isContained, nativePathIdentity, resolvePath, toVirtualPath } from './sandbox.js';
-import { bindSessionProject, findSessionByConversation, getSession, indexedSessions, moveSessionProject } from './session/store.js';
+import { bindSessionProject, findSessionByConversation, getSession, indexedSessions, moveSessionProject, sessionsRoot } from './session/store.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import type { SessionSummary } from '../shared/session.js';
 import { CHATGPT_PROJECT_ID, MAX_RELATED_FOLDERS, PROJECT_COLORS, type ChatgptProjectLink, type LocalProject, type ProjectColor, type RelatedFolderChoice } from '../shared/projects.js';
@@ -26,9 +26,10 @@ const projectSchema = z.object({
   color: z.enum(PROJECT_COLORS).optional(),
   createdAt: z.number().finite().nonnegative(), ungrouped: z.boolean().optional(),
   chatgpt: chatgptSchema.optional(),
-  relatedFolders: z.array(z.string().min(1).max(32768)).max(MAX_RELATED_FOLDERS).optional()
+  relatedFolders: z.array(z.string().min(1).max(32768)).max(MAX_RELATED_FOLDERS).optional(),
+  ideWorkspace: z.object({ device: z.string().regex(/^\d+$/u), inode: z.string().regex(/^\d+$/u) }).strict().optional()
 });
-const catalogSchema = z.array(projectSchema).max(200);
+const catalogSchema = z.array(projectSchema).max(712);
 let mutations: Promise<unknown> = Promise.resolve();
 const samePath = (a: string, b: string) => nativePathIdentity(a) === nativePathIdentity(b);
 
@@ -113,14 +114,14 @@ export function addProject(folderPath: string): Promise<LocalProject> {
     const resolved = await resolvePath(getConfig().roots, folderPath);
     if (!(await fs.stat(resolved.real)).isDirectory()) throw new Error('Choose a project folder');
     const projects = await listProjects();
-    const existing = projects.find(project => samePath(project.path, resolved.real));
+    const existing = projects.find(project => !project.ideWorkspace && samePath(project.path, resolved.real));
     if (existing) {
       if (!existing.ungrouped) return existing;
       const { ungrouped: _, ...restored } = existing;
       await writeDurableNow('projects', projects.map(project => project.id === existing.id ? restored : project));
       return restored;
     }
-    if (projects.length >= 200) throw new Error('Project catalog limit reached');
+    if (projects.filter(project => !project.ideWorkspace).length >= 200) throw new Error('Project catalog limit reached');
     // Only a project created here gets a native Gemini Project; an existing or restored one
     // above keeps exactly what it had.
     const project: LocalProject = { id: randomUUID(), name: (path.basename(resolved.real) || resolved.real).slice(0, 160), path: resolved.real, createdAt: Date.now() };
@@ -210,18 +211,61 @@ export function moveChatToProject(sessionId: string, projectId: string | null, e
   mutations = operation.catch(() => undefined);
   return operation;
 }
-export async function projectWorkspace(projectId: string): Promise<{ virtual: string; real: string }> {
+type ProjectWorkspace = { virtual: string; real: string; ideRoot?: Root };
+const IDE_ROOT = 'workspace';
+async function readIdeDirectory(requested: string) {
+  if (!path.isAbsolute(requested)) throw new Error('An absolute IDE workspace path is required');
+  const real = await fs.realpath(requested);
+  const state = sessionsRoot();
+  // A project must not make OneCode's own authority files available to a provider.
+  const profile = state && path.dirname(state);
+  if (profile && (isContained(profile, real) || isContained(real, profile)))
+    throw new Error('The IDE workspace overlaps the private OneCode profile');
+  const stat = await fs.stat(real, { bigint: true });
+  if (!stat.isDirectory()) throw new Error('The IDE workspace is not a directory');
+  return { real, device: stat.dev.toString(), inode: stat.ino.toString() };
+}
+
+/** The authenticated ACP listener can register an exact cwd without adding a global root. */
+export function registerIdeWorkspace(cwd: string): Promise<LocalProject> {
+  const operation = mutations.then(async () => {
+    const folder = await readIdeDirectory(cwd);
+    const projects = await listProjects();
+    const existing = projects.filter(project => samePath(project.path, folder.real));
+    const matching = existing.find(project =>
+      project.ideWorkspace?.device === folder.device && project.ideWorkspace.inode === folder.inode);
+    if (matching) return matching;
+    const desktop = existing.find(project => !project.ideWorkspace);
+    if (desktop && await resolveRelatedFolder(folder.real)) return desktop;
+    if (projects.filter(project => project.ideWorkspace).length >= 512) throw new Error('IDE workspace catalog limit reached');
+    const project: LocalProject = { id: randomUUID(), name: (path.basename(folder.real) || folder.real).slice(0, 160),
+      path: folder.real, createdAt: Date.now(), ungrouped: true,
+      ideWorkspace: { device: folder.device, inode: folder.inode } };
+    await writeDurableNow('projects', [...projects, project]);
+    return project;
+  });
+  mutations = operation.catch(() => undefined);
+  return operation;
+}
+
+export async function projectWorkspace(projectId: string): Promise<ProjectWorkspace> {
   const project = await getProject(projectId);
   if (!project) throw new Error('Project not found');
   return resolveProject(project);
 }
-async function resolveProject(project: LocalProject): Promise<{ virtual: string; real: string }> {
+async function resolveProject(project: LocalProject): Promise<ProjectWorkspace> {
+  if (project.ideWorkspace) {
+    const folder = await readIdeDirectory(project.path);
+    if (!samePath(folder.real, project.path) || folder.device !== project.ideWorkspace.device ||
+        folder.inode !== project.ideWorkspace.inode) throw new Error('The IDE workspace changed or is unavailable');
+    return { virtual: '/' + IDE_ROOT, real: folder.real, ideRoot: { name: IDE_ROOT, path: folder.real } };
+  }
   const resolved = await resolvePath(getConfig().roots, project.path);
   if (!samePath(resolved.real, project.path) || !(await fs.stat(resolved.real)).isDirectory()) throw new Error('Project folder changed or is unavailable');
   return { virtual: resolved.virtual, real: resolved.real };
 }
 /** Null means no project. A broken explicit binding is an error, never permission to guess cwd. */
-export async function getSessionProject(sessionId: string): Promise<{ virtual: string; real: string } | null> {
+export async function getSessionProject(sessionId: string): Promise<ProjectWorkspace | null> {
   const session = await getSession(sessionId);
   if (!session?.projectId) return null;
   const project = await getProject(session.projectId);

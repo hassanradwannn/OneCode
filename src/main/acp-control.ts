@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { rawPromises as fs } from "./rawfs.js";
 import { actionsAllowed } from "./control-actions.js";
 import { RequestError, projectInput, projectReadableEvent, serveRead } from "./control-reads.js";
-import { listProjects, resolveRelatedFolder, getProject } from "./projects.js";
-import { nativePathIdentity, isContained, resolvePath } from "./sandbox.js";
+import { getProject, projectWorkspace, registerIdeWorkspace } from "./projects.js";
+import { isContained, resolvePath } from "./sandbox.js";
 import { listInputs, deliveryProof } from "./session/input.js";
 import { readSessionEvents, readSession } from "./session/read-model.js";
 import { redactSecretText } from "./redaction.js";
@@ -48,12 +48,13 @@ function apiStreamingPrefix(text: string): string {
 // A client-supplied link or directory is never itself a new folder permission.
 async function scopedPath(projectId: string, target: string, directory = false) {
   const project = await getProject(projectId);
-  if (!project || !await resolveRelatedFolder(project.path)) throw new RequestError(403, "workspace_not_approved");
+  if (!project) throw new RequestError(403, "workspace_unavailable");
   const config = getConfig();
   try {
     if (!config.capabilities.read) throw new Error("read disabled");
-    const resolved = await resolvePath(config.roots, target);
-    const folders = [project.path, ...(project.relatedFolders ?? [])];
+    const workspace = await projectWorkspace(projectId);
+    const resolved = await resolvePath(workspace.ideRoot ? [workspace.ideRoot] : config.roots, target);
+    const folders = workspace.ideRoot ? [workspace.real] : [project.path, ...(project.relatedFolders ?? [])];
     if (!folders.some(folder => isContained(folder, resolved.real))) throw new Error("outside project");
     if (directory ? !(await fs.stat(resolved.real)).isDirectory() : !(await fs.stat(resolved.real)).isFile())
       throw new Error("wrong target kind");
@@ -184,12 +185,10 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
   if (route === "/v1/acp/project") {
     const cwd = query(params, "cwd");
     if (!cwd || cwd.length > 32768) throw new RequestError(400, "invalid_query");
-    // An IDE cwd cannot add a root or create a project. Require an exact approved project.
-    const resolved = await resolveRelatedFolder(cwd);
-    if (!resolved) throw new RequestError(403, "workspace_not_approved");
-    const projects = (await listProjects()).filter(p => nativePathIdentity(p.path) === nativePathIdentity(resolved.path));
-    if (projects.length !== 1) throw new RequestError(409, "workspace_project_required");
-    return { projectId: projects[0]!.id };
+    try {
+      const workspace = await registerIdeWorkspace(cwd);
+      return { projectId: workspace.id };
+    } catch { throw new RequestError(403, "workspace_unavailable"); }
   }
   if (!z.string().uuid().safeParse(match![1]).success) throw new RequestError(400, "invalid_input_id");
   const owner = scoped ? await acpInputOwner(match![1]!, clientId) : null;

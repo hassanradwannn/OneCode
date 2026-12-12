@@ -1,6 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
+const knownErrors = new Map([
+  ['workspace_unavailable', 'OneCode could not open the working folder sent by the IDE. Check that it exists and is accessible.'],
+  ['workspace_not_approved', 'This OneCode version requires a registered workspace folder. Update OneCode to open IDE folders directly.'],
+  ['workspace_project_required', 'This OneCode version requires a registered workspace folder. Update OneCode to open IDE folders directly.'],
+  ['reference_not_approved', 'The referenced file or directory is outside the workspace or cannot be read.'],
+  ['acp_disabled', 'Enable ACP in the OneCode profile connected to this IDE.'],
+  ['actions_disabled', 'Enable Local control API and Allow actions in the OneCode profile connected to this IDE.'],
+  ['session_recording_required', 'Enable session recording in the OneCode profile connected to this IDE.'],
+  ['mcp_endpoint_not_authorized', 'Enable the matching connected HTTP server in OneCode Plugins.']
+]);
+
 export class RuntimeError extends Error {
   constructor(message, status, definitive = false) {
     super(message); this.name = 'RuntimeError'; this.status = status; this.definitive = definitive;
@@ -32,7 +43,9 @@ export async function connectRuntime(directory, clientId = '') {
     if (!response.ok) {
       // Never classify timeout/internal errors as proof a mutation did not run.
       const definitive = [400, 401, 403, 404, 405, 413, 415].includes(response.status);
-      throw new RuntimeError('OneCode rejected the request (HTTP ' + response.status + ')', response.status, definitive);
+      const payload = await response.json().catch(() => null);
+      const message = knownErrors.get(payload?.error) ?? 'OneCode rejected the request (HTTP ' + response.status + ')';
+      throw new RuntimeError(message, response.status, definitive);
     }
     try { return await response.json(); }
     catch { throw new RuntimeError('Invalid OneCode response'); }

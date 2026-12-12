@@ -16,6 +16,8 @@ export interface LocalProject {
   /** Optional presentation-only sidebar accent. Never changes workspace or permission semantics. */
   color?: ProjectColor;
   createdAt: number;
+  /** Folder identity recorded from an authenticated IDE opening. Tool authority stays with the exact ACP task. */
+  ideWorkspace?: { device: string; inode: string };
   /** Removed sidebar group; existing conversations and queued work retain their folder. */
   ungrouped?: boolean;
   /** Approved folder paths used as context only. */

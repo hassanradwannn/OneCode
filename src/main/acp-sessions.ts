@@ -2,7 +2,9 @@ import { z } from 'zod';
 import { CHAT_PROVIDERS, chatProviderForStoredConversation } from '../shared/chat-provider.js';
 import { readDurable, writeDurableNow } from './durable.js';
 import { getConfig } from './config.js';
-import { getProject, resolveRelatedFolder } from './projects.js';
+import { getProject, projectWorkspace } from './projects.js';
+import { acpClients } from './acp-clients.js';
+import type { CallContext } from './mcp/call-context.js';
 import { listInputs, deliveryProof, type InputEntry } from './session/input.js';
 import { readSession } from './session/read-model.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
@@ -37,8 +39,33 @@ export function requireAcpEnabled(): void {
 
 export async function requireAcpProject(projectId: string) {
   const project = await getProject(projectId);
-  if (!project || !await resolveRelatedFolder(project.path)) throw new RequestError(403, 'workspace_not_approved');
+  if (!project) throw new RequestError(403, 'workspace_unavailable');
+  try { await projectWorkspace(projectId); }
+  catch { throw new RequestError(403, 'workspace_unavailable'); }
   return project;
+}
+
+/** Local tools borrow the IDE directory only after the original input owns the current turn. */
+export async function acpWorkspaceRootForCall(context: CallContext) {
+  const { sessionId, conversationId, geminiBinding } = context.caller;
+  const proof = geminiBinding?.inputTurn;
+  const turnId = proof?.turnId ?? context.localApiTurnId;
+  if (!sessionId || !conversationId || !turnId || (!proof && !context.localApiCurrent)) return undefined;
+  const config = getConfig();
+  if (!config.controlApi.enabled || !config.controlApi.allowActions || !config.controlApi.acpEnabled || !config.sessions.record)
+    return undefined;
+  const summary = await readSession(sessionId);
+  if (summary?.conversationId !== conversationId || summary.activeTurnId !== turnId || !summary.projectId) return undefined;
+  const owner = (await acpOwners()).find(row => row.id === sessionId && row.projectId === summary.projectId &&
+    row.provider === chatProviderForStoredConversation(conversationId) && (!proof || row.lastInputId === proof.inputId));
+  if (!owner || owner.clientId && !(await acpClients()).some(client => client.id === owner.clientId)) return undefined;
+  const row = (await listInputs()).find(row => row.id === owner.lastInputId);
+  if (!row || row.sessionId !== sessionId || row.conversationId !== conversationId || row.cancelledByUser ||
+      deliveryProof(row) !== 'sent' || !row.historyAnchored || !row.messageId ||
+      summary.timelineTurns?.[turnId]?.questionId !== row.messageId ||
+      proof && (proof.messageId !== row.messageId || proof.historySeq !== row.historySeq))
+    return undefined;
+  return (await projectWorkspace(owner.projectId)).ideRoot;
 }
 
 export async function acpOwner(id: string, clientId?: string): Promise<AcpOwner> {

@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.10': {
+    lead: () => 'Start coding in the folder already open in your IDE.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Use your open IDE workspace', text: () => 'OneCode uses the IDE’s working directory for that task without adding it to global Workspace approvals.' }
+    ]
+  },
   '1.7.9': {
     lead: () => 'Smaller updates for compatible installations and expanded IDE integration.',
     highlights: [

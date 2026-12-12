@@ -105,7 +105,7 @@ async function projectInstructions(scope: PromptScope): Promise<ProjectInstructi
   if (!effectiveCapabilities(getConfig()).read) return directoryOnly;
   const filename = path.join(folder.real, 'AGENTS.md');
   try {
-    const resolved = await resolvePath(getConfig().roots, filename, { allowMissing: true });
+    const resolved = await resolvePath(folder.ideRoot ? [folder.ideRoot] : getConfig().roots, filename, { allowMissing: true });
     // At most four UTF-8 bytes per available UTF-16 code unit, plus one byte to detect overflow.
     // Stream a bounded prefix so even a gigabyte AGENTS.md never becomes a gigabyte allocation.
     const budget = MAX_BROWSER_MESSAGE_CHARS * 4;
@@ -123,7 +123,7 @@ async function projectInstructions(scope: PromptScope): Promise<ProjectInstructi
     if (text.includes('\0')) throw new Error('AGENTS.md must be a UTF-8 text file');
     // Permission/path changes during the asynchronous read cannot publish another folder's text.
     const current = scope.sessionId ? await getSessionProject(scope.sessionId) : await projectWorkspace(scope.projectId!);
-    const checked = await resolvePath(getConfig().roots, filename);
+    const checked = await resolvePath(current?.ideRoot ? [current.ideRoot] : getConfig().roots, filename);
     if (!current || current.real !== folder.real || checked.real !== resolved.real || !effectiveCapabilities(getConfig()).read)
       throw new Error('Project instructions changed location or permission while being read');
     return { directory: current.virtual, text: text.trim() ? text : '', truncated: bytes > budget };

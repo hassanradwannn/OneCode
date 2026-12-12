@@ -1081,6 +1081,15 @@ async function dispatchTracked(
     if (context.caller.geminiBinding && !localBindingIsCurrent(context.caller.geminiBinding)) {
       return Promise.resolve(fail(localBindingRefusal(undefined, context.caller.geminiBinding)));
     }
+    if (context.caller.geminiBinding?.inputTurn || context.localApiTurnId) {
+      try {
+        context.acpWorkspaceRoot = await (await import('../acp-sessions.js')).acpWorkspaceRootForCall(context);
+      } catch { return fail('IDE_WORKSPACE_UNAVAILABLE: the exact workspace could not be resolved. No local tool ran.'); }
+      if (context.localApiCurrent && !await context.localApiCurrent())
+        return fail('API_TURN_NOT_CURRENT: no local tool ran.');
+      if (context.caller.geminiBinding && !localBindingIsCurrent(context.caller.geminiBinding))
+        return fail(localBindingRefusal(undefined, context.caller.geminiBinding));
+    }
     handlerRan = true;
     context.handlerAdmitted = true;
     return run();
@@ -1555,7 +1564,14 @@ export interface SurfaceRegistrar {
   descriptions(): Array<{ name: string; description: string; inputSchema: object }>;
 }
 
-export function createRegistrar(server: McpServer | null, ctx: ToolContext, surface: SurfaceId, observe?: (name: string, config: { description: string; inputSchema: z.ZodType; annotations?: ToolAnnotations }) => void): SurfaceRegistrar {
+export function createRegistrar(server: McpServer | null, baseContext: ToolContext, surface: SurfaceId, observe?: (name: string, config: { description: string; inputSchema: z.ZodType; annotations?: ToolAnnotations }) => void): SurfaceRegistrar {
+  const ctx: ToolContext = {
+    ...baseContext,
+    get roots() {
+      const ideRoot = currentCall()?.acpWorkspaceRoot;
+      return ideRoot ? [ideRoot, ...baseContext.roots.filter(root => root.name === 'skills')] : baseContext.roots;
+    }
+  };
   const caps = ctx.caps;
   const exposedCaps = ctx.exposedCaps ?? caps;
   // These two do not follow a capability checkbox: they are whole features the user
