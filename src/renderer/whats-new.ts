@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.13': {
+    lead: () => 'More reliable ChatGPT steering and OpenIDEA model selection.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Send a ChatGPT Steer', text: () => 'The Companion keeps the unchanged draft eligible to send while it inserts the connector.' },
+      { icon: 'i-steps', title: () => 'Find provider models in OpenIDEA', text: () => 'The model picker labels each choice with its provider and follows /provider changes.' }
+    ]
+  },
   '1.7.12': {
     lead: () => 'More reliable ChatGPT steering and IDE model selection.',
     highlights: [

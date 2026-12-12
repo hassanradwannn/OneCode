@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.13] — 2026-12-13
+
+Keep OpenIDEA's model picker usable after a provider switch by advertising provider-qualified model choices in its discovery catalog. Includes the ChatGPT Steer fix. See [1.7.13 notes](docs/release-notes/v1.7.13.md).
+
 ## [1.7.12] — 2026-12-13
 
 Keep ChatGPT Steer authorized when the Companion adds its connector token through the native editor, including when the editor redraws before Send. Includes the ACP picker correction from the v1.7.11 candidate. See [1.7.12 notes](docs/release-notes/v1.7.12.md).

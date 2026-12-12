@@ -22,7 +22,8 @@ const toolKinds = new Map([['read', 'read'], ['search', 'search'], ['edit', 'edi
 const planStatuses = new Set(['pending', 'in_progress', 'completed']);
 const CURRENT = '__onecode_current__';
 const optionNames = ['provider', 'model', 'reasoning'];
-const currentModel = session => 'current:' + session.provider;
+const currentModel = provider => 'current:' + provider;
+const modelValue = (session, provider, id) => 'model:' + (session.ideCatalog ? provider + ':' : '') + id;
 const optionId = (session, name) => session.optionEpochs[name] ? name + ':' + session.optionEpochs[name] : name;
 
 // IDEs may reapply a saved selection when the new option list arrives. Retire
@@ -40,11 +41,14 @@ function configOptions(session) {
   if (!catalog) return options;
   const models = catalog.models;
   const model = models.find(m => m.id === session.model);
+  const catalogs = session.ideCatalog && !session.runtimeId ? session.ideCatalog : new Map([[session.provider, catalog]]);
+  const choices = [...catalogs].flatMap(([id, list]) => {
+    const label = providers.get(id);
+    return [{ value: currentModel(id), name: id === 'ollama' ? 'Select an Ollama model' : label + ' default' },
+      ...list.models.map(m => ({ value: modelValue(session, id, m.id), name: session.ideCatalog ? label + ' · ' + m.name : m.name }))];
+  });
   options.push({ id: optionId(session, 'model'), name: 'Model', type: 'select', category: 'model',
-    currentValue: model ? 'model:' + model.id : currentModel(session),
-    options: [{ value: currentModel(session), name: session.provider === 'ollama' ? 'Select an Ollama model' :
-      providers.get(session.provider) + ' default' },
-      ...models.map(m => ({ value: 'model:' + m.id, name: m.name }))] });
+    currentValue: model ? modelValue(session, session.provider, model.id) : currentModel(session.provider), options: choices });
   if (model?.efforts?.length) options.push({ id: optionId(session, 'reasoning'), name: 'Reasoning effort', type: 'select',
     category: 'thought_level', currentValue: session.reasoningEffort ?? CURRENT,
     options: [{ value: CURRENT, name: catalog.defaultEffortLabel || 'Current effort' },
@@ -98,6 +102,7 @@ export class AcpAgent {
           typeof params.info.name === 'string' && typeof params.info.version === 'string') {
         this.protocol = 2;
         // OpenIDEA 0.1.x flattens whole-message replacements into appended chunks.
+        this.openIdeaCatalog = /^openidea$/i.test(params.info.name) && /^0\.1\./.test(params.info.version);
         this.replaceBrowserText = !/openidea/i.test(params.info.name) || !/^0\.1\./.test(params.info.version);
         return { protocolVersion: 2, info, capabilities: { session: {
           prompt: { image: {}, embeddedContext: {} }, ...(this.runtime.mcp ? { mcp: { http: {} } } : {})
@@ -189,8 +194,18 @@ export class AcpAgent {
   }
   async openSession(id, cwd, projectId, provider, runtimeId) {
     const catalog = this.runtime.catalog ? await this.runtime.catalog(provider) : null;
+    // OpenIDEA 0.1 uses a catalog read from a separate session to render every
+    // task's model menu. Give that catalog the same provider-qualified choices.
+    const ideCatalog = this.openIdeaCatalog && catalog ? new Map([[provider, catalog]]) : null;
+    if (ideCatalog && !runtimeId) {
+      const others = [...providers.keys()].filter(id => id !== provider);
+      const results = await Promise.allSettled(others.map(id => this.runtime.catalog(id)));
+      for (const [index, result] of results.entries()) {
+        if (result.status === 'fulfilled') ideCatalog.set(others[index], result.value);
+      }
+    }
     if (this.closed || this.sessions.size >= 32 || this.sessions.has(id)) throw failed('Connection closed or too many ACP sessions');
-    const session = { id, cwd, projectId, provider, runtimeId, catalog, optionEpochs: {},
+    const session = { id, cwd, projectId, provider, runtimeId, catalog, ideCatalog, optionEpochs: {},
       active: null, held: [], openingId: id, configuring: false, blocked: false, model: null, reasoningEffort: null };
     this.sessions.set(id, session);
     return session;
@@ -235,7 +250,7 @@ export class AcpAgent {
     if (this.protocol === 2) return { configOptions: options, availableCommands: this.availableCommands(session) };
     const model = options.find(option => option.category === 'model');
     return { configOptions: options, ...(model ? { models: {
-      currentModelId: session.model ?? currentModel(session),
+      currentModelId: session.model ?? currentModel(session.provider),
       availableModels: model.options.map(option => ({ modelId: option.value.replace(/^model:/u, ''), name: option.name }))
     } } : {}) };
   }
@@ -275,7 +290,9 @@ export class AcpAgent {
       throw invalid('Unknown configuration option');
     if (configId !== optionId(session, name)) return { configOptions: this.options(session) };
     if (session.active !== activeCommand || session.configuring || session.blocked) throw failed('Session is busy or unresolved');
-    const provider = name === 'provider' ? value : session.provider;
+    const modelProvider = name === 'model' && session.ideCatalog
+      ? /^(?:model|current):([a-z]+)(?::|$)/u.exec(value)?.[1] : null;
+    const provider = name === 'provider' ? value : modelProvider ?? session.provider;
     if (!providers.has(provider)) throw invalid('Unknown provider. Use /provider to see valid commands.');
     if (provider !== session.provider && session.runtimeId) throw invalid('Open a new session to change the provider');
     session.configuring = true;
@@ -289,29 +306,30 @@ export class AcpAgent {
     } finally { session.configuring = false; }
   }
   applyConfig(session, name, value, provider, catalog, fromCommand) {
-    const selected = catalog.models.find(m => 'model:' + m.id === value);
-    if (name === 'provider') {
-      if (session.provider !== provider) {
-        session.provider = provider;
-        session.model = null;
-        session.reasoningEffort = null;
-        renewOptionIds(session, optionNames);
-      }
-    } else if (name === 'model') {
-      if (value !== CURRENT && value !== currentModel(session) && !selected)
+    const selected = catalog.models.find(m => modelValue(session, provider, m.id) === value);
+    if (name === 'model') {
+      if (value !== CURRENT && value !== currentModel(provider) && !selected)
         throw invalid('Model unavailable for ' + providers.get(session.provider));
-      const model = selected?.id ?? null;
-      if (model !== session.model) {
-        session.model = model;
-        session.reasoningEffort = null;
-        renewOptionIds(session, fromCommand ? ['model', 'reasoning'] : ['reasoning']);
-      }
     } else if (name === 'reasoning') {
       const model = catalog.models.find(m => m.id === session.model);
       if (!model || value !== CURRENT && !model.efforts.some(e => e.id === value)) throw invalid('Reasoning effort unavailable for this model');
       session.reasoningEffort = value === CURRENT ? null : value;
-    } else throw invalid('Unknown configuration option');
+    }
+    if (session.provider !== provider) {
+      session.provider = provider;
+      session.model = selected?.id ?? null;
+      session.reasoningEffort = null;
+      renewOptionIds(session, optionNames);
+    } else if (name === 'model' && (selected?.id ?? null) !== session.model) {
+      session.model = selected?.id ?? null;
+      session.reasoningEffort = null;
+      renewOptionIds(session, fromCommand ? ['model', 'reasoning'] : ['reasoning']);
+    }
+    this.updateCatalog(session, catalog);
+  }
+  updateCatalog(session, catalog) {
     session.catalog = catalog;
+    session.ideCatalog?.set(session.provider, catalog);
   }
   async runCommand(session, task, command) {
     const [, name, argument = ''] = command;
@@ -323,9 +341,9 @@ export class AcpAgent {
     let options;
     if (argument) {
       const value = isProvider ? selected?.id ?? argument.toLowerCase() :
-        argument === 'current' ? currentModel(session) : 'model:' + (selected?.id ?? argument);
+        argument === 'current' ? currentModel(session.provider) : modelValue(session, session.provider, selected?.id ?? argument);
       options = await this.setConfig({ sessionId: session.id, configId: optionId(session, name), value }, task);
-    } else if (!isProvider && this.runtime.catalog) session.catalog = await this.runtime.catalog(session.provider);
+    } else if (!isProvider && this.runtime.catalog) this.updateCatalog(session, await this.runtime.catalog(session.provider));
     if (task.cancelRequested) return { stopReason: 'cancelled' };
     task.accept(randomUUID());
     if (options || !isProvider) this.publishOptions(session, options);
