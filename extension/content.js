@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 177;
+  const RECORDER_VERSION = 178;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -3739,8 +3739,10 @@
       // claiming server-side cancellation; later exact work can disprove it.
       if (stopRequestedAt) quietOutcome = { outcome: 'stopped' };
       let result = quietOutcome || endOutcome(quietTurn || turn);
-      if (CLF_DOM.provider !== 'chatgpt' && result.outcome === 'completed' &&
-          endOutcome(quietTurn || turn).outcome !== 'completed') {
+      // Completion observed during the quiet window is provisional. ChatGPT's
+      // Fiber helper can come online during that window and invalidate a DOM-only
+      // verdict. A stale verdict would close the turn while its tools are still due.
+      if (result.outcome === 'completed' && freshOutcome.outcome !== 'completed') {
         quietOutcome = result = { outcome: 'unknown' };
       }
       const settled = result.reason === 'thinking_failed' || quietFor >= TURN_SETTLE_MS;
@@ -16101,9 +16103,10 @@
             : fail(t('content_delivery_draft_preserved', 'The composer changed; your draft was preserved'));
         }
         if (CLF_DOM.provider === 'gemini' && CLF_DOM.warmupRecoveryPending?.()) return false;
-        if (CLF_DOM.provider === 'gemini' && !input.recovery && authorizing && !sendAttempted && !receipt) {
+        if ((CLF_DOM.provider === 'gemini' || (CLF_DOM.provider === 'chatgpt' && message.directTurn)) &&
+            !input.recovery && authorizing && !sendAttempted && !receipt) {
           preserveAttachmentDraft = true;
-          return fail('Gemini stopped before OneCode clicked Send. Review the draft in Gemini.', 'send-withdrawn-before-click');
+          return fail(t('content_delivery_draft_preserved', 'The composer changed; your draft was preserved'), 'send-withdrawn-before-click');
         }
         if (!authorizing && !sendAttempted && !receipt && nativeSendRefusal === 'attachment-upload-unconfirmed') return uploadUnconfirmed();
         if (!sendAttempted && uploadedModelSelection && modelFailure)

@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.2] — 2026-12-12
+
+Keep ChatGPT attachments and Steer drafts through composer redraws, report a confirmed pre-click refusal promptly, and preserve task authorization through interim replies. See [1.7.2 notes](docs/release-notes/v1.7.2.md).
+
 ## [1.7.1] — 2026-12-12
 
 Recover Compact & Resume from the exact completed browser reply and make manual API compaction cancellable. Verify native connector identity against the configured connector surface. See [1.7.1 notes](docs/release-notes/v1.7.1.md).

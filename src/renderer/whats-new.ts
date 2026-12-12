@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.2': {
+    lead: () => 'More reliable sending and local tool access in ChatGPT.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Keep drafts through composer redraws', text: () => 'Confirm attachments and send follow-ups when ChatGPT redraws the editor or its Send button.' },
+      { icon: 'i-pulse', title: () => 'Keep tools available during a reply', text: () => 'Discard an early completion when ChatGPT shows that the reply is still in progress.' }
+    ]
+  },
   '1.7.1': {
     lead: () => 'More reliable Compact & Resume in browser and API chats.',
     highlights: [

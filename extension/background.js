@@ -5327,7 +5327,8 @@ const HANDLERS = {
     }
     if (message.fail === true && message.detail === 'send-withdrawn-before-click') {
       const held = inputOpenings[id];
-      if (providerForUrl(tab.url) !== 'gemini' || tab.pendingUrl || !ownsDocument(source) ||
+      const provider = providerForUrl(tab.url);
+      if (!(provider === 'gemini' || (provider === 'chatgpt' && conversationId)) || tab.pendingUrl || !ownsDocument(source) ||
           (!conversationId && (held?.inputOwner !== owner || held.inputDocumentId !== source.documentId ||
             !await currentGeminiDocument(source, null, id))))
         return { ok: false, error: 'stale_send_receipt' };
@@ -6561,7 +6562,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 177;
+const PAGE_RECORDER_VERSION = 178;
 
 let deferredRecoveryWork = null;
 

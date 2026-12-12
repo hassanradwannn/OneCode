@@ -886,10 +886,13 @@ var CLF_DOM = (() => {
        * it: no trusted edit, no attachment on either side, the same compact text. Callers allow
        * this only before Send authorization, where a fresh press cannot deliver twice.
        */
-      rebind() {
+      rebind(uploadHost = null) {
         if (rebound || touched || files.length || !stillCurrent() || same()) return false;
         const next = composer(), nextHost = composerBox() || composerActions()?.host;
-        if (!next?.isConnected || next === box || promptWithoutMentions(next) !== insertedText || hasComposerAttachments()) return false;
+        if (!next?.isConnected || next === box || promptWithoutMentions(next) !== insertedText) return false;
+        // An in-flight upload can replace the editor while leaving its form and
+        // attachment picker in place. The original form still observes trusted edits.
+        if (uploadHost ? box?.isConnected || host !== uploadHost || nextHost !== uploadHost : hasComposerAttachments()) return false;
         for (const name of events) host?.removeEventListener(name, changed, true);
         box = next; host = nextHost; rebound = true;
         for (const name of events) host?.addEventListener(name, changed, true);
@@ -2705,6 +2708,8 @@ var CLF_DOM = (() => {
         let done = false;
         let attempted = false;
         let authorizing = false;
+        const steerForm = whileGenerating && beforeSend && initialDraft ? box.closest('form') : null;
+        let pendingSteerClick = null;
         let observer = null;
         let timer = null;
         let unsubscribeEvidence = null;
@@ -2815,6 +2820,7 @@ var CLF_DOM = (() => {
             return;
           }
           if (mentioning) return settleMention();
+          if (pendingSteerClick) return pendingSteerClick();
           // React can enable/mount Send after accepting our editor input. Observe that
           // readiness through this same bounded operation; neither a guessed Enter nor
           // an unrelated Stop/composer-clear is evidence that this draft was submitted.
@@ -2841,14 +2847,20 @@ var CLF_DOM = (() => {
           if (authorizing) return;
           const click = (resumed = false) => {
             if (done) return;
-            // After our own mention the editor may have drawn its Send control again.
-            const control = resumed ? sendButton() : button;
             // Authorization can await the app. The exact editor, text and native control
-            // must still be the ones it authorized; a late answer cannot revive this send.
+            // must still agree. An app-owned Steer can retain that draft through
+            // a redraw of the native Send control in the same form.
+            const control = resumed || steerForm ? sendButton() : button;
             if (!stillCurrent() || conversationId() !== beforeConversation || composer() !== box ||
-                !box.isConnected || draftText() !== (mentionedDraft ?? submitted) || busy() || sendButton() !== control ||
-                !sendButtonEnabled(control) || box.getAttribute('aria-disabled') === 'true' ||
-                box.getAttribute('contenteditable') === 'false') return finish(false, 'send-not-ready');
+                !box.isConnected || draftText() !== (mentionedDraft ?? submitted) || busy() ||
+                (steerForm && (box.closest('form') !== steerForm || !initialDraft.current()))) return finish(false, 'send-not-ready');
+            if (!sendButtonEnabled(control) || sendButton() !== control ||
+                box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') {
+              if (!steerForm) return finish(false, 'send-not-ready');
+              pendingSteerClick = () => click(resumed);
+              return;
+            }
+            pendingSteerClick = null;
             if (mention && !mentionTried) {
               mentionTried = true;
               priorMentions = new Set(box.querySelectorAll('[app-mention-path]'));
@@ -3178,8 +3190,8 @@ var CLF_DOM = (() => {
     if (!current() || hasComposerAttachments()) return refuse('upload-draft-unavailable');
     // The current shell uses React-generated ids. Elect by the native upload kind
     // inside this exact composer's form; a second matching input is ambiguous.
-    const host = composerBox();
-    const candidates = [...(host?.querySelectorAll('input[type="file"]') || [])].filter(node =>
+    const uploadHost = composerBox();
+    const candidates = [...(uploadHost?.querySelectorAll('input[type="file"]') || [])].filter(node =>
       !node.disabled && (files.length ? !node.accept : node.accept === 'image/*'));
     const input = candidates.length === 1 ? candidates[0] : null;
     if (!input) return refuse(candidates.length > 1 ? 'upload-input-ambiguous' : 'upload-input-unavailable');
@@ -3218,10 +3230,12 @@ var CLF_DOM = (() => {
         reject(current() ? 'upload-timeout' : 'upload-owner-changed');
       };
       const check = () => {
-        if (!current()) return reject('upload-owner-changed');
+        if (!stillCurrent() || !uploadHost.isConnected) return reject('upload-owner-changed');
         if (performance.now() >= deadline) return expired();
         const host = composerBox() || composerActions()?.host;
-        if (!host) return;
+        if (!host && !composer()) return;
+        if (host !== uploadHost || (draft?.textCurrent?.() === false && !draft.rebind?.(uploadHost)))
+          return reject('upload-owner-changed');
         if (uploadAlerts().some(([node, notice]) => priorAlerts.get(node) !== notice)) return reject('native-upload-error');
         // ChatGPT's remove control names the complete filename. Each requested image
         // needs its own new tile; a substring or an old same-name tile is no upload ACK.
