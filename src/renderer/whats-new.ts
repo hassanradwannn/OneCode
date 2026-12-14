@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.18': {
+    lead: () => 'More reliable delivery for ChatGPT messages with attachments.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Send using the connected Core', text: () => 'OneCode uses the connector enabled in ChatGPT Setup without reopening its picker for every message.' },
+      { icon: 'i-file-text', title: () => 'Preserve the uploaded draft through a redraw', text: () => 'OneCode verifies the files and model before Send and reports when the draft stays unsent.' }
+    ]
+  },
   '1.7.17': {
     lead: () => 'More reliable ChatGPT image and file uploads.',
     highlights: [

@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.18] — 2026-12-14
+
+Send ChatGPT attachments without a per-message Core lookup and keep the authorized draft through a Send control redraw. See [1.7.18 notes](docs/release-notes/v1.7.18.md).
+
 ## [1.7.17] — 2026-12-14
 
 Keep ChatGPT uploads moving through editor focus, caret navigation and attachment redraws. Show image dimensions in the desktop composer. See [1.7.17 notes](docs/release-notes/v1.7.17.md).
