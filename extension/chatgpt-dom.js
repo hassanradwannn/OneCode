@@ -852,7 +852,8 @@ var CLF_DOM = (() => {
           (composerBox() || composerActions()?.host)?.contains(event.target))) touched = true;
     };
     for (const name of events) document.addEventListener(name, changed, true);
-    const ownsEditor = () => !touched && composer() === box && box?.isConnected && promptWithoutMentions(box) === insertedText;
+    const ownsEditor = () => !touched && composer() === box && box?.isConnected &&
+      (box.closest('form') || box.parentElement) === host && promptWithoutMentions(box) === insertedText;
     const same = () => stillCurrent() && ownsEditor();
     const ownsAttachments = (ownsText = same) => {
       if (!ownsText() || !host) return false;
@@ -897,6 +898,21 @@ var CLF_DOM = (() => {
     };
     return {
       textCurrent: same,
+      observeUpload(nextHost, retainsUpload) {
+        if (touched || !stillCurrent()) return false;
+        // The native composer can temporarily disappear or mount before restoring its text.
+        // Keep the original deadline and only adopt a successor with the exact staged draft.
+        if (!nextHost) return null;
+        const next = composer();
+        if (next === box && nextHost === host) return same();
+        if (rebound || files.length || (next !== box && renderedComposerNode(box))) return false;
+        if (nextHost !== host && (renderedComposerNode(host) || !retainsUpload)) return false;
+        const nextText = promptWithoutMentions(next);
+        if (!nextText && insertedText) return null;
+        if (nextText !== insertedText) return false;
+        box = next; host = nextHost; rebound = true;
+        return true;
+      },
       rebindBeforeSend,
       addAppMention(mention) {
         if (!ownsAttachments()) return false;
@@ -918,13 +934,10 @@ var CLF_DOM = (() => {
        * it: no trusted edit, no attachment on either side, the same compact text. Callers allow
        * this only before Send authorization, where a fresh press cannot deliver twice.
        */
-      rebind(uploadHost = null) {
+      rebind() {
         if (rebound || touched || files.length || !stillCurrent() || same()) return false;
         const next = composer(), nextHost = composerBox() || composerActions()?.host;
-        if (!next?.isConnected || next === box || promptWithoutMentions(next) !== insertedText) return false;
-        // An in-flight upload can replace the editor while leaving its form and
-        // attachment picker in place. The original form still observes trusted edits.
-        if (uploadHost ? box?.isConnected || host !== uploadHost || nextHost !== uploadHost : hasComposerAttachments()) return false;
+        if (!next?.isConnected || next === box || promptWithoutMentions(next) !== insertedText || hasComposerAttachments()) return false;
         box = next; host = nextHost; rebound = true;
         return same();
       },
@@ -3240,7 +3253,7 @@ var CLF_DOM = (() => {
       !node.disabled && (files.length ? !node.accept : node.accept === 'image/*'));
     const input = candidates.length === 1 ? candidates[0] : null;
     if (!input) return refuse(candidates.length > 1 ? 'upload-input-ambiguous' : 'upload-input-unavailable');
-    const priorTiles = new Set((composerBox() || composerActions()?.host)?.querySelectorAll('button[aria-label]') || []);
+    const priorTiles = new Set(uploadHost.querySelectorAll('button[aria-label]'));
     const uploadAlerts = () => [...document.querySelectorAll('[role="alert"]')].filter(node => displayed(node) &&
       !node.closest(OWN_SURFACES)).map(node => [node, (node.textContent || '').trim()]).filter(([, notice]) =>
       notice.length <= 500 && /\b(?:files?|attachments?|uploads?|images?)\b/i.test(notice) &&
@@ -3272,16 +3285,24 @@ var CLF_DOM = (() => {
       const finish = (ok) => { observer?.disconnect(); clearTimeout(timer); clearInterval(poll); resolve(ok); };
       const reject = reason => { explain?.(reason); finish(false); };
       const expired = () => {
-        reject(current() ? 'upload-timeout' : 'upload-owner-changed');
+        reject(stillCurrent() ? 'upload-timeout' : 'upload-owner-changed');
       };
       const check = () => {
-        if (!stillCurrent() || !uploadHost.isConnected) return reject('upload-owner-changed');
+        if (!stillCurrent()) return reject('upload-owner-changed');
         if (performance.now() >= deadline) return expired();
-        const host = composerBox() || composerActions()?.host;
-        if (!host && !composer()) return;
-        if (host !== uploadHost || (draft?.textCurrent?.() === false && !draft.rebind?.(uploadHost)))
-          return reject('upload-owner-changed');
         if (uploadAlerts().some(([node, notice]) => priorAlerts.get(node) !== notice)) return reject('native-upload-error');
+        const host = composerBox();
+        // Across a form replacement, require a surviving node from this upload.
+        // The native input or an already matched tile supplies that continuity.
+        const retainsUpload = host && (host.contains(input) || ownedTiles?.some(tile => host.contains(tile)));
+        if (draft) {
+          const owner = draft.observeUpload(host, retainsUpload);
+          if (owner === false) return reject('upload-owner-changed');
+          if (owner === null) return;
+        } else {
+          if (!uploadHost.isConnected || (host && host !== uploadHost)) return reject('upload-owner-changed');
+          if (!host) return;
+        }
         // ChatGPT's remove control names the complete filename. Each requested image
         // needs its own new tile; a substring or an old same-name tile is no upload ACK.
         const tiles = [...host.querySelectorAll('button[aria-label]')].filter((button) => !priorTiles.has(button) && composerFileName(button));

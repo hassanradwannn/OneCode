@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.14] — 2026-12-14
+
+Verify ChatGPT attachments when the composer redraws during an upload. See [1.7.14 notes](docs/release-notes/v1.7.14.md).
+
 ## [1.7.13] — 2026-12-13
 
 Keep OpenIDEA's model picker usable after a provider switch by advertising provider-qualified model choices in its discovery catalog. Includes the ChatGPT Steer fix. See [1.7.13 notes](docs/release-notes/v1.7.13.md).
