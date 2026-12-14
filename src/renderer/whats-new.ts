@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.17': {
+    lead: () => 'More reliable ChatGPT image and file uploads.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Keep uploads moving through composer changes', text: () => 'Focusing the editor, moving the caret, or waiting for a redrawn attachment preview keeps the original upload in progress.' },
+      { icon: 'i-file-text', title: () => 'Check image dimensions before sending', text: () => 'The desktop composer shows the full preview and dimensions for newly attached images.' }
+    ]
+  },
   '1.7.16': {
     lead: () => 'More reliable ChatGPT attachment verification.',
     highlights: [
