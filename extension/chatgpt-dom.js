@@ -899,18 +899,20 @@ var CLF_DOM = (() => {
     return {
       textCurrent: same,
       observeUpload(nextHost, retainsUpload) {
-        if (touched || !stillCurrent()) return false;
-        // The native composer can temporarily disappear or mount before restoring its text.
-        // Keep the original deadline and only adopt a successor with the exact staged draft.
+        if (touched) return 'upload-draft-edited';
+        if (!stillCurrent()) return 'upload-target-changed';
         if (!nextHost) return null;
         const next = composer();
-        if (next === box && nextHost === host) return same();
-        if (rebound || files.length || (next !== box && renderedComposerNode(box))) return false;
-        if (nextHost !== host && (renderedComposerNode(host) || !retainsUpload)) return false;
+        if (!next) return null;
+        // The active editor can temporarily clear its text while React hydrates
+        // it. Trusted edits still revoke the lease even if the text comes back.
         const nextText = promptWithoutMentions(next);
         if (!nextText && insertedText) return null;
-        if (nextText !== insertedText) return false;
-        box = next; host = nextHost; rebound = true;
+        if (nextText !== insertedText) return 'upload-draft-text-changed';
+        if (nextHost !== host && !retainsUpload) return 'upload-file-ownership-unproven';
+        // During this one file-input change, the same proven upload can outlast
+        // several redraws. No replacement gains a write or a new upload attempt.
+        if (next !== box || nextHost !== host) { box = next; host = nextHost; rebound = true; }
         return true;
       },
       rebindBeforeSend,
@@ -3020,9 +3022,19 @@ var CLF_DOM = (() => {
     if (host && source) return { host, image, ...source };
   }
 
-  function previewContinues(previous, observed) {
-    return !observed || previous.host === observed.host && (previous.source === observed.source ||
-      previous.image === observed.image && previous.local && !observed.local);
+  function previewContinues(previous, observed, sameUploadBatch = false) {
+    if (!observed) return true;
+    const sameSource = previous.source === observed.source;
+    if (previous.host !== observed.host) return sameUploadBatch && sameSource;
+    return sameSource || previous.image === observed.image && previous.local && !observed.local;
+  }
+
+  function sameUploadPreviewBatch(previous, observed) {
+    if (!previous?.length || observed.length !== previous.length) return false;
+    const priorSources = new Set(previous.map(preview => preview?.source).filter(Boolean));
+    const currentSources = new Set(observed.map(preview => preview?.source).filter(Boolean));
+    return priorSources.size === previous.length && currentSources.size === priorSources.size &&
+      [...currentSources].every(source => priorSources.has(source));
   }
 
   /** Native attachment identity from the composer's exact tile/remove control. */
@@ -3285,27 +3297,29 @@ var CLF_DOM = (() => {
       const finish = (ok) => { observer?.disconnect(); clearTimeout(timer); clearInterval(poll); resolve(ok); };
       const reject = reason => { explain?.(reason); finish(false); };
       const expired = () => {
-        reject(stillCurrent() ? 'upload-timeout' : 'upload-owner-changed');
+        reject(stillCurrent() ? 'upload-timeout' : 'upload-target-changed');
       };
       const check = () => {
-        if (!stillCurrent()) return reject('upload-owner-changed');
+        if (!stillCurrent()) return reject('upload-target-changed');
         if (performance.now() >= deadline) return expired();
         if (uploadAlerts().some(([node, notice]) => priorAlerts.get(node) !== notice)) return reject('native-upload-error');
         const host = composerBox();
-        // Across a form replacement, require a surviving node from this upload.
-        // The native input or an already matched tile supplies that continuity.
-        const retainsUpload = host && (host.contains(input) || ownedTiles?.some(tile => host.contains(tile)));
+        const tiles = host ? [...host.querySelectorAll('button[aria-label]')].filter(button => !priorTiles.has(button) && composerFileName(button)) : [];
+        const nativePreviews = tiles.map(composerPreviewSource);
+        // A replacement form must carry the original input, an already owned
+        // tile, or the complete set of distinct previews from the matched upload.
+        const samePreviewBatch = sameUploadPreviewBatch(ownedPreviews, nativePreviews);
+        const retainsUpload = host && (host.contains(input) || ownedTiles?.some(tile => host.contains(tile)) || samePreviewBatch);
         if (draft) {
           const owner = draft.observeUpload(host, retainsUpload);
-          if (owner === false) return reject('upload-owner-changed');
+          if (typeof owner === 'string') return reject(owner);
           if (owner === null) return;
         } else {
-          if (!uploadHost.isConnected || (host && host !== uploadHost)) return reject('upload-owner-changed');
+          if (!uploadHost.isConnected || (host && host !== uploadHost)) return reject('upload-file-ownership-unproven');
           if (!host) return;
         }
         // ChatGPT's remove control names the complete filename. Each requested image
         // needs its own new tile; a substring or an old same-name tile is no upload ACK.
-        const tiles = [...host.querySelectorAll('button[aria-label]')].filter((button) => !priorTiles.has(button) && composerFileName(button));
         // Every attached file must belong to this input. A newly added user attachment
         // cannot be silently included just because the requested subset finished uploading.
         if (tiles.length > images.length) return reject('unexpected-extra-attachments');
@@ -3313,20 +3327,20 @@ var CLF_DOM = (() => {
         const ready = !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
           (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()));
         const sameTiles = ownedTiles && tiles.every(tile => ownedTiles.includes(tile));
-        const previews = new Map(tiles.map(tile => {
-          const observed = composerPreviewSource(tile);
+        const previews = new Map(tiles.map((tile, index) => {
+          const observed = nativePreviews[index];
           const prior = ownedPreviews?.[ownedTiles.indexOf(tile)];
           return [tile, observed || (composerImagePreview(tile) && prior)];
         }));
         if (ownedPreviews?.some((preview, index) => {
           const observed = previews.get(ownedTiles[index]);
-          return preview && !previewContinues(preview, observed);
+          return preview && !previewContinues(preview, observed, samePreviewBatch);
         })) return reject('attachment-controls-changed');
         const matched = tiles.length === images.length && matchesUploadBatch(uploadedFiles, tiles, previews,
           Boolean(draft || sameTiles), Boolean(draft?.textCurrent), uploadStartedAt);
         if (!ownedTiles && matched) {
           ownedTiles = tiles;
-          ownedPreviews = draft ? tiles.map(composerPreviewSource) : null;
+          ownedPreviews = draft ? nativePreviews : null;
         }
         if (!ownedTiles || !matched) {
           // A ready composer can redraw filenames. Give the complete native
@@ -3341,15 +3355,14 @@ var CLF_DOM = (() => {
         }
         unmatchedSince = null;
         if (!sameTiles && ownedTiles !== tiles) {
-          // React can replace image controls when an upload settles. A unique native
-          // preview in the same attachment container identifies each replaced image.
+          // Each replaced control needs its original unique native preview.
           const replaced = ownedTiles.flatMap((tile, i) => tiles.includes(tile) ? [] : [ownedPreviews?.[i]]);
           const observed = tiles.map(tile => previews.get(tile));
           if (!tiles.every((tile, i) => {
             if (ownedTiles.includes(tile)) return true;
             const preview = observed[i];
             if (!preview || observed.filter(row => row?.source === preview.source).length !== 1) return false;
-            const at = replaced.findIndex(owned => owned?.host === preview.host && owned?.source === preview.source);
+            const at = replaced.findIndex(owned => owned?.source === preview.source && (owned.host === preview.host || samePreviewBatch));
             if (at < 0) return false;
             replaced.splice(at, 1);
             return true;

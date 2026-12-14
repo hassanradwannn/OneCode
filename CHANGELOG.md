@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.16] — 2026-12-14
+
+Keep ChatGPT attachment verification tied to the staged draft and the original upload across repeated composer redraws. See [1.7.16 notes](docs/release-notes/v1.7.16.md).
+
 ## [1.7.15] — 2026-12-14
 
 Keep ChatGPT browser pickup moving when a Companion connection goes stale or another tab is slow. See [1.7.15 notes](docs/release-notes/v1.7.15.md).

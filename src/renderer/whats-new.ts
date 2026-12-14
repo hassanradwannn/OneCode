@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.16': {
+    lead: () => 'More reliable ChatGPT attachment verification.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Keep verifying uploads through redraws', text: () => 'OneCode follows the same staged draft and original upload when ChatGPT rebuilds the editor or attachment previews.' }
+    ]
+  },
   '1.7.15': {
     lead: () => 'More reliable browser pickup for ChatGPT chats.',
     highlights: [
