@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.15] — 2026-12-14
+
+Keep ChatGPT browser pickup moving when a Companion connection goes stale or another tab is slow. See [1.7.15 notes](docs/release-notes/v1.7.15.md).
+
 ## [1.7.14] — 2026-12-14
 
 Verify ChatGPT attachments when the composer redraws during an upload. See [1.7.14 notes](docs/release-notes/v1.7.14.md).

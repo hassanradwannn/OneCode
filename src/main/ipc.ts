@@ -646,7 +646,7 @@ async function pendingOpeningTabReadiness(sessionId: string): Promise<import('..
     row.purpose !== 'decision' && (row.state === 'queued' || row.state === 'browser'));
   return opening ? { phase: 'loading', reason: opening.state === 'browser'
     ? 'Preparing this chat in the browser. Task delivery is not confirmed yet.'
-    : 'This chat is queued to open in the browser.' } : null;
+    : opening.error ?? 'This chat is queued to open in the browser.' } : null;
 }
 /** A chat's own name in the app (#1107): one line, no control characters; null or blank clears it. */
 const sessionNameArg = sessionIdArg.extend({ title: z.string().max(2000).nullable() });

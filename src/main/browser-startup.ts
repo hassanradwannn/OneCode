@@ -1,12 +1,13 @@
 /** One browser startup owner for explicit work and durable recovery. */
 import { randomUUID } from 'node:crypto';
-import { bridgeStatus, browserWakeConnected, revealChatInBrowser, startBridge } from './bridge.js';
+import { bridgeStatus, browserPresent, browserWakeConnected, revealChatInBrowser, startBridge } from './bridge.js';
 import { isPreferredBrowserRunning, openInPreferredBrowser } from './browser.js';
 import { getConfig } from './config.js';
 import { wakeBrowserWork } from './browser-wake.js';
 
 let waking: { lastSeenAt: number | null; selected: string; target: string; foreground: boolean; work: Promise<void>; failed: boolean; finished: boolean; finishedAt: number | null } | null = null;
 const AUTHORED_WAKE_COOLDOWN_MS = 30_000;
+const COMPANION_RESPONSE_MS = 5_000;
 type WakeAuthority = { current(): boolean | Promise<boolean>; authoredInput?: true };
 type WindowLaunch = { port: number; nonce: string; selected: string; target: string; foreground: boolean; expiresAt: number; authority?: WakeAuthority };
 let windowLaunch: WindowLaunch | null = null;
@@ -45,11 +46,32 @@ export async function wakeBrowserUrl(url: string, retry = false, backgroundStart
   authority?: WakeAuthority): Promise<void> {
   await wakeBrowserWindow(url, retry, backgroundStartup, authority);
 }
+
+async function waitForBrowserTraffic(continueWaiting = () => true): Promise<boolean> {
+  const deadline = performance.now() + COMPANION_RESPONSE_MS;
+  while (!browserPresent() && continueWaiting() && performance.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 125));
+  }
+  return browserPresent();
+}
+
 async function wakeBrowserWindow(url: string, retry: boolean, backgroundStartup: boolean, authority?: WakeAuthority, foreground = false): Promise<boolean> {
   if (authority && !await authority.current()) return false;
   const browser = await bridgeStatus();
-  if (browserWakeConnected()) { waking = null; wakeBrowserWork(); return false; }
   const selected = getConfig().ui.chatBrowser ?? 'chrome';
+  const sameBrowser = () => selected === (getConfig().ui.chatBrowser ?? 'chrome');
+  // An idle Companion keeps its wake socket open. A pong is not evidence that
+  // the worker can still read the outbox over HTTP. Give an authored send a
+  // bounded chance to get a reply before using its existing startup authority.
+  const staleWake = authority?.authoredInput === true && browserWakeConnected() && !browserPresent();
+  if (browserWakeConnected()) {
+    wakeBrowserWork();
+    if (!staleWake || await waitForBrowserTraffic(() => sameBrowser() && browserWakeConnected())) {
+      waking = null;
+      return false;
+    }
+    if (!sameBrowser() || !await authority.current()) return false;
+  }
   // The companion can be missing because its protocol is incompatible or MV3 is
   // suspended. Recovery/discovery require process absence. An explicit queued
   // Send may also wake an existing process whose companion cannot hear the work.
@@ -59,8 +81,8 @@ async function wakeBrowserWindow(url: string, retry: boolean, backgroundStartup:
   // the exact recovery meanwhile; a missing socket alone never proves Chrome exited.
   if (authority && !await authority.current()) return false;
   // Both the process probe and durable recovery validation may yield.
-  if (selected !== (getConfig().ui.chatBrowser ?? 'chrome')) return false;
-  if (browserWakeConnected()) { waking = null; wakeBrowserWork(); return false; }
+  if (!sameBrowser()) return false;
+  if (browserWakeConnected() && (!staleWake || browserPresent())) { waking = null; wakeBrowserWork(); return false; }
   if (!absent && !authority?.authoredInput) return false;
   if (waking?.selected === selected && pendingBrowserWindowLaunch(browser.port)) {
     const existing = waking;
@@ -91,6 +113,9 @@ async function wakeBrowserWindow(url: string, retry: boolean, backgroundStartup:
     if (launch || backgroundStartup) await openInPreferredBrowser(destination, { backgroundStartup: true });
     else if (authority?.authoredInput) await openInPreferredBrowser(destination, { separateWindow: true });
     else await openInPreferredBrowser(destination);
+    if (staleWake && !await waitForBrowserTraffic(sameBrowser) && sameBrowser() && await authority.current()) {
+      throw new Error('The Companion did not respond. Reload it in the selected browser, then retry this queued message.');
+    }
   })();
   const attempt = { lastSeenAt: browser.lastSeenAt, selected, target: url, foreground, work, failed: false, finished: false, finishedAt: null as number | null };
   waking = attempt;

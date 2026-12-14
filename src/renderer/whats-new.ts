@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.15': {
+    lead: () => 'More reliable browser pickup for ChatGPT chats.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Open ChatGPT chats promptly', text: () => 'An unrelated browser tab can no longer delay a new ChatGPT chat during the shared rendering check.' },
+      { icon: 'i-retry', title: () => 'Recover from stale Companion connections', text: () => 'OneCode tries to restore pickup and keeps an unsent message queued with a clear retry error if the Companion still cannot answer.' }
+    ]
+  },
   '1.7.14': {
     lead: () => 'More reliable ChatGPT attachment uploads.',
     highlights: [

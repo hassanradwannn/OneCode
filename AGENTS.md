@@ -55,6 +55,8 @@ Goal/Loop/Steer, helper chats, native finals, silent recovery and Compact & Resu
 
 ## Validation and shipping
 
+Every new Stable or Beta app release, including an app-only hotfix, ships its complete base and a compatible application capsule together on the same tag for each published platform. Use a verified older compatible base for the capsule when available. When a native runtime change requires the new base, ship a capsule bound to that runtime. Before publishing, verify that both payloads and their manifests are present in the checksum register.
+
 Normal app releases do not attach the large `OneCode-Native-Sources.tar.gz` archive or its separate checksum. The user explicitly excluded it. Preserve third-party notices and use the existing matching source reference when the native inventory is unchanged. Do not dispatch the native-source publishing workflow for an ordinary app release.
 
 The test suite, Vitest configuration, manual UI test scripts and their fixtures are maintained locally and ignored by Git at the user's request. Preserve those files when changing tracking. `npm test` uses that local suite; public `npm run verify` checks source prerequisites, privacy, notices, TypeScript and the production build without requiring unpublished tests. Public release acceptance documents retain the historical validation scope.

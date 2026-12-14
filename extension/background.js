@@ -1354,12 +1354,15 @@ async function discoverNow(force) {
   const accept = async (candidate, body) => {
     if (!current()) return null;
     if (body.disconnected === true) await latchAppDisconnect();
+    const portChanged = port !== candidate;
     port = candidate;
     portCheckedAt = Date.now();
     portCompatible = compatible(body);
     appVersion = typeof body.version === 'string' ? body.version : null;
     appProtocol = Number.isFinite(Number(body.bridge)) ? Number(body.bridge) : null;
-    await persist();
+    // Revalidating the same endpoint changes only in-memory freshness. A
+    // redundant browser storage write must not hold every authenticated call.
+    if (portChanged) await persist();
     return { port, paired: body.paired === true, compatible: portCompatible, version: appVersion, bridge: appProtocol };
   };
   if (port !== null && !force) {
@@ -2542,7 +2545,7 @@ function desktopInputOffer(input, target) {
     ...(input.steerTurnId ? { steerTurnId: input.steerTurnId } : {}), ...(input.steerNow ? { steerNow: true } : {}),
     ...(input.directTurn ? { directTurn: input.directTurn } : {}), ...(input.lifetime ? { lifetime: input.lifetime } : {}) };
 }
-async function deliverDesktopInputs(inputs, background, reusableConversations = [], activeIds, refreshRendering = async () => {}, existingTabs, snapshotRevision = liveSteerElectionRevision) {
+async function deliverDesktopInputs(inputs, background, reusableConversations = [], activeIds, existingTabs, snapshotRevision = liveSteerElectionRevision) {
   if (!Array.isArray(inputs)) return;
   // A stale app offer must not route an API/unknown transport through Gemini's
   // native fallback. Reject it before querying, electing, reusing or opening tabs.
@@ -2567,9 +2570,8 @@ async function deliverDesktopInputs(inputs, background, reusableConversations = 
   const elect = async (id, record) => {
     elections[id] = record;
     await persistLive();
-    // Native New Chat/reuse needs protection before navigating the old document.
-    // A ready input acquires its own rendering lease in offerDesktopInput.
-    if (record.stage === 'preparing') await refreshRendering();
+    // Reuse and normal offers acquire the exact tab's own rendering lease
+    // before touching its editor. Election never waits for unrelated tabs.
   };
   const matchesInput = (input, tab) => {
     if (!input || !/^[a-f0-9-]{36}$/i.test(input.id)) return false;
@@ -4018,18 +4020,17 @@ async function maintainOnce() {
     steerTabs.some(tab => conversationForTab(tab) === cleanConversationId(input.conversationId)));
   if (earlySteers.length) {
     phase('input-delivery');
-    await deliverDesktopInputs(earlySteers, reply.data.background === true, [], undefined, undefined, steerTabs);
+    await deliverDesktopInputs(earlySteers, reply.data.background === true, [], undefined, steerTabs);
   }
-  const earlyGemini = offeredInputs.filter(input => input?.chatProvider === 'gemini' && !isSteer(input) &&
+  const earlyInputs = offeredInputs.filter(input => ['gemini', 'chatgpt'].includes(input?.chatProvider) && !isSteer(input) &&
     !input.lifetime && !input.warmupRecovery && !input.recovery && !input.silenceTurnId &&
     !repairConversations.has(cleanConversationId(input.conversationId)));
-  if (earlyGemini.length) {
+  if (earlyInputs.length) {
     phase('input-delivery');
-    await deliverDesktopInputs(earlyGemini, reply.data.background === true,
-      Array.isArray(reply.data.reusableConversations) ? reply.data.reusableConversations.filter(id => !repairConversations.has(id)) : [],
-      undefined, refreshRendering);
+    await deliverDesktopInputs(earlyInputs, reply.data.background === true,
+      Array.isArray(reply.data.reusableConversations) ? reply.data.reusableConversations.filter(id => !repairConversations.has(id)) : []);
   }
-  const earlyIds = new Set([...earlySteers, ...earlyGemini].map(input => input.id));
+  const earlyIds = new Set([...earlySteers, ...earlyInputs].map(input => input.id));
   // Reuse the app's current work policy. Old history, pins and tab presence do not qualify.
   phase('render-policy');
   await refreshRendering(observedTabs);
@@ -4075,7 +4076,7 @@ async function maintainOnce() {
   phase('input-delivery');
   await deliverDesktopInputs(inputs, reply.data.background === true,
     Array.isArray(reply.data.reusableConversations) ? reply.data.reusableConversations.filter(id => !repairConversations.has(id)) : [],
-    reply.data.inputOpeningIds, refreshRendering, undefined, snapshotRevision);
+    reply.data.inputOpeningIds, undefined, snapshotRevision);
   // An elected input applies its own rendering policy before preparation or
   // offering. Group-wide lock bookkeeping must not queue its delivery behind
   // unrelated sleeping documents that each need a bounded browser reply.
