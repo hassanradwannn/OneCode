@@ -841,15 +841,29 @@ var CLF_DOM = (() => {
     let composingAppMention = false;
     let files = [];
     let previews = [];
-    const events = ['input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
+    const events = ['beforeinput', 'input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
     // The composer can be replaced before React enables Send. Observe native
     // edits in the replacement as well as the original for this lease's lifetime.
     const changed = event => {
       // Chromium fires a trusted input event synchronously from execCommand.
       // Only this lease's verified connector edit can produce one here.
-      if (composingAppMention && event.type === 'input' && event.target === box) return;
-      if (event.isTrusted && (host?.contains(event.target) ||
-          (composerBox() || composerActions()?.host)?.contains(event.target))) touched = true;
+      if (!event.isTrusted) return;
+      const target = event.target;
+      const currentHost = composerBox() || composerActions()?.host;
+      if (!host?.contains(target) && !currentHost?.contains(target)) return;
+      if (composingAppMention && target === box && (event.type === 'beforeinput' || event.type === 'input')) return;
+      // Focusing the editor, moving the caret, and using navigation keys do
+      // not edit the draft. Still yield to native composer actions before
+      // they can submit, cancel or change a file or a structured chip.
+      if (event.type === 'pointerdown' || event.type === 'keydown') {
+        const action = target.closest?.('button, input[type="file"], select, [role="button"], [role="menuitem"], [role="combobox"]');
+        const editor = composer();
+        const onControl = action && (host?.contains(action) || currentHost?.contains(action)) && !action.contains(editor);
+        const activatesControl = event.type === 'pointerdown' ? event.button === 0 && onControl :
+          !event.isComposing && (event.key === 'Enter' || event.key === 'Escape' || (event.key === ' ' && onControl));
+        if (!activatesControl) return;
+      }
+      touched = true;
     };
     for (const name of events) document.addEventListener(name, changed, true);
     const ownsEditor = () => !touched && composer() === box && box?.isConnected &&
@@ -3293,11 +3307,17 @@ var CLF_DOM = (() => {
       const timeout = 10 * 60_000, deadline = performance.now() + timeout;
       let observer, timer, poll;
       let ownedTiles = null, ownedPreviews = null;
-      let unmatchedSince = null;
+      let unsettled = null;
       const finish = (ok) => { observer?.disconnect(); clearTimeout(timer); clearInterval(poll); resolve(ok); };
       const reject = reason => { explain?.(reason); finish(false); };
       const expired = () => {
-        reject(stillCurrent() ? 'upload-timeout' : 'upload-target-changed');
+        reject(stillCurrent() ? unsettled?.reason || 'upload-timeout' : 'upload-target-changed');
+      };
+      const waitForEvidence = (reason, ready) => {
+        if (!ready) { unsettled = null; return; }
+        const now = performance.now();
+        if (unsettled?.reason !== reason) unsettled = { reason, since: now };
+        else if (now - unsettled.since >= 5000) reject(reason);
       };
       const check = () => {
         if (!stillCurrent()) return reject('upload-target-changed');
@@ -3306,14 +3326,23 @@ var CLF_DOM = (() => {
         const host = composerBox();
         const tiles = host ? [...host.querySelectorAll('button[aria-label]')].filter(button => !priorTiles.has(button) && composerFileName(button)) : [];
         const nativePreviews = tiles.map(composerPreviewSource);
+        const ready = host && !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
+          (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()));
         // A replacement form must carry the original input, an already owned
         // tile, or the complete set of distinct previews from the matched upload.
         const samePreviewBatch = sameUploadPreviewBatch(ownedPreviews, nativePreviews);
         const retainsUpload = host && (host.contains(input) || ownedTiles?.some(tile => host.contains(tile)) || samePreviewBatch);
+        const knownSubset = ownedTiles && tiles.length < ownedTiles.length && tiles.every((tile, index) => {
+          const source = nativePreviews[index]?.source;
+          return ownedTiles.includes(tile) || (source && ownedPreviews?.some(preview => preview?.source === source));
+        });
         if (draft) {
           const owner = draft.observeUpload(host, retainsUpload);
+          // A replacement can render its existing files in several steps.
+          // Keep observing the original upload until every file has proof.
+          if (owner === 'upload-file-ownership-unproven' && (!tiles.length || knownSubset)) return waitForEvidence(owner, ready);
           if (typeof owner === 'string') return reject(owner);
-          if (owner === null) return;
+          if (owner === null) { unsettled = null; return; }
         } else {
           if (!uploadHost.isConnected || (host && host !== uploadHost)) return reject('upload-file-ownership-unproven');
           if (!host) return;
@@ -3323,9 +3352,10 @@ var CLF_DOM = (() => {
         // Every attached file must belong to this input. A newly added user attachment
         // cannot be silently included just because the requested subset finished uploading.
         if (tiles.length > images.length) return reject('unexpected-extra-attachments');
-        if (ownedTiles && tiles.length !== ownedTiles.length) return reject('attachment-count-changed');
-        const ready = !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
-          (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()));
+        if (ownedTiles && tiles.length !== ownedTiles.length) {
+          if (knownSubset) return waitForEvidence('attachment-count-changed', ready);
+          return reject('attachment-count-changed');
+        }
         const sameTiles = ownedTiles && tiles.every(tile => ownedTiles.includes(tile));
         const previews = new Map(tiles.map((tile, index) => {
           const observed = nativePreviews[index];
@@ -3346,14 +3376,9 @@ var CLF_DOM = (() => {
           // A ready composer can redraw filenames. Give the complete native
           // batch time to settle, then report a mismatch instead of waiting
           // for the long upload deadline when all its tiles already exist.
-          if (!ready || tiles.length !== images.length) unmatchedSince = null;
-          else {
-            unmatchedSince ??= performance.now();
-            if (performance.now() - unmatchedSince >= 5000) reject('upload-attachment-mismatch');
-          }
-          return;
+          return waitForEvidence('upload-attachment-mismatch', ready && tiles.length === images.length);
         }
-        unmatchedSince = null;
+        unsettled = null;
         if (!sameTiles && ownedTiles !== tiles) {
           // Each replaced control needs its original unique native preview.
           const replaced = ownedTiles.flatMap((tile, i) => tiles.includes(tile) ? [] : [ownedPreviews?.[i]]);

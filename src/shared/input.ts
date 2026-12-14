@@ -5,7 +5,14 @@ import type { NativeModelSurface } from './chat-models.js';
 export interface InputImage { name: string; dataUrl: string; }
 /** Upload metadata without a local path. Outbox ids require immutable staging;
  * recorded native-message ids are presentation metadata and grant no file access. */
-export interface InputAttachment { id: string; name: string; size: number; mimeType: string; preview?: string; }
+export interface InputAttachment {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  preview?: string;
+  dimensions?: { width: number; height: number };
+}
 export const MAX_INPUT_IMAGES = 10;
 export function injectableAttachments(files: Array<InputImage | InputAttachment>): boolean {
   return files.length > 0 && files.length <= MAX_INPUT_IMAGES && files.every(file => 'dataUrl' in file ||

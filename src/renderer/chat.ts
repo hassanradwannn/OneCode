@@ -748,11 +748,18 @@ function paintComposerImages(): void {
     const tile = 'dataUrl' in image ? el('div', 'composer-image') : attachmentCard(image, true);
     if ('dataUrl' in image) { const preview = document.createElement('img'); preview.src = image.dataUrl; preview.alt = image.name; tile.append(preview); }
     if ('dataUrl' in image || image.mimeType.startsWith('image/')) {
-      tile.classList.add('is-previewable'); tile.setAttribute('role', 'button'); tile.tabIndex = 0;
-      ui(tile, 'aria-label', () => t('Preview {0}', [image.name]));
-      const open = (): void => { void openComposerImagePreview(image); };
-      tile.addEventListener('click', open);
-      tile.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
+      const dimensions = 'dimensions' in image ? image.dimensions : undefined;
+      const size = dimensions ? dimensions.width + ' × ' + dimensions.height : null;
+      const label = size ? image.name + ' (' + size + ' px)' : image.name;
+      makePreviewable(tile, image, label);
+      if (size) {
+        tile.title = label;
+        if (tile.classList.contains('composer-image')) {
+          const caption = el('span', 'composer-image-size', size);
+          caption.setAttribute('aria-hidden', 'true');
+          tile.append(caption);
+        }
+      }
     }
     const remove = el('button', 'image-remove', '×'); remove.setAttribute('type', 'button'); ui(remove, 'aria-label', () => t("Remove {0}", [image.name]));
     remove.addEventListener('click', event => { event.stopPropagation(); imageDrafts.set(key, images.filter((_entry, at) => at !== index)); paintComposerImages(); });
@@ -779,13 +786,15 @@ function makePreviewable(node: HTMLElement, image: InputImage | InputAttachment,
   ui(node, 'aria-label', () => t('Preview {0}', [label]));
   const open = (): void => { void openComposerImagePreview(image); };
   node.addEventListener('click', open);
-  node.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } });
+  node.addEventListener('keydown', event => {
+    if (event.target === node && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); open(); }
+  });
 }
 function attachmentCard(file: InputAttachment, inComposer = false): HTMLElement {
   if (file.preview) {
-    const image = document.createElement('img'); image.src = file.preview; image.alt = file.name; image.title = file.name;
-    if (!inComposer) return image;
-    const tile = el('div', 'composer-image'); tile.append(image); return tile;
+    const image = document.createElement('img'); image.src = file.preview; image.alt = file.name;
+    if (!inComposer) { image.title = file.name; return image; }
+    const tile = el('div', 'composer-image'); tile.title = file.name; tile.append(image); return tile;
   }
   const tile = el('div', 'attachment-card'); tile.title = file.name;
   const glyph = el('span', 'attachment-icon'); glyph.append(icon('i-file-text'));

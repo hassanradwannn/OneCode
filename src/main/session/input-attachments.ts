@@ -13,7 +13,8 @@ export const MAX_ATTACHMENT_BYTES = 512 * 1024 * 1024;
 export const ATTACHMENT_CHUNK_BYTES = 512 * 1024;
 export const attachmentSchema = z.object({ id: z.string().uuid(), name: z.string().min(1).max(255),
   size: z.number().int().nonnegative().max(MAX_ATTACHMENT_BYTES), mimeType: z.string().max(120).regex(/^[\w.+-]+\/[\w.+-]+$/),
-  preview: z.string().max(32768).regex(/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/).optional() });
+  preview: z.string().max(32768).regex(/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/).optional(),
+  dimensions: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }).optional() });
 function directory(): string {
   const root = sessionsRoot();
   if (!root) throw new Error('Session storage is not ready');
@@ -84,8 +85,11 @@ async function stageOne(source: AttachmentSource, used: number): Promise<InputAt
         // libvips caches filename inputs after toBuffer() resolves, locking the
         // immutable original against retention on Windows. Own the bounded read
         // and close its handle before decoding, as image injection already does.
-        const thumbnail = await sharp(await readImageBytes(attachment), { limitInputPixels: 30_000_000, animated: false }).rotate()
-          .resize({ width: 160, height: 160, fit: 'inside', withoutEnlargement: true }).webp({ quality: 60 }).toBuffer();
+        const image = sharp(await readImageBytes(attachment), { limitInputPixels: 30_000_000, animated: false });
+        const { autoOrient } = await image.metadata();
+        if (autoOrient.width && autoOrient.height) attachment.dimensions = { width: autoOrient.width, height: autoOrient.height };
+        const thumbnail = await image.rotate().resize({ width: 160, height: 160, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 60 }).toBuffer();
         if (thumbnail.length <= 24000) attachment.preview = `data:image/webp;base64,${thumbnail.toString('base64')}`;
       } catch { /* Preview is presentation only; the original file remains unchanged for native validation. */ }
     }
