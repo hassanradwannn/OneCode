@@ -867,7 +867,7 @@ var CLF_DOM = (() => {
     const same = () => stillCurrent() && ownsEditor();
     const ownsAttachments = (ownsText = same) => {
       if (!ownsText() || !host) return false;
-      const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
+      const current = composerAttachmentButtons(host);
       return current.length === files.length && current.every(node => files.includes(node)) &&
         files.every((node, i) => {
           const prior = previews[i], observed = composerPreviewSource(node);
@@ -880,7 +880,7 @@ var CLF_DOM = (() => {
     };
     async function clear(ownsText = same) {
       if (!ownsAttachments(ownsText) || !host) return false;
-      const current = [...host.querySelectorAll('button[aria-label]')].filter(node => composerFileName(node));
+      const current = composerAttachmentButtons(host);
       for (const node of current) {
         if (!ownsText() || !host.contains(node)) return false;
         node.click();
@@ -2902,23 +2902,18 @@ var CLF_DOM = (() => {
   function composerImagePreview(button) {
     const host = button.closest('[data-composer-attachments]');
     if (!host || button.querySelector('img')) return;
-    const removal = button.getAttribute('aria-label') || '';
     // The tile owns a preview action and its companion remove action. Use
     // their shared attachment, whether the preview is a button or a role.
     for (let tile = button.parentElement; tile && tile !== host; tile = tile.parentElement) {
       const actions = [...tile.querySelectorAll('button')];
       if (actions.length > 2) return;
-      const legacyPreview = actions.length === 1 && tile.matches('[role="button"][aria-label]');
+      const legacyPreview = actions.length === 1 && tile.matches('[role="button"]');
       const preview = legacyPreview ? tile : actions.find(action => action !== button && action.querySelector('img'));
       if (!preview) continue;
-      const name = preview.getAttribute('aria-label');
       const images = preview.querySelectorAll('img');
-      if (!name || images.length !== 1) return;
+      if (images.length !== 1) return;
       const image = images[0];
-      if ((legacyPreview && image.getAttribute('alt') === name) || (removal !== name &&
-          removal.endsWith(` ${name}`) && (image.getAttribute('alt') === name || composerImageSource(image))))
-        return { name, image };
-      return;
+      return { name: preview.getAttribute('aria-label') || image.getAttribute('alt') || 'Image', image };
     }
   }
 
@@ -2946,8 +2941,10 @@ var CLF_DOM = (() => {
       [...currentSources].every(source => priorSources.has(source));
   }
 
-  /** Native attachment identity from the composer's exact tile/remove control. */
+  /** Display label for a native attachment's exact remove control. */
   function composerFileName(button) {
+    const preview = composerImagePreview(button);
+    if (preview) return preview.name;
     // Current shell: a filename-labelled open button and a translated remove button share a
     // span tile, without role/group/default-action. Count only that exact remove control;
     // treating both buttons as attachments prevents the upload receipt from reaching Send.
@@ -2956,16 +2953,14 @@ var CLF_DOM = (() => {
     if (attachmentHost && tileParent && tileParent !== attachmentHost) {
       const actions = [...tileParent.querySelectorAll('button')];
       if (actions.length === 2 && actions[1] === button) {
-        const open = actions[0], name = open.getAttribute('aria-label');
-        const removal = button.getAttribute('aria-label') || '';
-        const labelled = [...tileParent.querySelectorAll('span')].some(node =>
-          !node.children.length && node.textContent === name);
-        if (name && removal !== name && removal.endsWith(` ${name}`) && labelled &&
-            open.closest('[data-composer-attachments]') === attachmentHost) return name;
+        const open = actions[0];
+        const caption = [...tileParent.querySelectorAll('span')].find(node =>
+          !node.children.length && node.textContent.trim());
+        if (caption &&
+            open.closest('[data-composer-attachments]') === attachmentHost)
+          return open.getAttribute('aria-label') || caption.textContent.trim();
       }
     }
-    const preview = composerImagePreview(button);
-    if (preview) return preview.name;
     const group = button.closest('[role="group"][aria-label]');
     if (group?.querySelector('[data-default-action="true"] button')) {
       const actions = [...group.querySelectorAll('button')].filter(node => !node.closest('[data-default-action="true"]'));
@@ -2975,12 +2970,15 @@ var CLF_DOM = (() => {
   }
   function hasComposerAttachments() {
     const host = composerBox() || composerActions()?.host;
-    return !!host && (!!host.querySelector('[data-inline-file-uploading], [role="progressbar"]') ||
-      [...host.querySelectorAll('button[aria-label]')].some(button => composerFileName(button)));
+    return !!host && (!!host.querySelector('[data-inline-file-uploading], [role="progressbar"], [data-composer-attachments] :is(button, [role="button"], img)') ||
+      composerAttachmentButtons(host).length > 0);
+  }
+  function composerAttachmentButtons(host) {
+    return [...host.querySelectorAll('button')].filter(button => composerFileName(button));
   }
   function composerAttachmentNames() {
     const host = composerBox() || composerActions()?.host;
-    return host ? [...host.querySelectorAll('button[aria-label]')].map(composerFileName).filter(Boolean).slice(0, 20).sort() : [];
+    return host ? composerAttachmentButtons(host).map(composerFileName).slice(0, 20).sort() : [];
   }
   /**
    * This install's connector names in ChatGPT (core, desktop, plugins), as the app reports them.
@@ -3106,60 +3104,6 @@ var CLF_DOM = (() => {
   function pluginManagementIdle() {
     return safe(() => ![...document.querySelectorAll('textarea,input:not([type="hidden"]),[contenteditable="true"]')].some(node => node.getClientRects().length > 0 && String(node.value || node.textContent || '').trim()), false);
   }
-  function matchesUploadBatch(files, tiles, previews, allowRenames, ownedDraft, uploadStartedAt) {
-    const pending = files.slice();
-    const clipboardPng = file => file.name === 'image.png' && file.type === 'image/png';
-    const duplicateClipboardPngs = files.filter(clipboardPng).length > 1;
-    const take = matches => {
-      const index = pending.findIndex(matches);
-      if (index < 0) return false;
-      pending.splice(index, 1);
-      return true;
-    };
-    const renamed = tiles.map(button => ({ name: composerFileName(button), button }))
-      .filter(({ name, button }) => !take(file => file.name === name &&
-        (!previews.get(button) || file.type.startsWith('image/'))));
-    if (!allowRenames && renamed.length) return false;
-    const unknown = [];
-    for (const { name, button } of renamed) {
-      const dot = name.lastIndexOf('.');
-      const stem = dot > 0 ? name.slice(0, dot) : name;
-      const counter = /\([1-9]\d{0,3}\)$/.exec(stem);
-      if (counter?.index && take(file => file.name === stem.slice(0, counter.index) + name.slice(stem.length) &&
-          (!previews.get(button) || file.type.startsWith('image/')))) continue;
-      if (composerImagePreview(button)?.name === name) {
-        // ChatGPT may convert a named image and append a collision counter in
-        // one step, e.g. "Pasted image (16).png" → "Pasted image (16)(2).webp".
-        if (/^\.(?:png|jpe?g|webp|gif|avif)$/i.test(name.slice(stem.length)) && take(file => {
-          if (!file.type.startsWith('image/')) return false;
-          const extension = file.name.lastIndexOf('.');
-          if (extension <= 0) return false;
-          const original = file.name.slice(0, extension);
-          return original === stem || (counter?.index && original === stem.slice(0, counter.index));
-        })) continue;
-        if (!files.some(file => file.name === name)) {
-          if (/^image(?:\([1-9]\d{0,3}\))?\.webp$/.test(name) && take(clipboardPng)) continue;
-          // Older composer layouts can expose an exact clipboard rename before a local blob.
-          const timestamp = /^image\((\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(-\d{8})?\)\.(png|webp)$/.exec(name);
-          if (timestamp && (!timestamp[7] || (duplicateClipboardPngs && timestamp[8] === 'webp'))) {
-            const [, year, month, day, hour, minute, second] = timestamp;
-            const renamedAt = Date.parse(`${year}-${month}-${day}T${hour}:${minute}:${second}Z`);
-            if (renamedAt >= uploadStartedAt && renamedAt <= Date.now() && take(clipboardPng)) continue;
-          }
-        }
-      }
-      unknown.push(button);
-    }
-    if (!unknown.length) return pending.length === 0;
-    if (!ownedDraft || pending.length !== unknown.length || pending.some(file => !file.type.startsWith('image/'))) return false;
-    // One change event populated this previously empty, unchanged composer. A
-    // distinct native image preview can occupy an unmatched image slot regardless of its label.
-    const sources = [...previews.values()].map(preview => preview?.source);
-    return unknown.every(button => {
-      const source = previews.get(button)?.source;
-      return source && sources.indexOf(source) === sources.lastIndexOf(source);
-    });
-  }
   async function uploadImages(images, stillCurrent = () => true, draft = null, files = [], { whileGenerating = false, explain } = {}) {
     const refuse = reason => { explain?.(reason); return false; };
     const current = () => stillCurrent() && (draft?.textCurrent?.() ?? true);
@@ -3174,14 +3118,14 @@ var CLF_DOM = (() => {
       !node.disabled && (files.length ? !node.accept : node.accept === 'image/*'));
     const input = candidates.length === 1 ? candidates[0] : null;
     if (!input) return refuse(candidates.length > 1 ? 'upload-input-ambiguous' : 'upload-input-unavailable');
-    const priorTiles = new Set(uploadHost.querySelectorAll('button[aria-label]'));
+    const priorTiles = new Set(uploadHost.querySelectorAll('button'));
     const uploadAlerts = () => [...document.querySelectorAll('[role="alert"]')].filter(node => displayed(node) &&
       !node.closest(OWN_SURFACES)).map(node => [node, (node.textContent || '').trim()]).filter(([, notice]) =>
       notice.length <= 500 && /\b(?:files?|attachments?|uploads?|images?)\b/i.test(notice) &&
       /\b(?:limit|too many|failed|unsupported|unable|maximum|exceeds?|can only|can upload up to|couldn't|cannot)\b/i.test(notice));
     const priorAlerts = new Map(uploadAlerts());
     const transfer = new DataTransfer();
-    let uploadedFiles, uploadStartedAt;
+    let uploadedImages;
     try {
       for (const image of images) {
         if (image instanceof File) { transfer.items.add(image); continue; }
@@ -3190,10 +3134,10 @@ var CLF_DOM = (() => {
         const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0));
         transfer.items.add(new File([bytes], image.name, { type: 'image/webp' }));
       }
-      uploadedFiles = Array.from(transfer.files);
-      if (uploadedFiles.length !== images.length) return refuse('upload-file-invalid');
+      const selected = Array.from(transfer.files);
+      if (selected.length !== images.length) return refuse('upload-file-invalid');
+      uploadedImages = selected.filter(file => file.type.startsWith('image/')).length;
       input.files = transfer.files;
-      uploadStartedAt = Math.floor(Date.now() / 1000) * 1000;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     } catch { return refuse('native-upload-unavailable'); }
     return new Promise((resolve) => {
@@ -3219,7 +3163,7 @@ var CLF_DOM = (() => {
         if (performance.now() >= deadline) return expired();
         if (uploadAlerts().some(([node, notice]) => priorAlerts.get(node) !== notice)) return reject('native-upload-error');
         const host = composerBox();
-        const tiles = host ? [...host.querySelectorAll('button[aria-label]')].filter(button => !priorTiles.has(button) && composerFileName(button)) : [];
+        const tiles = host ? composerAttachmentButtons(host).filter(button => !priorTiles.has(button)) : [];
         const nativePreviews = tiles.map(composerPreviewSource);
         const ready = host && !host.querySelector('[aria-busy="true"], [role="progressbar"], [data-inline-file-uploading]') &&
           (sendButtonEnabled(sendButton()) || whileGenerating && sendButtonEnabled(stopButton()));
@@ -3242,10 +3186,10 @@ var CLF_DOM = (() => {
           if (!uploadHost.isConnected || (host && host !== uploadHost)) return reject('upload-file-ownership-unproven');
           if (!host) return;
         }
-        // ChatGPT's remove control names the complete filename. Each requested image
-        // needs its own new tile; a substring or an old same-name tile is no upload ACK.
-        // Every attached file must belong to this input. A newly added user attachment
-        // cannot be silently included just because the requested subset finished uploading.
+        // The previously empty composer received one guarded file-input change.
+        // Require its complete batch of new tiles, with an image preview action
+        // for every staged image. Labels are display data. Trusted edits revoke
+        // the draft lease, and replacements still need the earlier preview proof.
         if (tiles.length > images.length) return reject('unexpected-extra-attachments');
         if (ownedTiles && tiles.length !== ownedTiles.length) {
           if (knownSubset) return waitForEvidence('attachment-count-changed', ready);
@@ -3261,16 +3205,15 @@ var CLF_DOM = (() => {
           const observed = previews.get(ownedTiles[index]);
           return preview && !previewContinues(preview, observed, samePreviewBatch);
         })) return reject('attachment-controls-changed');
-        const matched = tiles.length === images.length && matchesUploadBatch(uploadedFiles, tiles, previews,
-          Boolean(draft || sameTiles), Boolean(draft?.textCurrent), uploadStartedAt);
+        const matched = tiles.length === images.length &&
+          tiles.filter(button => composerImagePreview(button)).length === uploadedImages;
         if (!ownedTiles && matched) {
           ownedTiles = tiles;
           ownedPreviews = draft ? nativePreviews : null;
         }
         if (!ownedTiles || !matched) {
-          // A ready composer can redraw filenames. Give the complete native
-          // batch time to settle, then report a mismatch instead of waiting
-          // for the long upload deadline when all its tiles already exist.
+          // A ready composer can briefly redraw during upload settlement.
+          // Report a mismatch if its full batch still cannot be proved.
           return waitForEvidence('upload-attachment-mismatch', ready);
         }
         unsettled = null;

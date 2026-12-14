@@ -184,7 +184,7 @@ After the desktop input's exact ACK, both adapters promote its witnessed native 
 
 The accepted app-owned task retains its original length-framed source when a rich editor flattens paragraph separators. The exact ACK and full-task comparison own this recovery, within the same native receipt window. Releasing the desktop input slot queues one observation of that same still-current receipt after native Send cleanup; it cannot resend text.
 
-ChatGPT upload custody retains only new remove controls created during the exclusive upload. A unique native numeric collision rename may bind before the first observation only with a retained unchanged draft. Completion must pass that draft's trusted-edit fence as well as file-count and Send-readiness checks. Another basename/extension, an extra file or a changed task cannot acquire the upload lease.
+ChatGPT upload custody retains only the complete batch of new controls created by the owned file-input change. The batch must match the staged file and image counts and pass the trusted-edit and native Send-readiness checks. Filenames and extensions are display values. A replaced image control needs its original preview proof, and a changed draft or extra file revokes the upload lease.
 
 ChatGPT connector discovery feeds Setup. Native sends use the account's enabled connectors and the existing task credential. The composer can redraw during model confirmation or Send authorization. A replacement editor in the same form can keep the original authorized Send when the text and complete attachment batch still belong to that draft. A confirmed withdrawal before the click ends the exact claim and keeps the staged draft visible. Unconfirmed clicks keep their original receipt and cannot replay an attachment batch.
 
