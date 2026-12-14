@@ -838,20 +838,16 @@ var CLF_DOM = (() => {
     const compact = text => String(text || '').replace(/\s+/g, '');
     const insertedText = box ? promptWithoutMentions(box) : '';
     let touched = false;
-    let composingAppMention = false;
     let files = [];
     let previews = [];
     const events = ['beforeinput', 'input', 'change', 'keydown', 'pointerdown', 'paste', 'drop'];
     // The composer can be replaced before React enables Send. Observe native
     // edits in the replacement as well as the original for this lease's lifetime.
     const changed = event => {
-      // Chromium fires a trusted input event synchronously from execCommand.
-      // Only this lease's verified connector edit can produce one here.
       if (!event.isTrusted) return;
       const target = event.target;
       const currentHost = composerBox() || composerActions()?.host;
       if (!host?.contains(target) && !currentHost?.contains(target)) return;
-      if (composingAppMention && target === box && (event.type === 'beforeinput' || event.type === 'input')) return;
       // Focusing the editor, moving the caret, and using navigation keys do
       // not edit the draft. Still yield to native composer actions before
       // they can submit, cancel or change a file or a structured chip.
@@ -926,16 +922,11 @@ var CLF_DOM = (() => {
         if (nextHost !== host && !retainsUpload) return 'upload-file-ownership-unproven';
         // During this one file-input change, the same proven upload can outlast
         // several redraws. No replacement gains a write or a new upload attempt.
-        if (next !== box || nextHost !== host) { box = next; host = nextHost; rebound = true; }
+        box = next;
+        host = nextHost;
         return true;
       },
       rebindBeforeSend,
-      addAppMention(mention) {
-        if (!ownsAttachments()) return false;
-        composingAppMention = true;
-        try { return addAppMention(box, mention); }
-        finally { composingAppMention = false; }
-      },
       attachments(nodes, sources) { if (!same()) return false; files = [...nodes]; previews = sources || []; return true; },
       current: () => ownsAttachments(),
       clear: () => clear(),
@@ -2580,64 +2571,7 @@ var CLF_DOM = (() => {
     return String(clone.textContent || '').replace(/\s+/g, '');
   }
 
-  /**
-   * Mentions the Core app at the end of an app-owned prompt, right before Send (#861).
-   *
-   * On some accounts ChatGPT attaches a connector to a message only when the message mentions
-   * it, so a worker or Loop prompt arrived with no CoS tools at all. The editor turns this
-   * element into its own non-editable token, exactly what picking the app from its @ menu
-   * produces. Returns the token, null when the editor did not take it and the prompt is back to
-   * exactly what was approved (send it unchanged), or false when the prompt could not be
-   * restored (do not send).
-   */
-  function addAppMention(box, mention) {
-    // Not safe(): it maps null, which means "send unchanged" here, to its fallback.
-    try {
-      const path = typeof mention?.path === 'string' && /^app:\/\/asdk_app_[A-Za-z0-9_-]{1,160}$/.test(mention.path) ? mention.path : null;
-      const name = typeof mention?.name === 'string' ? mention.name.trim() : '';
-      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-      if (!path || !name || name.length > 80 || !slug) return null;
-      const plain = () => promptWithoutMentions(box);
-      const token = document.createElement('span');
-      token.setAttribute('app-mention-name', slug);
-      token.setAttribute('app-mention-display-name', name);
-      token.setAttribute('app-mention-path', path);
-      token.setAttribute('data-prompt-link-href', path);
-      token.setAttribute('data-prompt-link-label', `$${slug}`);
-      token.textContent = name;
-      // Compared with itself before and after the edit, never with Send's rendered-text reading:
-      // the editor can hold text that one measure counts and the other does not, and that
-      // difference alone must never stop a prompt that was already approved.
-      const expected = plain();
-      const before = new Set(box.querySelectorAll('[app-mention-path]'));
-      box.focus();
-      const selection = document.getSelection();
-      if (!selection || document.activeElement !== box) return null;
-      selection.selectAllChildren(box);
-      selection.collapseToEnd();
-      if (!document.execCommand('insertHTML', false, ` ${token.outerHTML}`)) return plain() === expected ? null : false;
-      const added = [...box.querySelectorAll('[app-mention-path]')].find(node => !before.has(node) && node.getAttribute('app-mention-path') === path);
-      if (added && plain() === expected) return added;
-      // The editor kept the markup as text, or changed the prompt: take the edit back and send
-      // the prompt as it was. Only a prompt that cannot be restored is not sent.
-      document.execCommand('undo', false);
-      const left = [...box.querySelectorAll(`[app-mention-path="${path}"]`)].filter(node => !before.has(node));
-      for (const node of left) node.remove();
-      return plain() === expected ? null : false;
-    } catch {
-      return null;
-    }
-  }
-
-  /** Runs `run` on a later task. A message is not throttled like a timer in a background tab. */
-  function nextTask(run) {
-    if (typeof MessageChannel !== 'function') return void setTimeout(run, 0);
-    const channel = new MessageChannel();
-    channel.port1.onmessage = () => { channel.port1.close(); run(); };
-    channel.port2.postMessage(null);
-  }
-
-  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, mention = null, explain = null, sentRequest = null, whileGenerating = false, onSendAttempt = null, priorUserIdsForNode = null, nativeUserReceipts = null, initialDraft = null, beforeRejectedRetry = null } = {}) {
+  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, explain = null, sentRequest = null, whileGenerating = false, onSendAttempt = null, priorUserIdsForNode = null, nativeUserReceipts = null, initialDraft = null, beforeRejectedRetry = null, beforeClick = null } = {}) {
     // Why a Send ended without acceptance, as one short code for the caller's diagnostics (#820).
     // It names the first refusal only and never changes what Send does.
     const refused = (why) => { try { explain?.(why); } catch { /* Diagnostics never change Send. */ } return false; };
@@ -2765,33 +2699,18 @@ var CLF_DOM = (() => {
         let done = false;
         let attempted = false;
         let authorizing = false;
-        const steerDraft = whileGenerating && beforeSend && initialDraft;
+        const ownedDraft = beforeSend && initialDraft;
         const sameChat = () => !done && stillCurrent() && conversationId() === beforeConversation;
-        const refreshSteerEditor = () => {
-          if (!steerDraft || !sameChat() || box.isConnected) return;
-          // A pre-existing connector chip in a replacement editor cannot be
-          // distinguished from the chip added by this operation.
-          if (mentionAdded && [...priorMentions].some(node => node.getAttribute('app-mention-path') === mention.path)) return;
+        const refreshOwnedEditor = () => {
+          if (!ownedDraft || !sameChat() || box.isConnected) return;
           const next = composer();
           if (next && draftText(next) === submitted &&
               (initialDraft.current() || initialDraft.rebindBeforeSend?.(sameChat) && initialDraft.current())) box = next;
         };
-        let pendingSteerClick = null;
+        let pendingClick = null;
         let observer = null;
         let timer = null;
         let unsubscribeEvidence = null;
-        // Core mention state (#861): added by the authorized click, which resumes only after the
-        // editor has taken the token into its own document. Never before authorization: the
-        // caller's draft lease reads any edit of the prompt as someone else's.
-        let mentionTried = false;
-        let resumeClick = null;
-        let mentionAdded = false;
-        let mentioning = false;
-        let mentionTicked = false;
-        let mentionTimers = [];
-        let mentionedDraft = null;
-        let mentionPlain = '';
-        let priorMentions = new Set();
         let rejectedRetrySpent = false, rejectedRetryClicked = false, rejectedDraftSendSpent = false, retrying = false;
         let retryTouched = false;
         const retryEditEvents = ['beforeinput', 'input', 'keydown', 'pointerdown', 'paste', 'drop'];
@@ -2800,49 +2719,20 @@ var CLF_DOM = (() => {
           if (attempted && event.isTrusted && editor?.closest('form')?.contains(event.target)) retryTouched = true;
         };
         for (const name of retryEditEvents) document.addEventListener(name, noteRetryEdit, true);
-        const ownMentions = () => mentionAdded ? [...box.querySelectorAll(`[app-mention-path="${mention.path}"]`)].filter(node => !priorMentions.has(node)) : [];
         const finish = (value, why = attempted ? 'not-accepted' : 'send-not-ready') => {
           if (done) return;
           if (!value) refused(why);
-          const ownsCurrentEditor = sameChat() && composer() === box && (!initialDraft || initialDraft.textCurrent());
           done = true;
-          // A Send that was not accepted leaves the prompt as it was approved, without our token.
-          // The editor may have drawn its own token in place of the one we inserted.
-          const own = value || !ownsCurrentEditor ? [] : safe(ownMentions, []);
-          if (own.length) {
-            safe(() => { for (const node of own) node.remove(); box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward', data: null })); }, undefined);
-          }
           if (observer) observer.disconnect();
           for (const name of retryEditEvents) document.removeEventListener(name, noteRetryEdit, true);
           if (unsubscribeEvidence) unsubscribeEvidence();
           if (timer !== null) clearTimeout(timer);
-          for (const pending of mentionTimers) clearTimeout(pending);
           // A fresh matching user row proves this text was accepted. Some provider
           // transitions retain that same draft; leaving it lets the next Loop append
           // to and resend the entire bootstrap. Preserve replaced editors/new drafts.
           if (clearAcceptedDraft && value && submittedMessageObserved && stillCurrent() && composer() === box)
             clearPromptExact(submitted);
           resolve(value);
-        };
-        // ChatGPT's editor reads the inserted token on a later task and draws it again. A click
-        // before that sends the prompt without the mention, so ChatGPT never attaches Core. Wait
-        // at least one task, then for the editor's token; the last pass accepts that it was dropped.
-        const settleMention = (last = false) => {
-          if (done || !mentioning || !mentionTicked) return;
-          refreshSteerEditor();
-          const own = ownMentions().filter(node => node.isConnected);
-          if (!own.length && !last) return;
-          mentioning = false;
-          for (const pending of mentionTimers) clearTimeout(pending);
-          mentionTimers = [];
-          // Only the prompt as it was approved may be sent, with or without the token. Named apart
-          // from a user's edit: four worker wakes failed this way at once in #1086, all reported
-          // as draft-changed, so the log could not say which step refused them.
-          if (promptWithoutMentions(box) !== mentionPlain) return finish(false, 'mention-changed');
-          mentionedDraft = draftText();
-          const resume = resumeClick;
-          resumeClick = null;
-          if (resume) resume();
         };
         const check = () => {
           if (done) return;
@@ -2888,14 +2778,14 @@ var CLF_DOM = (() => {
             }).catch(() => undefined).finally(() => { retrying = false; check(); });
             return;
           }
-          if (mentioning) return settleMention();
-          refreshSteerEditor();
-          if (pendingSteerClick) return pendingSteerClick();
+          refreshOwnedEditor();
+          if (pendingClick) return pendingClick();
           // React can enable/mount Send after accepting our editor input. Observe that
           // readiness through this same bounded operation; neither a guessed Enter nor
           // an unrelated Stop/composer-clear is evidence that this draft was submitted.
           if (conversationId() !== beforeConversation || composer() !== box || !box.isConnected ||
-              draftText() !== (mentionedDraft ?? submitted) || busy()) return finish(false, busy() ? 'page-busy' : 'draft-changed');
+              draftText() !== submitted || busy()) return finish(false, busy() ? 'page-busy' : 'draft-changed');
+          if (ownedDraft && !initialDraft.current()) return finish(false, 'draft-changed');
           if (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') return;
           const button = sendButton();
           if (!sendButtonEnabled(button)) {
@@ -2904,52 +2794,47 @@ var CLF_DOM = (() => {
             // then wait for Send within this operation's original deadline.
             if (whileGenerating && !steerStopAttempted && acceptUserReceipt && initialDraft?.current() &&
                 !approvalWaiting() && stillCurrent() && composer() === box &&
-                draftText() === (mentionedDraft ?? submitted)) {
+                draftText() === submitted) {
               const stop = stopButton();
               if (stop?.isConnected && !stop.disabled && stop.getAttribute('aria-disabled') !== 'true') {
                 steerStopAttempted = true;
                 stopGeneration(() => !done && stillCurrent() && composer() === box && initialDraft.current() &&
-                  draftText() === (mentionedDraft ?? submitted) && !approvalWaiting());
+                  draftText() === submitted && !approvalWaiting());
               }
             }
             return;
           }
           if (authorizing) return;
-          const click = (resumed = false) => {
+          const click = async () => {
             if (done) return;
             // Authorization can await the app. The exact editor, text and native control
-            // must still agree. An app-owned Steer can retain that draft through
-            // a redraw of the native editor or Send control within the same lease.
-            refreshSteerEditor();
-            const control = resumed || steerDraft ? sendButton() : button;
-            if (!stillCurrent() || conversationId() !== beforeConversation || composer() !== box ||
-                !box.isConnected || draftText() !== (mentionedDraft ?? submitted) || busy() ||
-                (steerDraft && !initialDraft.current())) return finish(false, 'send-not-ready');
-            if (!sendButtonEnabled(control) || sendButton() !== control ||
-                box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') {
-              if (!steerDraft) return finish(false, 'send-not-ready');
-              pendingSteerClick = () => click(resumed);
+            // must still agree. The same draft lease can follow a redraw of the
+            // native editor or Send control while its attachment proof still holds.
+            refreshOwnedEditor();
+            const control = ownedDraft ? sendButton() : button;
+            const ownsDraft = () => sameChat() && composer() === box && box.isConnected && draftText() === submitted &&
+              !busy() && (!ownedDraft || initialDraft.current());
+            const controlReady = () => sendButtonEnabled(control) && sendButton() === control &&
+              box.getAttribute('aria-disabled') !== 'true' && box.getAttribute('contenteditable') !== 'false';
+            if (!ownsDraft()) return finish(false, 'send-not-ready');
+            if (!controlReady()) {
+              if (!ownedDraft) return finish(false, 'send-not-ready');
+              pendingClick = click;
               return;
             }
-            pendingSteerClick = null;
-            if (mention && !mentionTried) {
-              mentionTried = true;
-              priorMentions = new Set(box.querySelectorAll('[app-mention-path]'));
-              mentionPlain = promptWithoutMentions(box);
-              const added = initialDraft ? initialDraft.addAppMention(mention) : addAppMention(box, mention);
-              if (added === false) return finish(false, 'mention-not-restored');
-              if (added) {
-                mentionAdded = true;
-                mentioning = true;
-                resumeClick = () => click(true);
-                // One task later by a message, not a 0 ms timer: Firefox held that timer 25 s in
-                // the minimized window of app-opened chats (2026-10-15). The 1.5 s fallback for a
-                // dropped token may run late there; it only matters when the editor draws nothing.
-                nextTask(() => { mentionTicked = true; settleMention(); });
-                mentionTimers = [setTimeout(() => { mentionTicked = true; settleMention(true); }, 1500)];
-                return;
-              }
-              return click(true);
+            pendingClick = null;
+            if (beforeClick) {
+              // Recheck the closed model selection after any control redraw, under
+              // this same authorization and before dispatching its only click.
+              const editor = box;
+              let confirmed;
+              try { confirmed = await beforeClick(() => box === editor && ownsDraft() && controlReady()); }
+              catch { return finish(false, 'send-not-ready'); }
+              if (done) return;
+              refreshOwnedEditor();
+              if (!ownsDraft()) return finish(false, 'send-not-ready');
+              if (box !== editor || !controlReady()) { pendingClick = click; return check(); }
+              if (confirmed !== true) return finish(false, 'send-not-ready');
             }
             // A validated MAIN reply can arrive during readiness/authorization.
             // Retain it while still pre-click; never learn prior identity from
@@ -2998,7 +2883,7 @@ var CLF_DOM = (() => {
         check();
       });
     } catch {
-      return false;
+      return refused('send-error');
     }
   }
 

@@ -1007,15 +1007,9 @@
       return !revoked;
     };
   }
-  /**
-   * The Core app as this page's ChatGPT names it, or null (#861). On accounts where ChatGPT
-   * attaches an app only to a message that mentions it, every prompt the app sends mentions
-   * Core; on the others the mention is a visible chip and changes nothing else.
-   */
-  // Every Core-like app the page lists, by name: this install picks its own (with this
-  // computer's suffix, if any) when it inserts the mention, whenever the app's names arrived.
+  // Passive ChatGPT app observations are for Setup. An ordinary composer need not
+  // expose the app catalog to use a connector enabled for the account.
   let coreCandidates = [];
-  // This install's Core as another tab of this browser last saw it listed (background `status`).
   window.addEventListener('message', (event) => {
     if (!alive || event.source !== window || event.origin !== location.origin || event.data?.type !== 'cos-core-mention') return;
     const valid = (path) => typeof path === 'string' && /^app:\/\/asdk_app_[A-Za-z0-9_-]{1,160}$/.test(path) ? path : null;
@@ -1037,8 +1031,8 @@
   let ownNamesKnown = false;
   function reportCorePlugin() {
     // What this page itself lists is the evidence; a remembered sighting is not a new report.
-    const core = pageCoreMention();
-    const report = core ? core.path : corePluginList && ownNamesKnown && !ownCoreCandidate() ? 'missing' : null;
+    const core = ownCoreCandidate();
+    const report = core ? core.path : corePluginList && ownNamesKnown ? 'missing' : null;
     if (!report || report === reportedCorePlugin) return;
     reportedCorePlugin = report;
     const message = report === 'missing' ? { type: 'core_plugin', missing: true } : { type: 'core_plugin', appId: report.slice('app://'.length) };
@@ -1056,61 +1050,12 @@
     const named = coreCandidates.filter(entry => entry.name === own && entry.path);
     return named.length === 1 ? named[0] : null;
   }
-  /** This install's Core app as this page itself lists it, or null when missing or ambiguous. */
-  function pageCoreMention() {
-    const match = ownCoreCandidate();
-    return match?.path ? { path: match.path, name: match.name } : null;
-  }
-  function currentCoreMention() {
-    return pageCoreMention();
-  }
-  const CORE_MENTION_UNAVAILABLE = 'ChatGPT did not confirm the exact OneCode Core connector for this send. Check the connected Core in OneCode Setup and retry. Nothing was submitted.';
-  async function prepareChatGptCoreMention(stillCurrent) {
-    if (currentCoreMention()) return true;
-    if (!ownNamesKnown || !stillCurrent() || !CLF_DOM.composerWritable() ||
-        CLF_DOM.composerAuthoredText().trim() || CLF_DOM.hasComposerAttachments()) return false;
-    // The optional ChatGPT mention can load its native suggestions on demand.
-    // Use the empty composer before staging the real draft or any attachments.
-    // The native catalog still has to return the exact configured Core identity.
-    const query = '@onecode';
-    if (!CLF_DOM.insertPrompt(query)) return false;
-    const probe = CLF_DOM.captureComposerDraft(query, stillCurrent);
-    try {
-      const found = await waitPageView(currentCoreMention, () => stillCurrent() && probe.current(), 5000, 100);
-      return await probe.clear() && Boolean(found) && stillCurrent();
-    } finally {
-      probe.dispose();
-    }
-  }
-  /**
-   * Whether the user's own prompts carry the Core mention (the app's ui.mentionCore, on unless off).
-   *
-   * Some accounts attach an app to a chat only when a message mentions it (#861), so the mention
-   * stays on by default. On others ChatGPT reads it as "use this app now" and opens a plain
-   * question with a probe call (#952); those users can switch it off. Workers, Goal, Loop and
-   * Continue keep it regardless, and Goal's helper never gets it: it must not use tools.
-   */
-  let mentionCore = true;
   async function sendSubmittedText(stillCurrent, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null,
-                             matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, mention = currentCoreMention(), sentRequest = null,
+                             matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, sentRequest = null,
                              whileGenerating = false, initialDraft = null, prepareAttachments = null, nativeMedia = false, onSendAttempt = null,
-                             requireCore = mention !== null || CLF_DOM.requiresConnectorWithoutMention === true, priorUserIdsForNode = null, nativeUserReceipts = null, requestedModel = null, requestedEffort = null, beforeRejectedRetry = null, onThinking = null) {
-    // Missing discovery is not permission to send a tools-enabled task without
-    // Core. Wait only before authorization, under the existing draft lease.
-    if (CLF_DOM.provider === 'chatgpt' && requireCore && !mention) {
-      const deadline = Date.now() + 5000;
-      while (alive && stillCurrent() && (!initialDraft || initialDraft.current()) && !corePluginList && Date.now() < deadline) {
-        mention = currentCoreMention();
-        if (mention) break;
-        await sleep(100);
-      }
-      mention = currentCoreMention();
-      if (!mention || !stillCurrent() || (initialDraft && !initialDraft.current())) {
-        explain?.('core-connector-unavailable'); return false;
-      }
-    }
-    return CLF_DOM.send({ stillCurrent, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, mention, explain, sentRequest, whileGenerating, initialDraft,
-      prepareAttachments, nativeMedia, onSendAttempt, onThinking, priorUserIdsForNode, nativeUserReceipts, requestedModel, requestedEffort, requireCore, beforeRejectedRetry,
+                             priorUserIdsForNode = null, nativeUserReceipts = null, requestedModel = null, requestedEffort = null, beforeRejectedRetry = null, onThinking = null, beforeClick = null) {
+    return CLF_DOM.send({ stillCurrent, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, explain, sentRequest, whileGenerating, initialDraft,
+      prepareAttachments, nativeMedia, onSendAttempt, onThinking, priorUserIdsForNode, nativeUserReceipts, requestedModel, requestedEffort, beforeRejectedRetry, beforeClick,
       observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
   }
   const GOAL_MARKER_INSTRUCTION = '\n\nFor this Goal session only: at the end of each final reply, write exactly one separate last line: [[COS_GOAL:COMPLETE]] if the entire requested task is finished, or [[COS_GOAL:CONTINUE]] if requested work remains. Do not claim completion for partial work. If user input is required, explain it and omit both markers.';
@@ -8375,7 +8320,6 @@
       if (!alive || CLF_DOM.conversationId() || !reply || reply.ok !== true || !reply.data) return;
       context = readContext(reply.data.context) || context;
       if (typeof reply.data.followOutput === 'boolean') followOutput = reply.data.followOutput;
-      if (typeof reply.data.mentionCore === 'boolean') mentionCore = reply.data.mentionCore;
       if (reply.data.goal && typeof reply.data.goal === 'object') {
         goalConfig = {
           ...reply.data.goal,
@@ -8646,7 +8590,6 @@
       tokens = Number.isFinite(Number(data.tokens)) ? Number(data.tokens) : 0;
       context = readContext(data.context);
       if (typeof data.followOutput === 'boolean') followOutput = data.followOutput;
-      if (typeof data.mentionCore === 'boolean') mentionCore = data.mentionCore;
       // The goal loop's settings and, while one is running, the draft itself: its stage, the
       // text OpenRouter has streamed so far, and — once it is `ready` — the message to type.
       // Nothing is typed here; maybeSendGoalReply below owns that, after the pull has
@@ -12098,9 +12041,7 @@
         if (last?.id !== user.id) return false;
         nativeSourceReceipt = { messageId: user.id };
         return true;
-      } : null, matchesSubmittedBootstrap, null, null,
-        CLF_DOM.provider === 'claude' ? null : currentCoreMention(), null, false, null, null, false, null,
-        CLF_DOM.provider === 'claude' ? false : undefined);
+      } : null, matchesSubmittedBootstrap);
       if (!current()) return;
       if (!sent) {
         if (!attemptCrossed && !sameSource()) {
@@ -13842,8 +13783,7 @@
     }
     let ownsGeminiCommandClaim = false, bootstrapNativeSkill = null;
     try {
-    // This runs before the first status reply: the command brings this install's Core identity,
-    // so the bootstrap mentions this computer's own Core (see applyCoreIdentity).
+    // The command can carry this installation's connector identity before the first status reply.
     if (reply.identity) applyCoreIdentity(reply.identity);
     const commandExpiresAt = Number.isFinite(boot.expiresAt) ? boot.expiresAt : null;
     const commandAlive = () => commandExpiresAt === null || Date.now() < commandExpiresAt;
@@ -14349,9 +14289,9 @@
       return true;
     } : null;
     if (!(await sendSubmittedText(() => !attempt?.cancelled && sendingBootstrap(), false, authorizeBootstrapSend, acceptBootstrapReceipt,
-                                  matchesSubmittedBootstrap, DESKTOP_RECEIPT_MS, why => { sendRefusal = bootstrapAuthorizationFailure || why; }, currentCoreMention(),
+                                  matchesSubmittedBootstrap, DESKTOP_RECEIPT_MS, why => { sendRefusal = bootstrapAuthorizationFailure || why; },
                                   acceptBootstrapReceipt ? since => sentRequestSince(since) : null, false, bootstrapDraft,
-                                  null, false, null, undefined, null, null, boot.model, boot.reasoningEffort))) {
+                                  null, false, null, null, null, boot.model, boot.reasoningEffort))) {
       if (CLF_DOM.provider === 'gemini' && CLF_DOM.warmupRecoveryPending?.()) return;
       // Once send() was invoked, a missing/cleared draft cannot prove that no click
       // happened. Only the exact pre-click check above may release the dispatch.
@@ -14367,7 +14307,7 @@
       await bootstrapDraft.clear();
       const notAccepted = t('content_bootstrap_send_not_accepted', "The provider did not accept the bootstrap send");
       // Refusals decided before the native Send click: nothing reached ChatGPT (#1086).
-      const beforeSend = ['draft-changed', 'page-busy', 'mention-changed', 'send-not-ready'].includes(sendRefusal);
+      const beforeSend = ['draft-changed', 'page-busy', 'send-not-ready'].includes(sendRefusal);
       return void (await fail(sendRefusal ? `${notAccepted} (${sendRefusal})` : notAccepted, beforeSend ? 'transient' : undefined));
     }
     agent = boot.agent || null;
@@ -15604,8 +15544,6 @@
       let modelFailure = '';
       intakeStage('model');
       const chatGPTAttachments = CLF_DOM.provider === 'chatgpt' && Boolean(input.images?.length || input.attachments?.length);
-      const requiresCoreMention = () => input.purpose !== 'decision' && !(input.coreMention === false && !input.recovery && !agent) &&
-        Boolean(input.recovery || agent || mentionCore);
       const selectAfterUpload = chatGPTAttachments && !intoRunningTurn() && Boolean(input.model || input.reasoningEffort);
       const selectInputModel = (current, options) => CLF_DOM.selectModelSettings(input.model, input.reasoningEffort, current,
         reason => { modelFailure = reason; }, input.modelSurface, input.modelLabel, options);
@@ -15634,15 +15572,6 @@
         'content_delivery_composer_changed',
         "The provider composer changed before sending"
       ));
-      // ChatGPT may load Core suggestions only after the @ query, including for a
-      // text-only send. Probe before staging so discovery never edits the task.
-      if (CLF_DOM.provider === 'chatgpt' && requiresCoreMention() && !intoRunningTurn() && !currentCoreMention() &&
-          (chatGPTAttachments || !CLF_DOM.composerAuthoredText().trim())) {
-        intakeStage('draft');
-        const current = () => onTarget() && !CLF_DOM.generating() && !CLF_DOM.stopButton();
-        if (!await prepareChatGptCoreMention(current) || !current() || protectedDraft())
-          return fail(CORE_MENTION_UNAVAILABLE, 'core-connector-unavailable');
-      }
       let insertionFailure = '';
       intakeStage('inserting');
       if (CLF_DOM.provider === 'claude' && input.nativeSkill) {
@@ -15663,8 +15592,8 @@
       // authorization. Stop and native preparation can replace the editor too.
       // Trusted edits, changed text or attachments revoke that lease as before.
       let authorizing = false;
-      const draftCurrent = () => draft.current() ||
-        (!authorizing && !sendAttempted && draft.rebind() && draft.current());
+      const draftCurrent = (current = onTarget) => current() && (draft.current() || (!sendAttempted &&
+        (chatGPTAttachments ? draft.rebindBeforeSend(current) : !authorizing && draft.rebind()) && draft.current()));
       let attachmentFailure = '', transferFailure = '';
       const readAttachmentFiles = async (conversationId, current) => {
         const files = [];
@@ -15745,7 +15674,7 @@
         intakeStage('model-after-upload');
         // ChatGPT can reset its picker while preparing files. Confirm the requested
         // pair on the still-owned uploaded draft before arming native Send.
-        const current = () => onTarget() && draft.current();
+        const current = () => draftCurrent();
         if (!await selectInputModel(current, { exactEffort: true, onConfirmed: selection => { uploadedModelSelection = selection; } }) ||
             !uploadedModelSelection || !current())
           return fail(t('content_delivery_model_unconfirmed', 'Requested model or reasoning could not be confirmed'), modelFailure || undefined);
@@ -16034,16 +15963,9 @@
           sendCurrent: sendCurrent(), sourceCurrent: onTarget(), draftCurrent: draft.current(), joining: sourceProjectionPending() })); } catch { /* Fixed flags only. */ }
         if (authorized?.data?.ok !== true) noteWithdraw('app-refused');
         const authorizedSource = () => sendCurrent() && onTarget();
-        if (authorized?.data?.ok === true && message.directTurn && CLF_DOM.provider === 'chatgpt' &&
+        if (authorized?.data?.ok === true && (message.directTurn || chatGPTAttachments) && CLF_DOM.provider === 'chatgpt' &&
             authorizedSource() && !draft.current()) draft.rebindBeforeSend(authorizedSource);
         if (!authorizedSource() || authorized?.data?.ok !== true || !draft.current()) { noteWithdraw(onTarget() ? 'lease-lost' : offTarget()); return false; }
-        if (uploadedModelSelection) {
-          const current = () => sendCurrent() && onTarget() && draft.current();
-          if (!await CLF_DOM.confirmModelSelection(current, uploadedModelSelection, true, reason => { modelFailure = reason; }) || !current()) {
-            modelFailure ||= 'selection-changed-after-upload';
-            return false;
-          }
-        }
         if (input.recovery && !await recoveryPageUnfinished(() => sendCurrent() && onTarget() && draft.current(), withdrawWhy)) return false;
         intakeStage('sending');
         return true;
@@ -16072,9 +15994,6 @@
           section: sectionOf(user.node) || user.node, domReceipt: true, nativeAlias: nativeAliasAtReceipt(user, conversation) } };
         return true;
       }, matchesSubmittedBootstrap, DESKTOP_RECEIPT_MS, why => { nativeSendRefusal = why; noteWithdraw(why); },
-      // A person's message asking for a picture goes out without the mention (the app decides:
-      // ChatGPT switches its own image tool off for a message that mentions an app).
-      requiresCoreMention() ? currentCoreMention() : null,
       since => acceptedUserSince(since, submittedDigest) || sentRequestSince(since, forEpoch), !!message.directTurn, draft, prepareAttachments,
       input.coreMention === false && !input.recovery && !agent,
       () => {
@@ -16082,7 +16001,7 @@
         sendAttempted = true;
         if (directGeminiOpening) geminiOpeningAwaitingAck = true;
       },
-      requiresCoreMention(), priorUserIdsForNode, nativeUserReceipts, input.model, input.reasoningEffort,
+      priorUserIdsForNode, nativeUserReceipts, input.model, input.reasoningEffort,
       CLF_DOM.provider === 'chatgpt' && input.opening && !target && !temporary && !input.images?.length && !input.attachments?.length
         ? async (action, current) => {
           if (!sendAttempted || !sendingTarget() || !current()) return false;
@@ -16101,7 +16020,13 @@
           ? conversation => {
             if (sendAttempted && sendingTarget()) void ask({ type: 'gemini_input_thinking',
               id: input.id, owner: input.owner, conversationId: conversation });
-          } : null);
+          } : null, uploadedModelSelection ? async current => {
+          let reason;
+          const live = await CLF_DOM.confirmModelSelection(current, uploadedModelSelection, true, why => { reason = why; });
+          if (!current()) return false;
+          if (!live) modelFailure = reason || 'selection-changed-after-upload';
+          return Boolean(live);
+        } : null);
       // #744: one retry when the editor was replaced before anything asked to send it.
       intakeStage('sending');
       if (!(await nativeSend().catch(error => {
@@ -16120,6 +16045,15 @@
             : fail(t('content_delivery_draft_preserved', 'The composer changed; your draft was preserved'));
         }
         if (CLF_DOM.provider === 'gemini' && CLF_DOM.warmupRecoveryPending?.()) return false;
+        if (!sendAttempted && !receipt && chatGPTAttachments && onTarget() && nativeSendRefusal) {
+          const error = uploadedModelSelection && modelFailure
+            ? t('content_delivery_model_unconfirmed', 'Requested model or reasoning could not be confirmed')
+            : 'ChatGPT could not send the prepared attachments. Review the unsent draft in ChatGPT.';
+          const detail = authorizing && !input.recovery
+            ? modelFailure ? 'attachment-model-withdrawn-before-click' : 'attachment-withdrawn-before-click'
+            : modelFailure || nativeSendRefusal;
+          return fail(error, detail);
+        }
         if ((CLF_DOM.provider === 'gemini' || (CLF_DOM.provider === 'chatgpt' && message.directTurn)) &&
             !input.recovery && authorizing && !sendAttempted && !receipt) {
           if (nativeSendRefusal && /^[a-z-]{1,48}$/.test(nativeSendRefusal))
@@ -16136,8 +16070,6 @@
           return fail(t('content_delivery_draft_preserved', 'The composer changed; your draft was preserved'), 'send-withdrawn-before-click');
         }
         if (!authorizing && !sendAttempted && !receipt && nativeSendRefusal === 'attachment-upload-unconfirmed') return uploadUnconfirmed();
-        if (!sendAttempted && uploadedModelSelection && modelFailure)
-          return fail(t('content_delivery_model_unconfirmed', 'Requested model or reasoning could not be confirmed'), modelFailure);
         if (CLF_DOM.provider === 'claude' && !authorizing && !sendAttempted && !receipt && nativeSendRefusal && onTarget()) {
           preserveAttachmentDraft = Boolean(input.images?.length || input.attachments?.length);
           return fail('Claude could not send the prepared message. Nothing was submitted by OneCode.', nativeSendRefusal);
@@ -16149,7 +16081,7 @@
           // Proof that the click did not deliver: ChatGPT left this exact text in its composer and
           // showed no new user message. Clearing that exact draft lets the app send it once more;
           // anything less certain stays an unconfirmed send that is never replayed (#821).
-          if (CLF_DOM.provider === 'chatgpt' && onTarget() && sendText(CLF_DOM.composer()?.textContent) === submittedText &&
+          if (CLF_DOM.provider === 'chatgpt' && !chatGPTAttachments && onTarget() && sendText(CLF_DOM.composer()?.textContent) === submittedText &&
               CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id === previousUserId) {
             let cleared = false;
             try { cleared = await draft.clear(); } catch { /* An unclearable draft is no proof. */ }
@@ -16157,8 +16089,6 @@
           }
           return fail('Native Send receipt was not confirmed.');
         }
-        if (!authorizing && !sendAttempted && !receipt && nativeSendRefusal === 'core-connector-unavailable')
-          return fail(CORE_MENTION_UNAVAILABLE, 'core-connector-unavailable');
         // The Gemini adapter reports these only before its actual task click.
         // Retire the existing claim with a useful error instead of silently
         // reclaiming it until preparation timeout. A possibly granted Send or

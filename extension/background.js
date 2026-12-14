@@ -1650,7 +1650,9 @@ async function drainCommandAcks(targetId = null) {
       const inputReceipt = entry.kind === 'input';
       const withdrawn = inputReceipt && entry.withdrawnBeforeClick === true;
       const payload = inputReceipt ? { id: entry.id, owner: entry.owner, conversationId: entry.conversationId,
-        ...(withdrawn ? { detail: 'send-withdrawn-before-click', ...(entry.draftCleared ? { draftCleared: true } : {}) }
+        ...(withdrawn ? { detail: entry.withdrawalDetail || 'send-withdrawn-before-click',
+          ...(entry.withdrawalDetail === 'attachment-model-withdrawn-before-click' ? { error: 'Requested model or reasoning could not be confirmed' } : {}),
+          ...(entry.draftCleared ? { draftCleared: true } : {}) }
           : { messageId: entry.messageId }) } : commandAckPayload(
         entry.id,
         entry.status === 'failed' ? 'failed' : 'sent',
@@ -1747,20 +1749,23 @@ async function retireFailedCommandTab(entry) {
 /** A definite browser delivery outcome goes through the existing durable ACK journal.
  * Replays never read the current tab or send text: the captured owner and conversation
  * remain authoritative after navigation, MV3 suspension and browser/app restart. */
-async function ackDesktopInput(id, owner, conversationId, messageId, withdrawnBeforeClick = false, draftCleared = false) {
+async function ackDesktopInput(id, owner, conversationId, messageId, withdrawnBeforeClick = false, draftCleared = false, withdrawalDetail = null) {
   await load();
-  if (!conversationId || !withdrawnBeforeClick && (typeof messageId !== 'string' || !messageId || messageId.length > 256)) return { ok: false, error: 'missing_send_receipt' };
+  if ((!conversationId && !(withdrawnBeforeClick && withdrawalDetail)) ||
+      !withdrawnBeforeClick && (typeof messageId !== 'string' || !messageId || messageId.length > 256)) return { ok: false, error: 'missing_send_receipt' };
   // An older Companion can only offer this as an ACK. An empty native ID is
   // explicitly rejected by the existing app receipt validator on rollback.
   const receiptMessageId = withdrawnBeforeClick ? '' : messageId;
   const previous = commandAckOutbox.find(entry => entry.kind === 'input' && entry.id === id);
   if (previous && (previous.owner !== owner || previous.conversationId !== conversationId || previous.messageId !== receiptMessageId ||
       Boolean(previous.withdrawnBeforeClick) !== withdrawnBeforeClick ||
-      Boolean(previous.draftCleared) !== draftCleared)) return { ok: false, error: 'conflicting_send_receipt' };
+      Boolean(previous.draftCleared) !== draftCleared || (previous.withdrawalDetail ?? null) !== withdrawalDetail))
+    return { ok: false, error: 'conflicting_send_receipt' };
   if (!previous) {
     if (commandAckOutbox.length >= 200) return { ok: false, error: 'receipt_journal_full' };
     commandAckOutbox.push({ kind: 'input', id, owner, conversationId, messageId: receiptMessageId, queuedAt: Date.now(),
-      ...(withdrawnBeforeClick ? { withdrawnBeforeClick: true, ...(draftCleared ? { draftCleared: true } : {}) } : {}) });
+      ...(withdrawnBeforeClick ? { withdrawnBeforeClick: true, ...(draftCleared ? { draftCleared: true } : {}) } : {}),
+      ...(withdrawalDetail ? { withdrawalDetail } : {}) });
   }
   await persistLive();
   scheduleRetry();
@@ -5337,6 +5342,14 @@ const HANDLERS = {
         return { ok: false, error: 'stale_send_receipt' };
       if (!conversationId) return call('/input/fail', { method: 'POST', body: JSON.stringify({ id, owner, conversationId, detail: message.detail }) });
       return ackDesktopInput(id, owner, conversationId, undefined, true, provider === 'chatgpt' && message.draftCleared === true);
+    }
+    if (message.fail === true && ['attachment-withdrawn-before-click', 'attachment-model-withdrawn-before-click'].includes(message.detail)) {
+      const held = inputOpenings[id];
+      if (providerForUrl(tab.url) !== 'chatgpt' || tab.pendingUrl || owner !== `${prefix}${source.navigationEpoch}` ||
+          (!conversationId && (new URL(tab.url).searchParams.get('cos-input') !== id || held?.tab !== source.tab ||
+            held.inputOwner !== owner || held.inputDocumentId !== source.documentId)))
+        return { ok: false, error: 'stale_send_receipt' };
+      return ackDesktopInput(id, owner, conversationId, undefined, true, false, message.detail);
     }
     if (typeof message.attachmentId === 'string') {
       if (message.owner !== owner || !ownsDocument(source)) return { ok: false };

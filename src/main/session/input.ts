@@ -253,6 +253,7 @@ const RECEIPT_UNCONFIRMED = 'Native Send receipt was not confirmed.';
 const GEMINI_SEND_WITHDRAWN = 'OneCode did not click Send. Review the draft in Gemini.';
 const CHATGPT_SEND_WITHDRAWN = 'ChatGPT kept the unsent draft. Clear it in ChatGPT and retry from OneCode for fresh authorization.';
 const CHATGPT_SEND_CLEARED = 'OneCode cleared its unsent draft. Retry the message in OneCode.';
+const CHATGPT_ATTACHMENT_MODEL_WITHDRAWN = 'ChatGPT could not confirm the requested model or reasoning after upload. Review the unsent draft in ChatGPT.';
 /** The page clicked Send, yet its exact text stayed in the composer and no new user row appeared. */
 const SEND_NOT_TAKEN = 'Native Send did not take the message.';
 const NOT_TAKEN_FAILED = 'Not sent: the provider did not accept the message.';
@@ -512,7 +513,8 @@ export function deliveryProof(row: Readonly<InputEntry>): DeliveryProof {
   // receipt is a gap in the record, not proof that nothing was sent.
   if (row.state === 'sent') return 'unconfirmed';
   if (terminal(row)) return neverAuthorized(row) || row.error === GEMINI_SEND_WITHDRAWN ||
-    row.error === CHATGPT_SEND_WITHDRAWN || row.error === CHATGPT_SEND_CLEARED ? 'not_sent' : 'unconfirmed';
+    row.error === CHATGPT_SEND_WITHDRAWN || row.error === CHATGPT_SEND_CLEARED ||
+    row.error === CHATGPT_ATTACHMENT_MODEL_WITHDRAWN ? 'not_sent' : 'unconfirmed';
   return row.state === 'queued' || (row.state === 'browser' && neverAuthorized(row)) ? 'pending' : 'unconfirmed';
 }
 const preparable = (row: InputEntry): boolean => (row.recovery?.retryAt ?? 0) <= Date.now() &&
@@ -1090,7 +1092,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     // An explicit reviewed resend may replace a proven pre-send failure in the same
     // local chat. An ambiguous native Send still owns its receipt; never replay it.
     const retryOpening = !!(input.sessionId && requestedSession?.origin?.kind === 'desktop' && !requestedSession.conversationId &&
-      previousOpening && terminal(previousOpening) && neverAuthorized(previousOpening));
+      previousOpening && deliveryProof(previousOpening) === 'not_sent');
     let toolImages: InputImage[] | undefined;
     let injectionOwner: { conversationId: string; turnId: string } | undefined;
     // Inject now reaches the model only as a real message (see sessionInputPolicy): when the running
@@ -2990,10 +2992,16 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
     if (entry.nativeRecovery?.phase === 'refresh-dispatched') return false;
     // Only the owning browser document can report a definite veto before its
     // native click. Retire the spent claim without refunding or replaying it.
-    if (detail === 'send-withdrawn-before-click') {
-      const withdrawal = entry.chatProvider === 'gemini' ? GEMINI_SEND_WITHDRAWN :
-        entry.chatProvider === 'chatgpt' && entry.conversationId && entry.directTurn
-          ? source?.draftCleared ? CHATGPT_SEND_CLEARED : CHATGPT_SEND_WITHDRAWN : null;
+    if (detail === 'send-withdrawn-before-click' || detail === 'attachment-withdrawn-before-click' || detail === 'attachment-model-withdrawn-before-click') {
+      let withdrawal: string | null = null;
+      if (detail === 'send-withdrawn-before-click') {
+        if (entry.chatProvider === 'gemini') withdrawal = GEMINI_SEND_WITHDRAWN;
+        else if (entry.chatProvider === 'chatgpt' && entry.conversationId && entry.directTurn)
+          withdrawal = source?.draftCleared ? CHATGPT_SEND_CLEARED : CHATGPT_SEND_WITHDRAWN;
+      } else if (entry.chatProvider === 'chatgpt' && current.some(row => sameDelivery(entry, row) &&
+          row.owner === owner && (row.images?.length || row.attachments?.length))) {
+        withdrawal = detail === 'attachment-model-withdrawn-before-click' ? CHATGPT_ATTACHMENT_MODEL_WITHDRAWN : CHATGPT_SEND_WITHDRAWN;
+      }
       if (!withdrawal || entry.recovery || !entry.requiresAuthorization || !entry.claimedBrowser ||
           entry.claimedBrowser !== source?.browser || entry.conversationId !== source?.conversationId ||
           (!entry.conversationId && !entry.opening)) return false;
