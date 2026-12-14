@@ -14,7 +14,7 @@
  */
 (() => {
   'use strict';
-  const OBSERVER_VERSION = 8;
+  const OBSERVER_VERSION = 9;
   const prior = window.__cosUsageObserver;
   // An extension update re-executes this file in pages that stay open, and the same protocol
   // version used to keep the *old* code running until the tab was reloaded — measured
@@ -42,6 +42,31 @@
   const CONVERSATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // @ehkogh/#318: the alternate shell also uses bare UUID workflow ids.
   const REQUEST = /^(?:wfr_[a-zA-Z0-9_-]{1,96}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+  const ATTACHMENT_ID = /^file[_-][A-Za-z0-9_-]{8,100}$/;
+  // Both the outgoing question and the accepted native user message carry
+  // the same file IDs. Image metadata alone does not attach pixels to a
+  // question: each image must also be referenced from its content.
+  function userAttachmentReceipt(message) {
+    const attachments = message?.metadata?.attachments;
+    if (!Array.isArray(attachments) || !attachments.length || attachments.length > 20) return null;
+    const types = new Map();
+    for (const file of attachments) {
+      if (typeof file?.id !== 'string' || !ATTACHMENT_ID.test(file.id) || typeof file.mime_type !== 'string' || types.has(file.id)) return null;
+      types.set(file.id, file.mime_type.startsWith('image/'));
+    }
+    const parts = message.content?.parts;
+    if (!Array.isArray(parts) || parts.length > 64) return null;
+    const images = new Set();
+    for (const part of parts) {
+      if (part?.content_type !== 'image_asset_pointer') continue;
+      const id = typeof part.asset_pointer === 'string' && part.asset_pointer.startsWith('sediment://') &&
+        part.asset_pointer.slice('sediment://'.length);
+      if (!id || types.get(id) !== true || images.has(id)) return null;
+      images.add(id);
+    }
+    if ([...types].some(([id, image]) => image && !images.has(id))) return null;
+    return { images: [...images].sort(), files: [...types.keys()].filter(id => !images.has(id)).sort() };
+  }
   const CONVERSATION_FIELD = /(?:^|[,{\s])\"conversation_id\"\s*:\s*\"([0-9a-f-]{36})\"/gi;
   // Passive evidence only: no polling, and no full response survives a scan. Retain a
   // small replay window for document_start -> content-script readiness and deduplicate
@@ -349,9 +374,12 @@
       const sightings = appSightingsOf(body?.message);
       const question = includeAcceptedUser && body?.type === 'input_message' ? body.input_message : null;
       const parts = question?.content?.parts;
-      const acceptedUser = question?.author?.role === 'user' && typeof question.id === 'string' && CONVERSATION.test(question.id) &&
-        question.content?.content_type === 'text' && Array.isArray(parts) && parts.length > 0 && parts.length <= 32 &&
-        parts.every(part => typeof part === 'string') ? { id: question.id, text: parts.join('\n') } : null;
+      const validQuestion = question?.author?.role === 'user' && typeof question.id === 'string' && CONVERSATION.test(question.id);
+      const contentType = question?.content?.content_type;
+      const acceptedUser = validQuestion && Array.isArray(parts) && parts.length > 0 && parts.length <= 64 &&
+        (contentType === 'text' && parts.every(part => typeof part === 'string') || contentType === 'multimodal_text')
+        ? { id: question.id, text: parts.filter(part => typeof part === 'string').join('\n'),
+          attachmentReceipt: userAttachmentReceipt(question) } : null;
       return requestIds.size || sightings.length || acceptedUser
         ? { conversationId, requestIds: [...requestIds], sightings, acceptedUser } : null;
   }
@@ -367,7 +395,8 @@
       const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value));
       return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
     }));
-    if (active) post({ type: 'cos-accepted-user', conversationId, id: user.id, observedAt, digests }, location.origin);
+    if (active) post({ type: 'cos-accepted-user', conversationId, id: user.id, observedAt, digests,
+      ...(user.attachmentReceipt ? { attachmentReceipt: user.attachmentReceipt } : {}) }, location.origin);
   }
   async function inspectRequestOrigins(response, observedAt) {
     if (!active) return;
@@ -517,7 +546,10 @@
       // The same request is the one record of a question that ChatGPT cannot redraw away: a new
       // chat's first question can leave the page before it is read once (#942). Its exact id lets
       // the isolated world confirm the Send it just clicked. Ids only: the prompt stays here.
-      if (messageIds.length === 1) post({ type: 'cos-send-request', messageIds, observedAt }, location.origin);
+      if (messageIds.length === 1) {
+        const attachmentReceipt = userAttachmentReceipt(users[0]);
+        post({ type: 'cos-send-request', messageIds, observedAt, ...(attachmentReceipt ? { attachmentReceipt } : {}) }, location.origin);
+      }
     } catch { /* A body this reader does not understand proves nothing. */ }
   }
   const inspectedResponses = new WeakSet();
@@ -614,6 +646,7 @@
   window.addEventListener('pagehide', hide);
   window.__cosUsageObserver = {
     version: OBSERVER_VERSION,
+    userAttachmentReceipt,
     refresh() { installFetchObserver(); installSocketObserver(); return active; },
     current: () => active && window.fetch === observedFetch && window.WebSocket === observedWebSocket,
     dispose() {

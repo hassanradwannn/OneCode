@@ -780,6 +780,8 @@
         // ChatGPT's own mark for text it stored as escaped Markdown (page-inserted text).
         ...(message.metadata?.serialization_metadata?.render_format === 'markdown' ? { markdown: true } : {}),
         ...(attachments.length ? { attachments } : {}),
+        ...(attachments.length || Array.isArray(message.metadata?.attachments)
+          ? { attachmentReceipt: window.__cosUsageObserver?.userAttachmentReceipt?.(message) } : {}),
         order: index,
         createTime: authoredTime(message)
       });
@@ -1735,6 +1737,7 @@
         rawText: userCandidates[c].rawText,
         ...(userCandidates[c].markdown ? { markdown: true } : {}),
         ...(userCandidates[c].attachments ? { attachments: userCandidates[c].attachments } : {}),
+        ...(userCandidates[c].attachmentReceipt ? { attachmentReceipt: userCandidates[c].attachmentReceipt } : {}),
         renderedHtml: ''
       });
     }

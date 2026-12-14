@@ -2681,7 +2681,8 @@ var CLF_DOM = (() => {
         // still names that question exactly; the caller decides whether to take its id.
         if (acceptUserReceipt && sentRequest && clickedAt !== null) {
           const sent = safe(() => sentRequest(clickedAt), null);
-          if (sent && !priorUserIds.has(sent.id) && acceptUserReceipt({ id: sent.id, role: 'user', sentRequest: true }, currentConversation)) {
+          if (sent && !priorUserIds.has(sent.id) && acceptUserReceipt({ id: sent.id, role: 'user', sentRequest: true,
+            attachmentReceipt: sent.attachmentReceipt }, currentConversation)) {
             return true;
           }
         }
@@ -2899,16 +2900,25 @@ var CLF_DOM = (() => {
   }
 
   function composerImagePreview(button) {
-    const tile = button.closest('[data-composer-attachments] [role="button"][aria-label]');
-    if (!tile || tile === button) return;
-    const name = tile.getAttribute('aria-label');
-    const actions = [...tile.querySelectorAll('button')];
-    if (name && actions.length === 1 && actions[0] === button) {
-      const images = tile.querySelectorAll('img');
-      if (images.length !== 1) return;
+    const host = button.closest('[data-composer-attachments]');
+    if (!host || button.querySelector('img')) return;
+    const removal = button.getAttribute('aria-label') || '';
+    // The tile owns a preview action and its companion remove action. Use
+    // their shared attachment, whether the preview is a button or a role.
+    for (let tile = button.parentElement; tile && tile !== host; tile = tile.parentElement) {
+      const actions = [...tile.querySelectorAll('button')];
+      if (actions.length > 2) return;
+      const legacyPreview = actions.length === 1 && tile.matches('[role="button"][aria-label]');
+      const preview = legacyPreview ? tile : actions.find(action => action !== button && action.querySelector('img'));
+      if (!preview) continue;
+      const name = preview.getAttribute('aria-label');
+      const images = preview.querySelectorAll('img');
+      if (!name || images.length !== 1) return;
       const image = images[0];
-      if (image.getAttribute('alt') === name || (composerImageSource(image) &&
-          button.getAttribute('aria-label')?.endsWith(` ${name}`))) return { name, image };
+      if ((legacyPreview && image.getAttribute('alt') === name) || (removal !== name &&
+          removal.endsWith(` ${name}`) && (image.getAttribute('alt') === name || composerImageSource(image))))
+        return { name, image };
+      return;
     }
   }
 
@@ -3261,7 +3271,7 @@ var CLF_DOM = (() => {
           // A ready composer can redraw filenames. Give the complete native
           // batch time to settle, then report a mismatch instead of waiting
           // for the long upload deadline when all its tiles already exist.
-          return waitForEvidence('upload-attachment-mismatch', ready && tiles.length === images.length);
+          return waitForEvidence('upload-attachment-mismatch', ready);
         }
         unsettled = null;
         if (!sameTiles && ownedTiles !== tiles) {

@@ -1146,13 +1146,22 @@ async function dispatchTracked(
         : invokeHandler()
   );
   markTiming('handler');
-  if (identityRefusals.has(result)) rememberIdentityRefusal(requestId, name);
+  const identityRefused = identityRefusals.has(result);
+  if (identityRefused) rememberIdentityRefusal(requestId, name);
   // Identity, once, from this call's own evidence — see callerConversation. `agents` has
   // already established its own inside the call and adopted it, and re-reading here would
   // only be able to disagree with the stronger answer it waited for.
   if (!context.caller.conversationId) {
     const resolved = callerConversation(name, startedAt, requestId);
     if (resolved) setCallerConversation(context, resolved);
+  }
+  // With neither an owner nor a request ID, a typed pre-execution refusal
+  // cannot be reconciled. Report it to the caller without creating activity
+  // for a tool that never ran or asking a browser chat to reload.
+  if (identityRefused && result.structuredContent?.executed === false &&
+      !context.caller.requestId && !context.caller.conversationId) {
+    logInfo(`tool ${name} refused before execution: no exact caller proof`);
+    return result;
   }
   await reconcileAgentRequestOwners().catch(error => {
     logWarn(`Worker ownership recovery deferred after tool completion: ${error instanceof Error ? error.message : String(error)}`);

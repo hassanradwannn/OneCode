@@ -66,6 +66,12 @@ export const inputArgs = z.object({
   reasoningEffort: z.enum(REASONING_EFFORTS).nullable()
 });
 export type InputArgs = z.infer<typeof inputArgs>;
+const nativeAttachmentIds = z.array(z.string().regex(/^file[_-][A-Za-z0-9_-]{8,100}$/)).max(20);
+const nativeAttachmentReceipt = z.object({ images: nativeAttachmentIds, files: nativeAttachmentIds }).strict()
+  .refine(({ images, files }) => {
+    const all = [...images, ...files];
+    return all.length > 0 && all.length <= 20 && new Set(all).size === all.length;
+  });
 /** One refresh of an already-sent tool-free Gemini warmup, never task Send authority. */
 export const warmupRecoverySchema = z.object({
   spent: z.literal(true), questionId: z.string().min(1).max(256).nullable(), at: z.number().int().nonnegative(),
@@ -175,6 +181,9 @@ const entrySchema = inputArgs.extend({
   /** Explicit live Steer may not borrow a retained MCP window after native turn end. */
   toolSteer: z.literal(true).optional(),
   sendAuthorizedAt: z.number().optional(),
+  /** The exact authorized ChatGPT Send requires proof of its native attachments. */
+  requiresChatGPTAttachmentReceipt: z.literal(true).optional(),
+  chatGPTAttachmentReceipt: nativeAttachmentReceipt.optional(),
   apiCancelledBeforeInsertion: z.literal(true).optional(),
   providerStartedAt: z.number().optional(),
   /** One native account-rejection Retry and, only if it restores a draft, one Send. */
@@ -528,6 +537,15 @@ const browserOrder = (rows: InputEntry[]): InputEntry[] => ordered(rows).sort((a
   (a.sendNowAt ?? Number.MAX_SAFE_INTEGER) - (b.sendNowAt ?? Number.MAX_SAFE_INTEGER));
 const companionOf = (rows: InputEntry[], row: InputEntry): InputEntry | undefined => rows.find(root => root.companionInputId === row.id);
 const sameDelivery = (root: InputEntry, row: InputEntry): boolean => row.id === root.id || row.id === root.companionInputId;
+function attachmentCounts(rows: InputEntry[], entry: InputEntry): { images: number; files: number } {
+  let images = 0, files = 0;
+  for (const row of rows.filter(row => sameDelivery(entry, row))) {
+    const attachedImages = (row.attachments ?? []).filter(file => file.mimeType.startsWith('image/')).length;
+    images += (row.images?.length ?? 0) + attachedImages;
+    files += (row.attachments?.length ?? 0) - attachedImages;
+  }
+  return { images, files };
+}
 function combinedInput(root: InputEntry, companion?: InputEntry): InputEntry {
   if (!companion) return root;
   const images = inputArgs.shape.images.parse([...root.images ?? [], ...companion.images ?? []]);
@@ -1622,7 +1640,9 @@ export function authorizeBrowserInput(id: string, owner: string, conversationId:
       const session = row.sessionId ? await getSession(row.sessionId) : null;
       if (!companion || !session || !queuedAfterTurn({ ...companion, state: 'queued' }, session)) return false;
     }
+    const counts = row.chatProvider === 'chatgpt' ? attachmentCounts(current, row) : null;
     await commit(current.map(entry => sameDelivery(row, entry) ? { ...entry, sendAuthorizedAt: Date.now(),
+      ...(entry === row && counts && (counts.images || counts.files) ? { requiresChatGPTAttachmentReceipt: true as const } : {}),
       ...(entry === row && row.nativeSkill ? { deliveryText: nativeSkillSelected === true ? row.nativeSkill.text : row.nativeSkill.fallbackText,
         nativeSkillSelected: nativeSkillSelected === true } : {}) } : entry));
     // Recorder work is serialized independently and can arrive during the durable
@@ -2568,8 +2588,9 @@ export function bindBrowserInputProject(id: string, owner: string, conversationI
     return true;
   });
 }
-export function acknowledgeBrowserInput(id: string, owner: string, conversationId?: string | null, messageId?: string, beforeChanged?: () => void): Promise<boolean> {
-  return serial(() => commitBrowserInputReceipt(id, owner, conversationId, messageId, beforeChanged));
+export function acknowledgeBrowserInput(id: string, owner: string, conversationId?: string | null, messageId?: string, beforeChanged?: () => void,
+  attachmentReceipt?: unknown): Promise<boolean> {
+  return serial(() => commitBrowserInputReceipt(id, owner, conversationId, messageId, beforeChanged, attachmentReceipt));
 }
 
 /** Attach the already accepted broker assignment to its ordinary durable outbox row. */
@@ -2724,7 +2745,8 @@ export async function browserInputForReceipt(id: string, owner: string): Promise
 }
 
 /** Called only while the input queue is held. Both live and recovered receipts settle here. */
-async function commitBrowserInputReceipt(id: string, owner: string, conversationId?: string | null, messageId?: string, beforeChanged?: () => void): Promise<boolean> {
+async function commitBrowserInputReceipt(id: string, owner: string, conversationId?: string | null, messageId?: string, beforeChanged?: () => void,
+  attachmentReceipt?: unknown): Promise<boolean> {
   const current = await load();
   const entry = current.find((row) => row.id === id && row.owner === owner);
   if (entry && companionOf(current, entry)) return false;
@@ -2738,6 +2760,14 @@ async function commitBrowserInputReceipt(id: string, owner: string, conversation
   if (messageId !== undefined && (!messageId || messageId.length > 256)) return false;
   if ((entry.state !== 'browser' && entry.state !== 'cancelled') || (entry.state === 'cancelled' && entry.deliveredAt !== undefined)) { await publishHistory(); return true; }
   const deliveredConversation = conversationId ?? entry.conversationId;
+  let chatGPTAttachmentReceipt: InputEntry['chatGPTAttachmentReceipt'];
+  if (entry.requiresChatGPTAttachmentReceipt) {
+    const proof = nativeAttachmentReceipt.safeParse(attachmentReceipt);
+    const expected = attachmentCounts(current, entry);
+    if (!proof.success || proof.data.images.length !== expected.images || proof.data.files.length !== expected.files ||
+        !deliveredConversation || !isProviderNativeQuestionId('chatgpt', deliveredConversation, messageId)) return false;
+    chatGPTAttachmentReceipt = proof.data;
+  }
   if (entry.purpose !== 'decision' && deliveredConversation && chatProviderForConversation(deliveredConversation) === 'claude' &&
       !isProviderNativeQuestionId('claude', deliveredConversation, messageId)) return false;
   if (entry.opening && deliveredConversation) {
@@ -2757,6 +2787,7 @@ async function commitBrowserInputReceipt(id: string, owner: string, conversation
     // as unsent/unconfirmed after its native receipt has arrived.
     error: undefined,
     apiRecovery: undefined,
+    ...(chatGPTAttachmentReceipt ? { chatGPTAttachmentReceipt } : {}),
     // A user cancellation that lost the race with native Send must not resurrect automation or
     // later plan checkpoints merely because the provider eventually proved the first delivery.
     ...(entry.state === 'cancelled' && entry.cancelledByUser && entry.stages?.length ? { stagesApplied: true } : {}),
@@ -2782,6 +2813,7 @@ export function reconcileRecordedBrowserInput(sessionId: string, conversationId:
     const candidates = current.filter(row => row.sessionId === sessionId && row.conversationId === conversationId &&
       row.owner && row.claimedBrowser === browser && row.offeredAt !== undefined && row.requiresAuthorization &&
       row.sendAuthorizedAt !== undefined && row.deliveredAt === undefined && !row.messageId &&
+      !row.requiresChatGPTAttachmentReceipt &&
       !row.cancelledByUser && (row.state === 'browser' || unconfirmedAuthorizedInput(row)) &&
       row.deliveryText && !companionOf(current, row));
     if (!candidates.length || (await getSession(sessionId))?.conversationId !== conversationId) return false;

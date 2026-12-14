@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 179;
+  const RECORDER_VERSION = 180;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -903,6 +903,7 @@
     const actual = authored.length === 1 ? authored[0].rawText : message.text;
     return typeof actual === 'string' && actual.length <= 256000 ? { text: actual, canonical: authored.length === 1,
       markdown: authored.length === 1 && authored[0].markdown === true,
+      ...(authored[0]?.attachmentReceipt ? { attachmentReceipt: authored[0].attachmentReceipt } : {}),
       ...(authored[0]?.attachments?.length ? { attachments: authored[0].attachments } : {}) } : null;
   }
   function recordedUserAttachments(message, source) {
@@ -952,25 +953,37 @@
   const SENT_REQUEST_MS = 10_000;
   const sentRequests = [];
   const acceptedUserReceipts = [];
+  function readAttachmentReceipt(value) {
+    const images = value?.images, files = value?.files;
+    if (!Array.isArray(images) || !Array.isArray(files)) return null;
+    const ids = [...images, ...files];
+    if (!ids.length || ids.length > 20 || new Set(ids).size !== ids.length ||
+        ids.some(id => typeof id !== 'string' || !/^file[_-][A-Za-z0-9_-]{8,100}$/.test(id))) return null;
+    return { images: images.slice().sort(), files: files.slice().sort() };
+  }
+  function sameAttachmentReceipt(a, b) {
+    return !!a && !!b && a.images.join() === b.images.join() && a.files.join() === b.files.join();
+  }
   async function submittedUserDigest(text) {
     if (!text || !crypto.subtle || typeof TextEncoder !== 'function') return null;
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
     return [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
   }
-  function acceptedUserSince(since, digest) {
+  function acceptedUserSince(since, digest, submission = null) {
     if (!digest) return null;
     const route = CLF_DOM.conversationId();
     if (!route) return null;
     const ids = new Set(acceptedUserReceipts.filter(receipt => receipt.conversationId === route &&
-      receipt.observedAt >= since && receipt.observedAt - since <= SENT_REQUEST_MS && receipt.digests.includes(digest))
+      receipt.observedAt >= since && receipt.observedAt - since <= SENT_REQUEST_MS && receipt.digests.includes(digest) &&
+      (!submission || receipt.id === submission.id && sameAttachmentReceipt(receipt.attachmentReceipt, submission.attachmentReceipt)))
       .map(receipt => receipt.id));
-    return ids.size === 1 ? { id: ids.values().next().value } : null;
+    return ids.size === 1 ? { id: ids.values().next().value, attachmentReceipt: submission?.attachmentReceipt } : null;
   }
   // A Send started in this document's earlier epoch keeps its request when the first route of
   // the chat it opened advances the epoch (submittedSendLifetime holds that send through it).
   function sentRequestSince(since, sendEpoch = epoch) {
     const sent = sentRequests.find(entry => entry.epoch === sendEpoch && entry.at >= since);
-    return sent && sent.at - since <= SENT_REQUEST_MS ? { id: sent.id } : null;
+    return sent && sent.at - since <= SENT_REQUEST_MS ? sent : null;
   }
   /** Temporary-planner-only fallback for an accepted user row left on the immediately older Fiber scan. */
   function acceptedTemporaryDecisionUser(message, decision) {
@@ -4441,6 +4454,7 @@
         file && typeof file.id === 'string' && file.id.length > 0 && file.id.length <= 100 && typeof file.name === 'string' && file.name.length > 0 && file.name.length <= 200 &&
         /^image\/[a-z0-9.+-]{1,80}$/i.test(file.mimeType) && Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= 512 * 1024 * 1024)
         .map(({ id, name, size, mimeType }) => ({ id, name, size, mimeType })) : [];
+      const attachmentReceipt = entry.role === 'user' ? readAttachmentReceipt(entry.attachmentReceipt) : null;
       // Whole markup or none, for the same reason the wire bound above drops it.
       const renderedHtml =
         typeof entry.renderedHtml === 'string' && entry.renderedHtml.length <=
@@ -4476,6 +4490,7 @@
         // A boolean from MAIN; only `true` exactly means ChatGPT stored this as escaped Markdown.
         ...(entry.role === 'user' && entry.markdown === true ? { markdown: true } : {}),
         ...(attachments.length ? { attachments } : {}),
+        ...(attachmentReceipt ? { attachmentReceipt } : {}),
         renderedHtml,
         sectionIndex:
           Number.isInteger(entry.sectionIndex) && entry.sectionIndex >= 0 && entry.sectionIndex < 64
@@ -4489,7 +4504,8 @@
         continue;
       }
       const prior = messages[priorAt];
-      if (prior.rawText === rawText && prior.renderedHtml === renderedHtml && JSON.stringify(prior.attachments || []) === JSON.stringify(attachments)) {
+      if (prior.rawText === rawText && prior.renderedHtml === renderedHtml && JSON.stringify(prior.attachments || []) === JSON.stringify(attachments) &&
+          JSON.stringify(prior.attachmentReceipt ?? null) === JSON.stringify(attachmentReceipt)) {
         if (prior.responseToQuestionId && message.responseToQuestionId && prior.responseToQuestionId !== message.responseToQuestionId) {
           conflictingMessages.add(messageId); continue;
         }
@@ -14777,16 +14793,19 @@
         !Number.isFinite(observedAt) || observedAt > now || now - observedAt > DESKTOP_RECEIPT_MS ||
         !Array.isArray(digests) || digests.length < 1 || digests.length > 2 ||
         digests.some(value => typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value))) return;
-    acceptedUserReceipts.push({ conversationId: owner, id, observedAt, digests });
+    acceptedUserReceipts.push({ conversationId: owner, id, observedAt, digests,
+      attachmentReceipt: readAttachmentReceipt(event.data.attachmentReceipt) });
     if (acceptedUserReceipts.length > 8) acceptedUserReceipts.shift();
     for (const check of pageViewChecks) void check();
   });
   window.addEventListener('message', (event) => {
     if (!alive || event.source !== window || event.origin !== location.origin || event.data?.type !== 'cos-send-request') return;
-    const at = Date.now();
+    const now = Date.now(), observedAt = event.data.observedAt;
     const ids = Array.isArray(event.data.messageIds) ? event.data.messageIds : [];
     if (ids.length !== 1 || typeof ids[0] !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ids[0])) return;
-    sentRequests.push({ id: ids[0], at, epoch });
+    const attachmentReceipt = readAttachmentReceipt(event.data.attachmentReceipt);
+    if (attachmentReceipt && (!Number.isFinite(observedAt) || observedAt > now || now - observedAt > SENT_REQUEST_MS)) return;
+    sentRequests.push({ id: ids[0], at: attachmentReceipt ? observedAt : now, epoch, attachmentReceipt });
     while (sentRequests.length > 8) sentRequests.shift();
     // A Send still waiting on its receipt re-checks now rather than on the next page mutation.
     for (const check of pageViewChecks) void check();
@@ -15931,8 +15950,16 @@
       // ChatGPT can start returning a reply and calling Core before its page model
       // exposes the submitted question. Its accepted text echo can prove the same
       // authorized click without waiting for the rendered question to hydrate.
-      const submittedDigest = CLF_DOM.provider === 'chatgpt' && !temporary && !chatGPTAttachments
+      const submittedDigest = CLF_DOM.provider === 'chatgpt' && !temporary
         ? await submittedUserDigest(submittedText).catch(() => null) : null;
+      const uploadedImages = (input.images?.length || 0) + (input.attachments || []).filter(file => file.mimeType.startsWith('image/')).length;
+      const uploadedFiles = (input.images?.length || 0) + (input.attachments?.length || 0) - uploadedImages;
+      let attachmentSendAt = null;
+      const attachmentSubmission = since => {
+        const sent = sentRequestSince(since, forEpoch);
+        return sent?.attachmentReceipt?.images.length === uploadedImages &&
+          sent.attachmentReceipt.files.length === uploadedFiles ? sent : null;
+      };
       let receipt = null;
       let nativeSendRefusal = null;
       const answerResumed = () => CLF_DOM.provider === 'chatgpt' && !!target && !message.directTurn &&
@@ -15975,15 +16002,25 @@
         // but the id is ChatGPT's own for exactly the question that request delivered.
         if (user.sentRequest) {
           if (!conversation || user.id === previousUserId) return false;
-          receipt = { conversation, user: { id: user.id, postReceipt: true } };
+          receipt = { conversation, user: { id: user.id, postReceipt: true }, attachmentReceipt: user.attachmentReceipt };
           return true;
+        }
+        let attachmentReceipt;
+        // Accept only the same attachment IDs from that click's serialized
+        // question and ChatGPT's accepted user message. Text and thumbnail
+        // visibility alone do not prove the uploaded pixels were delivered.
+        if (chatGPTAttachments) {
+          const submission = attachmentSendAt === null ? null : attachmentSubmission(attachmentSendAt);
+          if (!submission || submission.id !== user.id ||
+              !sameAttachmentReceipt(userMessageSource(user)?.attachmentReceipt, submission.attachmentReceipt)) return false;
+          attachmentReceipt = submission.attachmentReceipt;
         }
         if (user.nativeFrameReceipt) {
           const candidate = nativeReceiptCandidates.get(user.node);
           if (!candidate || !nativeReceiptOwnSend || candidate.id !== user.id || candidate.native !== fiberTurnForNode(user.node) ||
               userSendReceipt !== nativeReceiptOwnSend || !matchesSubmittedBootstrap(user, submittedText)) return false;
           receipt = { conversation, user: { id: user.id, node: user.node,
-            section: sectionOf(user.node) || user.node, nativeFrameReceipt: true, nativeAlias: nativeAliasAtReceipt(user, conversation) } };
+            section: sectionOf(user.node) || user.node, nativeFrameReceipt: true, nativeAlias: nativeAliasAtReceipt(user, conversation) }, attachmentReceipt };
           return true;
         }
         const users = (CLF_DOM.provider === 'gemini' ? CLF_DOM.turns() : CLF_DOM.messages()).filter(row => row.role === 'user');
@@ -15991,13 +16028,18 @@
         // Freeze identity and its exact section while native Send holds the row.
         // A later explicit Steer may retain this node after its user slot unmounts.
         receipt = { conversation, user: { id: user.id, node: user.node,
-          section: sectionOf(user.node) || user.node, domReceipt: true, nativeAlias: nativeAliasAtReceipt(user, conversation) } };
+          section: sectionOf(user.node) || user.node, domReceipt: true, nativeAlias: nativeAliasAtReceipt(user, conversation) }, attachmentReceipt };
         return true;
       }, matchesSubmittedBootstrap, DESKTOP_RECEIPT_MS, why => { nativeSendRefusal = why; noteWithdraw(why); },
-      since => acceptedUserSince(since, submittedDigest) || sentRequestSince(since, forEpoch), !!message.directTurn, draft, prepareAttachments,
+      since => {
+        if (!chatGPTAttachments) return acceptedUserSince(since, submittedDigest) || sentRequestSince(since, forEpoch);
+        const submission = attachmentSubmission(since);
+        return submission ? acceptedUserSince(since, submittedDigest, submission) : null;
+      }, !!message.directTurn, draft, prepareAttachments,
       input.coreMention === false && !input.recovery && !agent,
       () => {
-        if (CLF_DOM.provider === 'chatgpt' && message.directTurn && !onTarget()) return false;
+        if (CLF_DOM.provider === 'chatgpt' && (message.directTurn || chatGPTAttachments) && !onTarget()) return false;
+        if (chatGPTAttachments) attachmentSendAt = Date.now();
         sendAttempted = true;
         if (directGeminiOpening) geminiOpeningAwaitingAck = true;
       },
@@ -16143,7 +16185,9 @@
         completeDesktopDecision();
       }
       // The claim remains inert if this ACK is lost; no duplicate send after a reload.
-      const acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id, owner: input.owner, lifetime: input.lifetime, ack: true });
+      const acknowledged = await ask({ type: 'desktop_input', id: message.id, conversationId: deliveredConversation, messageId: receipt.user?.id,
+        owner: input.owner, lifetime: input.lifetime, ack: true,
+        ...(receipt.attachmentReceipt ? { attachmentReceipt: receipt.attachmentReceipt } : {}) });
       const accepted = acknowledged?.data?.ok === true;
       if (directGeminiOpening) {
         geminiOpeningAwaitingAck = false;

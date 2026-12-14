@@ -171,7 +171,7 @@ const MODEL_REQUEST_TIMEOUT_MS = 190_000;
 /** The reason a deadline aborts with, so it is a fact the caller can act on rather than prose. */
 const TIMED_OUT = 'the app took too long to answer';
 /** Bumped only when the request/response shape changes; the app compares it. */
-const BRIDGE_PROTOCOL = 23;
+const BRIDGE_PROTOCOL = 24;
 /** Browser-owned presentation preferences also exposed by the popup. */
 const RENDER_STREAM_KEY = 'renderStreamEnabled';
 const SHOW_TIMES_KEY = 'showStreamTimes';
@@ -1653,7 +1653,7 @@ async function drainCommandAcks(targetId = null) {
         ...(withdrawn ? { detail: entry.withdrawalDetail || 'send-withdrawn-before-click',
           ...(entry.withdrawalDetail === 'attachment-model-withdrawn-before-click' ? { error: 'Requested model or reasoning could not be confirmed' } : {}),
           ...(entry.draftCleared ? { draftCleared: true } : {}) }
-          : { messageId: entry.messageId }) } : commandAckPayload(
+          : { messageId: entry.messageId, ...(entry.attachmentReceipt ? { attachmentReceipt: entry.attachmentReceipt } : {}) }) } : commandAckPayload(
         entry.id,
         entry.status === 'failed' ? 'failed' : 'sent',
         entry.error,
@@ -1749,7 +1749,9 @@ async function retireFailedCommandTab(entry) {
 /** A definite browser delivery outcome goes through the existing durable ACK journal.
  * Replays never read the current tab or send text: the captured owner and conversation
  * remain authoritative after navigation, MV3 suspension and browser/app restart. */
-async function ackDesktopInput(id, owner, conversationId, messageId, withdrawnBeforeClick = false, draftCleared = false, withdrawalDetail = null) {
+async function ackDesktopInput(id, owner, conversationId, messageId, {
+  withdrawnBeforeClick = false, draftCleared = false, withdrawalDetail = null, attachmentReceipt = null
+} = {}) {
   await load();
   if ((!conversationId && !(withdrawnBeforeClick && withdrawalDetail)) ||
       !withdrawnBeforeClick && (typeof messageId !== 'string' || !messageId || messageId.length > 256)) return { ok: false, error: 'missing_send_receipt' };
@@ -1759,13 +1761,15 @@ async function ackDesktopInput(id, owner, conversationId, messageId, withdrawnBe
   const previous = commandAckOutbox.find(entry => entry.kind === 'input' && entry.id === id);
   if (previous && (previous.owner !== owner || previous.conversationId !== conversationId || previous.messageId !== receiptMessageId ||
       Boolean(previous.withdrawnBeforeClick) !== withdrawnBeforeClick ||
-      Boolean(previous.draftCleared) !== draftCleared || (previous.withdrawalDetail ?? null) !== withdrawalDetail))
+      Boolean(previous.draftCleared) !== draftCleared || (previous.withdrawalDetail ?? null) !== withdrawalDetail ||
+      JSON.stringify(previous.attachmentReceipt ?? null) !== JSON.stringify(attachmentReceipt)))
     return { ok: false, error: 'conflicting_send_receipt' };
   if (!previous) {
     if (commandAckOutbox.length >= 200) return { ok: false, error: 'receipt_journal_full' };
     commandAckOutbox.push({ kind: 'input', id, owner, conversationId, messageId: receiptMessageId, queuedAt: Date.now(),
       ...(withdrawnBeforeClick ? { withdrawnBeforeClick: true, ...(draftCleared ? { draftCleared: true } : {}) } : {}),
-      ...(withdrawalDetail ? { withdrawalDetail } : {}) });
+      ...(withdrawalDetail ? { withdrawalDetail } : {}),
+      ...(attachmentReceipt ? { attachmentReceipt } : {}) });
   }
   await persistLive();
   scheduleRetry();
@@ -5331,7 +5335,7 @@ const HANDLERS = {
       if (message.conversationId !== conversationId || !ownsDocument(source)) return { ok: false, error: 'stale_send_receipt' };
       if (providerForUrl(tab.url) === 'gemini')
         return { [DEFERRED_REPLY]: () => ackDesktopInput(id, owner, conversationId, message.messageId) };
-      return ackDesktopInput(id, owner, conversationId, message.messageId);
+      return ackDesktopInput(id, owner, conversationId, message.messageId, { attachmentReceipt: message.attachmentReceipt });
     }
     if (message.fail === true && message.detail === 'send-withdrawn-before-click') {
       const held = inputOpenings[id];
@@ -5341,7 +5345,8 @@ const HANDLERS = {
             !await currentGeminiDocument(source, null, id))))
         return { ok: false, error: 'stale_send_receipt' };
       if (!conversationId) return call('/input/fail', { method: 'POST', body: JSON.stringify({ id, owner, conversationId, detail: message.detail }) });
-      return ackDesktopInput(id, owner, conversationId, undefined, true, provider === 'chatgpt' && message.draftCleared === true);
+      return ackDesktopInput(id, owner, conversationId, undefined,
+        { withdrawnBeforeClick: true, draftCleared: provider === 'chatgpt' && message.draftCleared === true });
     }
     if (message.fail === true && ['attachment-withdrawn-before-click', 'attachment-model-withdrawn-before-click'].includes(message.detail)) {
       const held = inputOpenings[id];
@@ -5349,7 +5354,7 @@ const HANDLERS = {
           (!conversationId && (new URL(tab.url).searchParams.get('cos-input') !== id || held?.tab !== source.tab ||
             held.inputOwner !== owner || held.inputDocumentId !== source.documentId)))
         return { ok: false, error: 'stale_send_receipt' };
-      return ackDesktopInput(id, owner, conversationId, undefined, true, false, message.detail);
+      return ackDesktopInput(id, owner, conversationId, undefined, { withdrawnBeforeClick: true, withdrawalDetail: message.detail });
     }
     if (typeof message.attachmentId === 'string') {
       if (message.owner !== owner || !ownsDocument(source)) return { ok: false };
@@ -6578,7 +6583,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 179;
+const PAGE_RECORDER_VERSION = 180;
 
 let deferredRecoveryWork = null;
 

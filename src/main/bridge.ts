@@ -3738,6 +3738,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
       if (route === '/input/answer') return json(res, 200, { ok: typeof body.response === 'string' && await completeBrowserDecision(body.id, body.owner, body.response, deliveredConversation) }, origin);
       const browser = browserOf(req);
+      if (entry.requiresChatGPTAttachmentReceipt && (!browser || entry.claimedBrowser !== browser))
+        return json(res, 409, { error: 'chatgpt_attachment_receipt_not_owned' }, origin);
       if (entry.opening && entry.chatProvider === 'gemini' && !entry.conversationId &&
           (!browser || entry.claimedBrowser !== browser || !deliveredConversation ||
            !isProviderNativeQuestionId('gemini', deliveredConversation, body.messageId)))
@@ -3745,7 +3747,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const acknowledged = await acknowledgeBrowserInput(body.id, body.owner, deliveredConversation,
         typeof body.messageId === 'string' ? body.messageId : undefined,
         deliveredConversation ? () => confirmSelectedChatReadinessFromDelivery(
-          entry.sessionId ?? entry.deliveredSessionId, deliveredConversation, browser) : undefined);
+          entry.sessionId ?? entry.deliveredSessionId, deliveredConversation, browser) : undefined, body.attachmentReceipt);
       if (acknowledged && deliveredConversation && entry.purpose === 'decision') {
         await collectRecordedBrowserDecision(deliveredConversation);
       }

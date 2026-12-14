@@ -88,4 +88,6 @@ export function extensionDownloadUrl(_version = APP_VERSION): string {
 // cannot replace the current task merely by receiving a newer journal sequence.
 // 23 – a Gemini opening may request a task credential without a native route.
 // Approval policy reads use the same endpoint without issuing a credential.
-export const BRIDGE_PROTOCOL = 23;
+// 24 – the Companion's durable ACK for a ChatGPT attachment send includes
+// the native attachment IDs confirmed on its exact accepted question.
+export const BRIDGE_PROTOCOL = 24;
