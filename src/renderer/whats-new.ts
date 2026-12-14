@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.19': {
+    lead: () => 'ChatGPT attachment delivery follows the original upload through renames.',
+    highlights: [
+      { icon: 'i-file-text', title: () => 'Send renamed uploads', text: () => 'Desktop and Remote mark an attachment message as sent after ChatGPT confirms the same native file IDs, even if it changes the filename or extension.' },
+      { icon: 'i-chat', title: () => 'Keep the chat open after a rejected Core call', text: () => 'A call refused for missing task authorization no longer appears as unattributed activity or triggers a browser reload.' }
+    ]
+  },
   '1.7.18': {
     lead: () => 'More reliable delivery for ChatGPT messages with attachments.',
     highlights: [
