@@ -185,6 +185,8 @@ const entrySchema = inputArgs.extend({
   /** The exact authorized ChatGPT Send requires proof of its native attachments. */
   requiresChatGPTAttachmentReceipt: z.literal(true).optional(),
   chatGPTAttachmentReceipt: nativeAttachmentReceipt.optional(),
+  /** Native bubbles observed for this exact Steer before its Send was confirmed. */
+  chatGPTSteerCandidates: z.array(z.string().min(1).max(256)).max(16).optional(),
   apiCancelledBeforeInsertion: z.literal(true).optional(),
   providerStartedAt: z.number().optional(),
   /** One native account-rejection Retry and, only if it restores a draft, one Send. */
@@ -2870,9 +2872,71 @@ async function commitBrowserInputReceipt(id: string, owner: string, conversation
   await publishHistory();
   return true;
 }
-/** A replacement document may capture the question after the sending document lost its ACK.
- * The complete native message, including this claim's opaque credential, proves delivery.
- * This settles the original row only; it grants no Send, new task or successor generation. */
+function needsChatGPTSteerReceipt(row: InputEntry): boolean {
+  return row.chatProvider === 'chatgpt' && !!row.directTurn?.questionId &&
+    (row.steerTurnId === row.directTurn.id || row.sendNowAt !== undefined);
+}
+
+/** Keep a provider's optimistic text bubble with its exact submitted draft until delivery is proved.
+ * The outbox already retains the full framed text. Retaining the candidate ID here keeps that
+ * observation available for a later native reply without presenting it as another sent message. */
+export function retainChatGPTSteerCandidates(conversationId: string, browser: string | null,
+  observations: ReadonlyArray<{ kind: string; messageId?: string; providerMessageId?: string;
+    responseToQuestionId?: string; text?: string; historyBeforeQuestionId?: string }>): Promise<Set<string>> {
+  if (!browser || !isChatProviderConversationId(conversationId, 'chatgpt') ||
+      !observations.some(item => item.kind === 'user_message' || (item.kind === 'assistant_message' && item.responseToQuestionId)))
+    return Promise.resolve(new Set());
+  return serial(async () => {
+    const current = await load();
+    const hidden = new Set<string>();
+    const candidates = current.filter(row => row.conversationId === conversationId && row.claimedBrowser === browser &&
+      needsChatGPTSteerReceipt(row) && !row.requiresChatGPTAttachmentReceipt && !companionOf(current, row));
+    if (!candidates.length || isChatBlocked(conversationId)) return hidden;
+    const pending = candidates.filter(row => row.owner && row.offeredAt !== undefined && row.sendAuthorizedAt !== undefined &&
+      row.requiresAuthorization && row.deliveredAt === undefined && !row.messageId && !row.cancelledByUser &&
+      (row.state === 'browser' || unconfirmedAuthorizedInput(row)) && row.deliveryText &&
+      hasCurrentLocalBinding('chatgpt', row.deliveryText, {
+        kind: 'input', input: { id: row.id, owner: row.owner, browser, offeredAt: row.offeredAt }
+      }));
+    const retained = new Map<InputEntry, string[]>();
+    for (const item of observations) {
+      const id = item.messageId;
+      if (item.kind !== 'user_message' || !id ||
+          !isProviderNativeQuestionId('chatgpt', conversationId, id) || candidates.some(row => row.messageId === id)) continue;
+      if (candidates.some(row => row.chatGPTSteerCandidates?.includes(id))) { hidden.add(id); continue; }
+      if (item.historyBeforeQuestionId || typeof item.text !== 'string') continue;
+      const text = item.text;
+      const matching = pending.filter(row => matchesAppPrompt(text, row.deliveryText!));
+      if (matching.length !== 1) continue;
+      const row = matching[0]!;
+      const prior = retained.get(row) ?? row.chatGPTSteerCandidates ?? [];
+      if (prior.includes(id)) { hidden.add(id); continue; }
+      if (prior.length >= 16) continue;
+      retained.set(row, [...prior, id]);
+      hidden.add(id);
+    }
+    if (retained.size) await commit(current.map(row => retained.has(row) ? { ...row, chatGPTSteerCandidates: retained.get(row) } : row));
+    // The paired provider can answer before the original Send receipt reaches
+    // OneCode. Write the confirmed question first so it remains ahead of its
+    // reply in canonical history. An optimistic row alone grants no receipt.
+    const replied = new Set(observations.filter(item => item.kind === 'assistant_message' && item.text?.trim() &&
+      isProviderNativeQuestionId('chatgpt', conversationId, item.providerMessageId) &&
+      isProviderNativeQuestionId('chatgpt', conversationId, item.responseToQuestionId)).map(item => item.responseToQuestionId));
+    if (!replied.size) return hidden;
+    const confirmed = pending.flatMap(row =>
+      (retained.get(row) ?? row.chatGPTSteerCandidates ?? []).filter(id => replied.has(id)).map(id => ({ row, id })));
+    if (confirmed.length === 1) {
+      const { row, id } = confirmed[0]!;
+      if (row.sessionId && (await getSession(row.sessionId))?.conversationId === conversationId &&
+          !await conversationWasSuperseded(conversationId) &&
+          await commitBrowserInputReceipt(row.id, row.owner!, conversationId, id)) hidden.delete(id);
+    }
+    return hidden;
+  });
+}
+
+/** A replacement document may recover the original claim using its exact native question or
+ * the independently observed reply to a retained Steer candidate. Neither grants another Send. */
 export function reconcileRecordedBrowserInput(sessionId: string, conversationId: string, browser: string | null): Promise<boolean> {
   return serial(async () => {
     const provider = chatProviderForConversation(conversationId);
@@ -2895,8 +2959,7 @@ export function reconcileRecordedBrowserInput(sessionId: string, conversationId:
       } }));
     if (matches.length !== 1) return false;
     const row = matches[0]!;
-    if (provider === 'chatgpt' && row.directTurn?.questionId &&
-        (row.steerTurnId === row.directTurn.id || row.sendNowAt !== undefined)) {
+    if (needsChatGPTSteerReceipt(row)) {
       // The question can be optimistic. A native reply linked to that exact
       // question resolves the claim even after a browser disconnect or reload.
       const replies = await readRecentEvents(sessionId, 16, { kinds: ['assistant_message'] });
@@ -3154,7 +3217,7 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
       await commit(current.map(row => sameDelivery(entry, row) ? retry
         ? { ...row, state: 'queued', owner: null, offeredAt: undefined, sendAuthorizedAt: undefined, requiresAuthorization: undefined,
           steerStopAuthorizedAt: undefined, deliveryText: undefined, nativeSkill: undefined, nativeSkillSelected: undefined,
-          error: undefined, notTakenRetries: (row.notTakenRetries ?? 0) + 1 }
+          chatGPTSteerCandidates: undefined, error: undefined, notTakenRetries: (row.notTakenRetries ?? 0) + 1 }
         : { ...row, state: 'failed', error: NOT_TAKEN_FAILED } : row));
       if (!retry) {
         decisionWaiters.get(id)?.reject(new Error('goal_browser_send_failed: ' + NOT_TAKEN_FAILED));

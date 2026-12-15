@@ -2394,7 +2394,7 @@ async function recordChatObservationsNow(
   // observations so a newer turn or an explicit verdict cannot be overwritten.
   const recoverableTurns = new Set(live?.openTurns);
   let recoveredFinal: { turnId: string; time: number } | undefined;
-  let newerNativeFinal: { turnId: string; questionId: string; origin: number } | undefined;
+  const newerNativeFinals = new Map<string, { turnId: string; origin: number; current: boolean }>();
   let terminalFinalAt: number | undefined;
 
   for (const item of observations) {
@@ -2508,12 +2508,15 @@ async function recordChatObservationsNow(
             !explicitEnds.has(finishingTurn)) {
           recoveredFinal = { turnId: finishingTurn, time: item.time };
         }
-        if (item.currentNativeFinal === true && state === 'final' && written.event.kind === 'assistant_message' &&
+        if (state === 'final' && written.event.kind === 'assistant_message' &&
             item.responseToQuestionId && written.event.responseToQuestionId === item.responseToQuestionId &&
             written.event.providerMessageId && !canonicalTurn && chatProviderForConversation(conversationId) === 'chatgpt' &&
-            live?.turnId && recoverableTurns.has(live.turnId) && !explicitEnds.has(live.turnId)) {
-          newerNativeFinal = { turnId: live.turnId, questionId: item.responseToQuestionId,
-            origin: written.event.origin ?? written.event.seq };
+            live?.turnId && recoverableTurns.has(live.turnId) && !explicitEnds.has(live.turnId) &&
+            (item.currentNativeFinal === true || written.event.activeContentRevision === true && written.event.message.text.trim())) {
+          const prior = newerNativeFinals.get(item.responseToQuestionId);
+          if (!prior?.current || item.currentNativeFinal === true) newerNativeFinals.set(item.responseToQuestionId, {
+            turnId: live.turnId, origin: written.event.origin ?? written.event.seq, current: item.currentNativeFinal === true
+          });
         }
         if (
           written.event.kind === 'assistant_message' &&
@@ -2755,19 +2758,29 @@ async function recordChatObservationsNow(
     activity.at = Math.max(activity.at ?? 0, terminalFinalAt);
     activity.terminal = true;
   }
-  let supersedingQuestionId: string | undefined;
-  if (newerNativeFinal && live?.turnId === newerNativeFinal.turnId && !completion) {
+  let superseding: { questionId: string; turnId: string } | undefined;
+  if (newerNativeFinals.size && !completion) {
     const summary = await getSession(sessionId);
-    const open = summary?.timelineTurns?.[newerNativeFinal.turnId];
     const question = summary?.nativeQuestion;
-    if (summary?.conversationId === conversationId && summary.activeTurnId === newerNativeFinal.turnId &&
-        open?.questionId && question?.messageId === newerNativeFinal.questionId && open.questionId !== question.messageId &&
+    const newerNativeFinal = question && newerNativeFinals.get(question.messageId);
+    const open = newerNativeFinal && summary?.timelineTurns?.[newerNativeFinal.turnId];
+    if (question && newerNativeFinal && live?.turnId === newerNativeFinal.turnId &&
+        summary?.conversationId === conversationId && summary.activeTurnId === newerNativeFinal.turnId &&
+        open?.questionId && open.questionId !== question.messageId &&
         open.origin < question.origin && question.origin < newerNativeFinal.origin) {
-      supersedingQuestionId = question.messageId;
+      // A delivered OneCode question is durable evidence of this newer Send.
+      // Its exact native final can retire the old generation even if the page
+      // lost its current-turn projection while that Send was being confirmed.
+      const delivered = newerNativeFinal.current ? null : await readLatestUserMessage(sessionId);
+      if (newerNativeFinal.current || delivered?.messageId === question.messageId && delivered.inputId &&
+          delivered.inputDelivery === 'confirmed' &&
+          (delivered.origin ?? delivered.seq) === question.origin)
+        superseding = { questionId: question.messageId, turnId: newerNativeFinal.turnId };
     }
   }
-  const recoveredEnd = supersedingQuestionId && newerNativeFinal
-    ? { turnId: newerNativeFinal.turnId, time: Date.now(), outcome: 'interrupted' as const }
+  const supersedingQuestionId = superseding?.questionId;
+  const recoveredEnd = superseding
+    ? { turnId: superseding.turnId, time: Date.now(), outcome: 'interrupted' as const }
     : recoveredFinal && completion ? { ...recoveredFinal, outcome: 'completed' as const } : null;
   if (recoveredEnd && live?.turnId === recoveredEnd.turnId && live.openTurns.has(recoveredEnd.turnId)) {
     const { turnId, time, outcome } = recoveredEnd;

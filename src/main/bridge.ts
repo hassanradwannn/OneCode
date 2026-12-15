@@ -45,7 +45,7 @@ export { setBrowserWorkArea } from './browser-window-layout.js';
 import { pendingBrowserPreferenceRequest, acknowledgeBrowserPreferences } from './browser-preferences.js';
 import { sessionFinishHeld, releaseSessionFinish, getSessionFinishDraft, sessionFinishWaiting } from './session/finish.js';
 import { observeUsage } from './session/usage.js';
-import { pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, reconcileRecordedBrowserInput, attachRecordedOpeningInput, bindBrowserInputProject, bindGeminiOpeningInput, prepareGeminiInputClaim, geminiInputBindingStatus, failBrowserInput, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, advanceInputRefresh, permitSteeringClose, permitGeminiWarmupRefresh, permitGeminiWarmupInitialization, reserveWarmupInitialization, warmupRecoverySchema, warmupRecoveryView, adoptWarmupRecovery, type WarmupRecovery, type WarmupDocument, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, endRecoveryInput, retryUnclaimedInput, failInputsForDeletedConversation } from './session/input.js';
+import { pendingBrowserInputs, claimBrowserInput, acknowledgeBrowserInput, reconcileRecordedBrowserInput, retainChatGPTSteerCandidates, attachRecordedOpeningInput, bindBrowserInputProject, bindGeminiOpeningInput, prepareGeminiInputClaim, geminiInputBindingStatus, failBrowserInput, completeBrowserDecision, listInputs, fileSilenceInput, fileRecoveryInput, advanceRecoveryInput, advanceInputRefresh, permitSteeringClose, permitGeminiWarmupRefresh, permitGeminiWarmupInitialization, reserveWarmupInitialization, warmupRecoverySchema, warmupRecoveryView, adoptWarmupRecovery, type WarmupRecovery, type WarmupDocument, hasQueuedAfterTurnInput, inputBeforeGoal, pendingQueuedPickups, recordQueuedPickupAttemptNow, syncQueuedPickupRecoveryNow, deferSilenceInput, revokeSilenceInputs, endRecoveryInput, retryUnclaimedInput, failInputsForDeletedConversation } from './session/input.js';
 /**
  * The local bridge between the Chrome extension and this app.
  *
@@ -3992,10 +3992,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // a tab or an assistant reply alone is not evidence of a delivered user message.
       if (observations.some(item => item.kind === 'user_message'))
         await attachRecordedOpeningInput(id, browserOf(req), observations);
-      const result = await recordChatObservations(id, observations, agent);
+      const candidates = await retainChatGPTSteerCandidates(id, browserOf(req), observations);
+      const transcript = candidates.size ? observations.filter(item =>
+        item.kind !== 'user_message' || !item.messageId || !candidates.has(item.messageId)) : observations;
+      const result = await recordChatObservations(id, transcript, agent);
       const superseded = await conversationWasSuperseded(id);
       if (!superseded && result.sessionId) {
-        if (!await reconcileChatgptWorkerSend(id, result.sessionId, browserOf(req), observations))
+        if (!await reconcileChatgptWorkerSend(id, result.sessionId, browserOf(req), transcript))
           return json(res, 503, { error: 'worker_receipt_not_durable', retryable: true }, origin);
         await reconcileRecordedBrowserInput(result.sessionId, id, browserOf(req));
       }
@@ -4033,7 +4036,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         forgetGoalWatch(id);
         compactionWatch.delete(id);
       } else {
-        await noteRecoveryObservations(id, result.sessionId, observations, result.activity);
+        await noteRecoveryObservations(id, result.sessionId, transcript, result.activity);
       }
       // How full this chat is, measured by the app's own session record rather than by
       // anything the model said about itself, and fed in before the finish reconciliation
@@ -4054,7 +4057,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       // reconcile against the just-written durable session rather than treating one transport
       // envelope as a lifecycle boundary.
       if (agent && agent !== PRIME_ID && result.sessionId) {
-        if (!(await reconcileWorkerFinish(id, result.sessionId, observations))) {
+        if (!(await reconcileWorkerFinish(id, result.sessionId, transcript))) {
           return json(res, 503, { error: 'worker_state_not_durable', retryable: true }, origin);
         }
         tidyCommands();
