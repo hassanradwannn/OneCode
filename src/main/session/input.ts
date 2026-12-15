@@ -564,14 +564,9 @@ function immediateBrowserHeads(rows: readonly InputEntry[]): Map<string, InputEn
 }
 const companionOf = (rows: InputEntry[], row: InputEntry): InputEntry | undefined => rows.find(root => root.companionInputId === row.id);
 const sameDelivery = (root: InputEntry, row: InputEntry): boolean => row.id === root.id || row.id === root.companionInputId;
-function attachmentCounts(rows: InputEntry[], entry: InputEntry): { images: number; files: number } {
-  let images = 0, files = 0;
-  for (const row of rows.filter(row => sameDelivery(entry, row))) {
-    const attachedImages = (row.attachments ?? []).filter(file => file.mimeType.startsWith('image/')).length;
-    images += (row.images?.length ?? 0) + attachedImages;
-    files += (row.attachments?.length ?? 0) - attachedImages;
-  }
-  return { images, files };
+function attachmentCount(rows: InputEntry[], entry: InputEntry): number {
+  return rows.filter(row => sameDelivery(entry, row)).reduce((count, row) =>
+    count + (row.images?.length ?? 0) + (row.attachments?.length ?? 0), 0);
 }
 function combinedInput(root: InputEntry, companion?: InputEntry): InputEntry {
   if (!companion) return root;
@@ -1684,9 +1679,9 @@ export function authorizeBrowserInput(id: string, owner: string, conversationId:
       const session = row.sessionId ? await getSession(row.sessionId) : null;
       if (!companion || !session || !queuedAfterTurn({ ...companion, state: 'queued' }, session)) return false;
     }
-    const counts = row.chatProvider === 'chatgpt' ? attachmentCounts(current, row) : null;
+    const attachments = row.chatProvider === 'chatgpt' && attachmentCount(current, row) > 0;
     await commit(current.map(entry => sameDelivery(row, entry) ? { ...entry, sendAuthorizedAt: Date.now(),
-      ...(entry === row && counts && (counts.images || counts.files) ? { requiresChatGPTAttachmentReceipt: true as const } : {}),
+      ...(entry === row && attachments ? { requiresChatGPTAttachmentReceipt: true as const } : {}),
       ...(entry === row && row.nativeSkill ? { deliveryText: nativeSkillSelected === true ? row.nativeSkill.text : row.nativeSkill.fallbackText,
         nativeSkillSelected: nativeSkillSelected === true } : {}) } : entry));
     // Recorder work is serialized independently and can arrive during the durable
@@ -2818,8 +2813,8 @@ async function commitBrowserInputReceipt(id: string, owner: string, conversation
   let chatGPTAttachmentReceipt: InputEntry['chatGPTAttachmentReceipt'];
   if (entry.requiresChatGPTAttachmentReceipt) {
     const proof = nativeAttachmentReceipt.safeParse(attachmentReceipt);
-    const expected = attachmentCounts(current, entry);
-    if (!proof.success || proof.data.images.length !== expected.images || proof.data.files.length !== expected.files ||
+    const expected = attachmentCount(current, entry);
+    if (!proof.success || proof.data.images.length + proof.data.files.length !== expected ||
         !deliveredConversation || !isProviderNativeQuestionId('chatgpt', deliveredConversation, messageId)) return false;
     chatGPTAttachmentReceipt = proof.data;
   }

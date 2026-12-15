@@ -3142,7 +3142,6 @@ var CLF_DOM = (() => {
       /\b(?:limit|too many|failed|unsupported|unable|maximum|exceeds?|can only|can upload up to|couldn't|cannot)\b/i.test(notice));
     const priorAlerts = new Map(uploadAlerts());
     const transfer = new DataTransfer();
-    let uploadedImages;
     try {
       for (const image of images) {
         if (image instanceof File) { transfer.items.add(image); continue; }
@@ -3153,7 +3152,6 @@ var CLF_DOM = (() => {
       }
       const selected = Array.from(transfer.files);
       if (selected.length !== images.length) return refuse('upload-file-invalid');
-      uploadedImages = selected.filter(file => file.type.startsWith('image/')).length;
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
     } catch { return refuse('native-upload-unavailable'); }
@@ -3204,9 +3202,9 @@ var CLF_DOM = (() => {
           if (!host) return;
         }
         // The previously empty composer received one guarded file-input change.
-        // Require its complete batch of new tiles, with an image preview action
-        // for every staged image. Labels are display data. Trusted edits revoke
-        // the draft lease, and replacements still need the earlier preview proof.
+        // Require its complete batch of new tiles. The provider can convert a file
+        // and show another kind of tile. Replacements still need native preview
+        // continuity, and Send must confirm the actual native attachment IDs.
         if (tiles.length > images.length) return reject('unexpected-extra-attachments');
         if (ownedTiles && tiles.length !== ownedTiles.length) {
           if (knownSubset) return waitForEvidence('attachment-count-changed', ready);
@@ -3222,8 +3220,7 @@ var CLF_DOM = (() => {
           const observed = previews.get(ownedTiles[index]);
           return preview && !previewContinues(preview, observed, samePreviewBatch);
         })) return reject('attachment-controls-changed');
-        const matched = tiles.length === images.length &&
-          tiles.filter(button => composerImagePreview(button)).length === uploadedImages;
+        const matched = tiles.length === images.length;
         if (!ownedTiles && matched) {
           ownedTiles = tiles;
           ownedPreviews = draft ? nativePreviews : null;

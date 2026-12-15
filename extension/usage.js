@@ -14,7 +14,7 @@
  */
 (() => {
   'use strict';
-  const OBSERVER_VERSION = 9;
+  const OBSERVER_VERSION = 10;
   const prior = window.__cosUsageObserver;
   // An extension update re-executes this file in pages that stay open, and the same protocol
   // version used to keep the *old* code running until the tab was reloaded — measured
@@ -51,8 +51,8 @@
     if (!Array.isArray(attachments) || !attachments.length || attachments.length > 20) return null;
     const types = new Map();
     for (const file of attachments) {
-      if (typeof file?.id !== 'string' || !ATTACHMENT_ID.test(file.id) || typeof file.mime_type !== 'string' || types.has(file.id)) return null;
-      types.set(file.id, file.mime_type.startsWith('image/'));
+      if (typeof file?.id !== 'string' || !ATTACHMENT_ID.test(file.id) || types.has(file.id)) return null;
+      types.set(file.id, typeof file.mime_type === 'string' && file.mime_type.startsWith('image/'));
     }
     const parts = message.content?.parts;
     if (!Array.isArray(parts) || parts.length > 64) return null;
@@ -61,7 +61,7 @@
       if (part?.content_type !== 'image_asset_pointer') continue;
       const id = typeof part.asset_pointer === 'string' && part.asset_pointer.startsWith('sediment://') &&
         part.asset_pointer.slice('sediment://'.length);
-      if (!id || types.get(id) !== true || images.has(id)) return null;
+      if (!id || !types.has(id) || images.has(id)) return null;
       images.add(id);
     }
     if ([...types].some(([id, image]) => image && !images.has(id))) return null;

@@ -961,8 +961,14 @@
         ids.some(id => typeof id !== 'string' || !/^file[_-][A-Za-z0-9_-]{8,100}$/.test(id))) return null;
     return { images: images.slice().sort(), files: files.slice().sort() };
   }
-  function sameAttachmentReceipt(a, b) {
-    return !!a && !!b && a.images.join() === b.images.join() && a.files.join() === b.files.join();
+  function acceptedAttachmentsMatch(submitted, accepted) {
+    if (!submitted || !accepted) return false;
+    const outgoing = [...submitted.images, ...submitted.files].sort();
+    const incoming = [...accepted.images, ...accepted.files].sort();
+    // Native file IDs own the receipt. A file may become an image, and an
+    // image sent as pixels must still be referenced in the accepted question.
+    return outgoing.length === incoming.length && outgoing.every((id, i) => id === incoming[i]) &&
+      submitted.images.every(id => accepted.images.includes(id));
   }
   async function submittedUserDigest(text) {
     if (!text || !crypto.subtle || typeof TextEncoder !== 'function') return null;
@@ -973,11 +979,12 @@
     if (!digest) return null;
     const route = CLF_DOM.conversationId();
     if (!route) return null;
-    const ids = new Set(acceptedUserReceipts.filter(receipt => receipt.conversationId === route &&
+    const receipts = acceptedUserReceipts.filter(receipt => receipt.conversationId === route &&
       receipt.observedAt >= since && receipt.observedAt - since <= SENT_REQUEST_MS && receipt.digests.includes(digest) &&
-      (!submission || receipt.id === submission.id && sameAttachmentReceipt(receipt.attachmentReceipt, submission.attachmentReceipt)))
-      .map(receipt => receipt.id));
-    return ids.size === 1 ? { id: ids.values().next().value, attachmentReceipt: submission?.attachmentReceipt } : null;
+      (!submission || receipt.id === submission.id && acceptedAttachmentsMatch(submission.attachmentReceipt, receipt.attachmentReceipt)));
+    const latest = receipts.at(-1);
+    return latest && receipts.every(receipt => receipt.id === latest.id)
+      ? { id: latest.id, attachmentReceipt: submission ? latest.attachmentReceipt : undefined } : null;
   }
   // A Send started in this document's earlier epoch keeps its request when the first route of
   // the chat it opened advances the epoch (submittedSendLifetime holds that send through it).
@@ -15975,13 +15982,12 @@
       // authorized click without waiting for the rendered question to hydrate.
       const submittedDigest = CLF_DOM.provider === 'chatgpt' && !temporary
         ? await submittedUserDigest(submittedText).catch(() => null) : null;
-      const uploadedImages = (input.images?.length || 0) + (input.attachments || []).filter(file => file.mimeType.startsWith('image/')).length;
-      const uploadedFiles = (input.images?.length || 0) + (input.attachments?.length || 0) - uploadedImages;
+      const uploadedCount = (input.images?.length || 0) + (input.attachments?.length || 0);
       let attachmentSendAt = null;
       const attachmentSubmission = since => {
         const sent = sentRequestSince(since, forEpoch);
-        return sent?.attachmentReceipt?.images.length === uploadedImages &&
-          sent.attachmentReceipt.files.length === uploadedFiles ? sent : null;
+        const proof = sent?.attachmentReceipt;
+        return proof && proof.images.length + proof.files.length === uploadedCount ? sent : null;
       };
       let receipt = null;
       let nativeSendRefusal = null;
@@ -16040,9 +16046,10 @@
         // visibility alone do not prove the uploaded pixels were delivered.
         if (chatGPTAttachments) {
           const submission = attachmentSendAt === null ? null : attachmentSubmission(attachmentSendAt);
+          const native = userMessageSource(user)?.attachmentReceipt;
           if (!submission || submission.id !== user.id ||
-              !sameAttachmentReceipt(userMessageSource(user)?.attachmentReceipt, submission.attachmentReceipt)) return false;
-          attachmentReceipt = submission.attachmentReceipt;
+              !acceptedAttachmentsMatch(submission.attachmentReceipt, native)) return false;
+          attachmentReceipt = native;
         }
         if (user.nativeFrameReceipt) {
           const candidate = nativeReceiptCandidates.get(user.node);
