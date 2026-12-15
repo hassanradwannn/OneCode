@@ -209,7 +209,7 @@ let installPoll: ReturnType<typeof setTimeout> | null = null;
 let installCheck: Promise<void> | null = null;
 let quitForUpdate: (() => void) | null = null;
 let prepareUpdateHandoff: ((version: string) => Promise<void>) | null = null;
-let preflightUpdateShutdown: (() => Promise<void>) | null = null;
+let preflightUpdateShutdown: ((preserveWslCustody: boolean) => Promise<void>) | null = null;
 let busyProjection = updateBusyReasons;
 let installTarget = currentWindowsInstallTarget;
 let windowsDownload = downloadWindowsUpdate;
@@ -229,7 +229,10 @@ export function updateStatus(): UpdateStatus {
 }
 
 function set(next: Partial<UpdateStatus>): void {
+  const targetChanged = next.latest !== undefined && status.latest !== next.latest ||
+    next.latestRevision !== undefined && status.latestRevision !== next.latestRevision;
   status = { ...status, ...next };
+  if (targetChanged) delete status.installError;
   if (status.stage !== 'downloading') {
     delete status.downloadPhase;
     delete status.downloadTotalBytes;
@@ -775,7 +778,7 @@ export function markInstallOnQuit(expectedVersion?: string): boolean {
 }
 
 /** Configured by the existing IPC/shutdown owner, never by the download engine. */
-export function configureUpdateInstall(quit: () => void, prepare?: (version: string) => Promise<void>, preflight?: () => Promise<void>): void {
+export function configureUpdateInstall(quit: () => void, prepare?: (version: string) => Promise<void>, preflight?: (preserveWslCustody: boolean) => Promise<void>): void {
   quitForUpdate = quit;
   if (preflight) preflightUpdateShutdown = preflight;
   if (prepare) prepareUpdateHandoff = prepare;
@@ -805,9 +808,10 @@ export async function requestUpdateInstall(expectedVersion: string, mode: 'when-
   installEpoch++;
   if (installPoll) clearTimeout(installPoll);
   installPoll = null;
-  set({ installRequested: true, installMode: mode, busyReasons: [] });
+  set({ installRequested: true, installMode: mode, busyReasons: [], installError: undefined });
   if (installCheck) await installCheck;
   await checkInstallIntent();
+  if (status.latest === expectedVersion && status.installError) throw new Error(status.installError);
   return runAfterInstall ? 'restarting' : 'waiting';
 }
 
@@ -822,9 +826,10 @@ export async function requestBetaUpdateInstall(expectedRevision: string): Promis
   installEpoch++;
   if (installPoll) clearTimeout(installPoll);
   installPoll = null;
-  set({ installRequested: true, busyReasons: [] });
+  set({ installRequested: true, busyReasons: [], installError: undefined });
   if (installCheck) await installCheck;
   await checkBetaInstallIntent();
+  if (status.latestRevision === expectedRevision && status.installError) throw new Error(status.installError);
   return runAfterInstall ? 'restarting' : 'waiting';
 }
 
@@ -847,7 +852,7 @@ function checkInstallIntent(): Promise<void> {
   const run = (async () => {
     if (!current() || !ready) return;
     let reasons: UpdateBusyReason[];
-    try { reasons = await busyProjection(); }
+    try { reasons = await busyProjection(true); }
     catch { reasons = ['unavailable']; }
     if (!current()) return;
     if (!reasons.length || mode === 'now') {
@@ -860,7 +865,7 @@ function checkInstallIntent(): Promise<void> {
         if ((ready.kind === 'appimage' || ready.kind === 'linux-composite') && !appImageIdentityMatches(ready.appImageIdentity, ready.target))
           throw new Error('The mounted AppImage identity changed');
         // Re-read after filesystem/registry waits. No sampled timer or model status grants idleness.
-        if (mode !== 'now') reasons = await busyProjection();
+        if (mode !== 'now') reasons = await busyProjection(true);
       } catch (error) {
         if (!current()) return;
         cancelUpdateInstall(); set({ stage: 'failed', error: (error as Error).message }); return;
@@ -869,14 +874,14 @@ function checkInstallIntent(): Promise<void> {
     if (!current()) return;
     if (mode === 'now') set({ busyReasons: reasons });
     else if (deferBusyInstall(reasons, checkInstallIntent)) return;
-    try { await preflightUpdateShutdown?.(); }
+    try { await preflightUpdateShutdown?.(true); }
     catch (error) {
-      if (current()) { cancelUpdateInstall(); set({ stage: 'failed', error: (error as Error).message }); }
+      if (current()) { cancelUpdateInstall(); set({ installError: (error as Error).message }); }
       return;
     }
     if (!current()) return;
     if (mode !== 'now') {
-      reasons = await busyProjection().catch((): UpdateBusyReason[] => ['unavailable']);
+      reasons = await busyProjection(true).catch((): UpdateBusyReason[] => ['unavailable']);
       if (!current() || deferBusyInstall(reasons, checkInstallIntent)) return;
     }
     if (ready.kind === 'linux-hotfix') {
@@ -890,13 +895,13 @@ function checkInstallIntent(): Promise<void> {
         layer = await stageLinuxHotfix(ready.hotfix);
         if (!current()) return;
         if (mode !== 'now') {
-          reasons = await busyProjection().catch((): UpdateBusyReason[] => ['unavailable']);
+          reasons = await busyProjection(true).catch((): UpdateBusyReason[] => ['unavailable']);
           if (!current() || deferBusyInstall(reasons, checkInstallIntent)) return;
         }
         preparedLinuxLayer = { layer, successor };
         layer = undefined;
       } catch (error) {
-        if (current()) { cancelUpdateInstall(); set({ stage: 'failed', error: (error as Error).message }); }
+        if (current()) { cancelUpdateInstall(); set({ installError: (error as Error).message }); }
         return;
       } finally {
         await layer?.discard().catch(() => undefined);
@@ -935,9 +940,9 @@ function checkBetaInstallIntent(): Promise<void> {
     }
     if (!current()) return;
     if (deferBusyInstall(reasons, checkBetaInstallIntent)) return;
-    try { await preflightUpdateShutdown?.(); }
+    try { await preflightUpdateShutdown?.(false); }
     catch (error) {
-      if (current()) { cancelUpdateInstall(); set({ stage: 'failed', error: (error as Error).message }); }
+      if (current()) { cancelUpdateInstall(); set({ installError: (error as Error).message }); }
       return;
     }
     if (!current()) return;

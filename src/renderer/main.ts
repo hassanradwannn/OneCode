@@ -1321,7 +1321,11 @@ function updateSummary({ bridge, update, config, status }: AppState): { text: st
     lines.push(t("{0} {1} installation did not finish. Running {2}. Download the installer from GitHub to repair the installation.", [PRODUCT_LABEL, displayBuildVersion(update.notInstalled), displayBuildVersion(update.current)]));
     tone = 'bad';
   }
-  if (beta) {
+  if (update.installError && update.stage === 'ready') {
+    const target = beta ? t('Beta update {0}', [betaLatest]) : t('{0} {1}', [PRODUCT_LABEL, displayBuildVersion(update.latest!)]);
+    lines.push(t('{0} is ready, but installation could not start. {1}', [target, updateErrorText(update.installError)]));
+    tone = 'bad';
+  } else if (beta) {
     if (update.stage === 'checking') lines.push(t('Checking the Beta branch for updates…'));
     else if (update.stage === 'failed') { lines.push(t('Could not check the Beta branch: {0}.', [update.error ? updateErrorText(update.error) : t('the check stopped')])); tone = 'bad'; }
     else if (update.stage === 'ready' && betaLatest) {
@@ -1447,7 +1451,8 @@ function paintUpdate(next: AppState): void {
     else progress.removeAttribute('value');
   }
   $('updateShowTerminals').hidden = !update.installRequested || !update.busyReasons?.includes('terminals');
-  $('updateShowWork').hidden = !update.installRequested || !update.busyReasons?.length || update.installMode === 'now';
+  $('updateShowWork').hidden = !update.installError &&
+    (!update.installRequested || !update.busyReasons?.length || update.installMode === 'now');
   ui($('updateText'), 'textContent', () => updateSummary(next)?.text ?? '');
   $('updateExtension').hidden = !summary.extensionAction;
   ui($('updateExtension'), 'textContent', () => updateSummary(next)?.extensionAction ?? t("Update extension"));

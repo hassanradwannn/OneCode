@@ -830,6 +830,8 @@ export interface UpdateStatus {
   error: string | null;
   /** Production uses release assets. The local Beta lane follows the remote beta Git branch. */
   channel?: 'release' | 'beta-branch';
+  /** Installation preparation failed after verification. The staged update remains ready to retry. */
+  installError?: string;
   /** Commit identity for the local Beta lane. Never used as executable authority by production. */
   currentRevision?: string | null;
   latestRevision?: string | null;

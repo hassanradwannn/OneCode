@@ -854,7 +854,8 @@ app.on('will-quit', (event) => {
         // Their bounded helpers may each need five seconds; the outer deadline
         // must let those stops finish before deciding whether an update can run.
         budgetMs: 120_000,
-        run: () => [unifiedExecManager.terminateAllProcesses(), workspaceTerminalsExited(), stopComputerHelper(), shutdownPetOverlay(), pluginManager.close(),
+        run: () => [unifiedExecManager.terminateAllProcesses(updateStatus().installCommitted === true && updateStatus().channel === 'release'),
+          workspaceTerminalsExited(), stopComputerHelper(), shutdownPetOverlay(), pluginManager.close(),
           Promise.resolve().then(() => loadedCosBrowser()?.stop())]
       },
       // Phase 3: recorder work can enqueue both session projections and named durable state.

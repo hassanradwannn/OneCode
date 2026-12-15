@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.30': {
+    lead: () => 'Updates can keep checking detached WSL jobs after restart.',
+    highlights: [
+      { icon: 'i-retry', title: () => 'Retry an installation from the verified download', text: () => 'See the installation blocker and open Background work from the update notice.' }
+    ]
+  },
   '1.7.29': {
     lead: () => 'Chat updates and interactive content recover independently.',
     highlights: [

@@ -314,7 +314,7 @@ Steering receipt baselines use the previous native user-message ID even while it
 
 Committed Compact & Resume transactions remain durable task receipts. Their waiting deadlines and unfinished recovery budget cannot expire the successor's local tool authorization. Retention grants no execution by itself: admission still validates the current attachment, exact native question, original generation and committed command receipt.
 
-Shutdown settles its exact process termination attempts before checking the same WSL custody store for remaining obligations. Concurrent completion capture may already have proved a token empty and retired it; its stale termination result cannot recreate an obligation. Retained tokens, a changed store and unconfirmed Windows leader exits still refuse installation handoff.
+Shutdown settles exact process termination attempts before checking the same WSL custody store for remaining obligations. Concurrent completion capture may already have proved a token empty and retired it. A release update can leave an already-detached record in that store when Windows leader exit was confirmed and WSL could not complete the descendant scan. The app verifies the same durable record before handoff and the successor checks it again. Known live descendants, unconfirmed Windows leader exits and unverifiable storage retain their shutdown checks.
 
 Browser repair dispatch uses bounded transient flights per conversation, leaving shared input pickup available to independent chats. The same document cannot receive input or be reused while its repair runs. Main's existing token and native document checks retain mutation authority; connection changes withdraw navigation. Successful unscoped installed-plugin inventory remains recorded as unattributed metadata and does not justify reloading an active conversation.
 
@@ -394,7 +394,7 @@ An explicitly authored follow-up after a recorded failure can start a new native
 
 Manual compaction may recognize an older native question through the predecessor IDs frozen before the current acknowledged Send when that question has left the bounded activity window. A positively newer canonical anchor or unknown question still refuses the handoff. The exact current native question, first-owned final, receipt epoch, conversation, draft and final Send checks remain required. This predecessor evidence supplies neither a new task identity nor authority to replay an uncertain Send.
 
-Windows update preparation reconciles restored orphan WSL custody before quitting. A read-only OS boot query can confirm leader exit only for a record that predates the current Windows boot with a conservative boundary and has no live local owner. Exact-token WSL scans still must prove descendants absent before retiring the record. Same-boot or unavailable evidence remains unresolved and causes a visible preflight error while the app remains open. Ordinary shutdown retains its independent final custody checks.
+Windows update preparation reconciles restored orphan WSL custody before quitting. A read-only OS boot query can confirm leader exit for a record that predates the current Windows boot with a conservative boundary and has no live local owner. Exact-token WSL scans must still prove descendants absent before retiring the record. When a Windows leader exit is unconfirmed or an install preflight cannot verify the durable record, the verified download remains ready and the app reports the installation blocker. Ordinary shutdown retains its independent final custody checks.
 
 
 ## Local API harness

@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.30] — 2026-12-15
+
+Keep Windows update preparation usable when WSL cannot check a detached job. Retain the verified download and show installation blockers separately. See [1.7.30 notes](docs/release-notes/v1.7.30.md).
+
 ## [1.7.29] — 2026-12-15
 
 Keep chat updates flowing when an interactive artifact needs to retry, improve the ChatGPT Stop-to-Send handoff, and dismiss failed messages in Remote. See [1.7.29 notes](docs/release-notes/v1.7.29.md).
