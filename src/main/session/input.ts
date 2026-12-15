@@ -384,16 +384,31 @@ async function steeringSource(sessionId: string, conversationId: string, turnId:
 async function prioritizeBrowserInput(entry: InputEntry, session: SessionSummary): Promise<InputEntry | null> {
   if (!session.conversationId || session.conversationId !== entry.conversationId ||
       isChatBlocked(session.conversationId) || await conversationWasSuperseded(session.conversationId)) return null;
+  const previous = (await load()).reduce<InputEntry | undefined>((latest, row) => {
+    if (row.id === entry.id || row.sessionId !== session.id || row.conversationId !== session.conversationId ||
+        row.sendNowAt === undefined || row.state !== 'sent' || !row.messageId ||
+        row.sendAuthorizedAt === undefined || row.deliveredAt === undefined) return latest;
+    return !latest || row.deliveredAt > latest.deliveredAt! ? row : latest;
+  }, undefined);
+  if (previous && !Object.values(session.timelineTurns ?? {}).some(turn => turn.questionId === previous.messageId) &&
+      !(previous.historySeq !== undefined && (session.nativeQuestion?.origin ?? 0) > previous.historySeq)) {
+    // A browser ACK can precede both the accepted question and its new turn in
+    // the transcript. The old source cannot authorize the next Steer.
+    if (session.activeTurnId || session.nativeQuestion?.messageId !== previous.messageId ||
+        !await readCompletedFinal(session.id, session.conversationId)) return null;
+  }
   const turnId = session.activeTurnId;
   if (turnId) {
     const source = await steeringSource(session.id, session.conversationId, turnId);
     if (!source || session.timelineTurns?.[turnId]?.questionId !== source.questionId) return null;
     if (entry.directTurn?.id === source.id && entry.directTurn.questionId === source.questionId) return entry;
-    return { ...entry, steerTurnId: source.id, steerReady: true, directTurn: source };
+    return { ...entry, steerTurnId: source.id, steerReady: true, directTurn: source, steerStopAuthorizedAt: undefined,
+      ...(entry.preparationWait?.reason === 'answer-resumed' ? { dueAt: Date.now() } : {}) };
   }
   if (!(await sessionInputPolicy(session.id, undefined, entry.sendNowAt)).browserAllowed) return null;
   return entry.directTurn || entry.steerTurnId
-    ? { ...entry, directTurn: undefined, steerTurnId: undefined, steerReady: undefined } : entry;
+    ? { ...entry, directTurn: undefined, steerTurnId: undefined, steerReady: undefined, steerStopAuthorizedAt: undefined,
+      ...(entry.preparationWait?.reason === 'answer-resumed' ? { dueAt: Date.now() } : {}) } : entry;
 }
 async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
   // API preparation shares the durable outbox, never native composer custody.
@@ -536,6 +551,17 @@ const ordered = (rows: InputEntry[]): InputEntry[] => [...rows].sort((a, b) =>
   (a.queueOrder ?? a.dueAt) - (b.queueOrder ?? b.dueAt) || a.createdAt - b.createdAt);
 const browserOrder = (rows: InputEntry[]): InputEntry[] => ordered(rows).sort((a, b) =>
   (a.sendNowAt ?? Number.MAX_SAFE_INTEGER) - (b.sendNowAt ?? Number.MAX_SAFE_INTEGER));
+/** A sequence of explicit directions shares one composer. A delayed first
+ * direction still owns its place ahead of later directions in the same chat. */
+function immediateBrowserHeads(rows: readonly InputEntry[]): Map<string, InputEntry> {
+  const busy = new Set(rows.flatMap(row => row.sessionId && ['browser', 'tool'].includes(row.state) ? [row.sessionId] : []));
+  const heads = new Map<string, InputEntry>();
+  for (const row of rows) {
+    if (row.sessionId && row.sendNowAt !== undefined && row.state === 'queued' &&
+        !busy.has(row.sessionId) && !heads.has(row.sessionId)) heads.set(row.sessionId, row);
+  }
+  return heads;
+}
 const companionOf = (rows: InputEntry[], row: InputEntry): InputEntry | undefined => rows.find(root => root.companionInputId === row.id);
 const sameDelivery = (root: InputEntry, row: InputEntry): boolean => row.id === root.id || row.id === root.companionInputId;
 function attachmentCounts(rows: InputEntry[], entry: InputEntry): { images: number; files: number } {
@@ -2232,18 +2258,22 @@ export function pendingBrowserInputs(steerOnly = false): Promise<Array<{ id: str
     const result: Array<{ id: string; conversationId: string | null; chatProvider?: ChatProvider; modelSurface?: import('../../shared/chat-models.js').NativeModelSurface; steerTurnId?: string; steerNow?: true; warmupRecovery?: ReturnType<typeof warmupRecoveryView>; recovery?: BrowserRecoveryOffer; silenceTurnId?: string; directTurn?: InputEntry['directTurn']; supersededConversationId?: string; lifetime?: 'temporary-planner'; project?: string }> = [];
     const current = await load();
     const updates = new Map<string, InputEntry>();
-    for (let entry of browserOrder(current)) {
+    const orderedInputs = browserOrder(current);
+    const immediateHeads = immediateBrowserHeads(orderedInputs);
+    for (let entry of orderedInputs) {
       if (steerOnly && (!entry.conversationId || chatProviderForConversation(entry.conversationId) !== 'chatgpt' ||
           (entry.sendNowAt === undefined && !(entry.steerTurnId && entry.directTurn?.questionId)))) continue;
       if (companionOf(current, entry)) continue;
-      if (!preparable(entry) || entry.dueAt > Date.now()) continue;
+      if (!preparable(entry)) continue;
       if (entry.sendNowAt !== undefined && entry.sessionId && entry.state === 'queued') {
+        if (immediateHeads.get(entry.sessionId) !== entry) continue;
         const session = await getSession(entry.sessionId);
         const destination = session && await prioritizeBrowserInput(entry, session);
         if (!destination) continue;
         if (destination !== entry) updates.set(entry.id, destination);
         entry = destination;
       }
+      if (entry.dueAt > Date.now()) continue;
       if (queuedFollowup(entry) && entry.recovery?.phase !== 'stopping' && entry.nativeRecovery?.phase !== 'ready-to-refresh' && !(entry.state === 'browser' && entry.completedTurnId) && !(await completedStageBoundary(entry, current))) continue;
       if (!(await browserInputAllowed(entry))) continue;
       try {
@@ -2281,14 +2311,19 @@ export function pendingBrowserInputs(steerOnly = false): Promise<Array<{ id: str
   });
 }
 export function claimBrowserInput(id: string, owner: string, conversationId: string | null, requiresAuthorization = false, browser: string | null = null,
-  warmupSource?: WarmupDocument, offeredTurnId?: string | null): Promise<InputEntry | null> {
+  warmupSource?: WarmupDocument, offeredTurnId?: string | null, offeredQuestionId?: string | null): Promise<InputEntry | null> {
   return serial(async () => {
     if (browser && !/^[a-z0-9]{16,64}$/.test(browser)) return null;
     let current = await load();
     let entry = current.find((row) => row.id === id);
     if (!entry || !preparable(entry) || (entry.state === 'browser' && !requiresAuthorization) || entry.dueAt > Date.now() || !owner) return null;
     if (entry.sendNowAt !== undefined && (!requiresAuthorization ||
-        (offeredTurnId !== undefined && offeredTurnId !== (entry.directTurn?.id ?? null)))) return null;
+        (offeredTurnId !== undefined && offeredTurnId !== (entry.directTurn?.id ?? null)) ||
+        (offeredQuestionId !== undefined && offeredQuestionId !== (entry.directTurn?.questionId ?? null)))) return null;
+    if (entry.sendNowAt !== undefined && entry.sessionId && entry.state === 'queued') {
+      const session = await getSession(entry.sessionId);
+      if (!session || (await prioritizeBrowserInput(entry, session)) !== entry) return null;
+    }
     if (entry.steerTurnId && entry.directTurn?.questionId && !requiresAuthorization) return null;
     if (entry.warmupRecovery) {
       if (!requiresAuthorization || !owner.startsWith(`${warmupSource?.tab_id}:${warmupSource?.document_id}:`)) return null;
@@ -2327,7 +2362,9 @@ export function claimBrowserInput(id: string, owner: string, conversationId: str
     if (entry.projectId) await projectWorkspace(entry.projectId);
     if (entry.sessionId) {
       if (current.some((row) => !sameDelivery(entry, row) && row.sessionId === entry.sessionId && ['browser', 'tool'].includes(row.state))) return null;
-      const first = browserOrder(current).find((row) => row.sessionId === entry.sessionId && row.state === 'queued' && queuedFollowup(row) === queuedFollowup(entry) && row.dueAt <= Date.now());
+      const orderedInputs = browserOrder(current);
+      const first = entry.sendNowAt !== undefined ? immediateBrowserHeads(orderedInputs).get(entry.sessionId) :
+        orderedInputs.find((row) => row.sessionId === entry.sessionId && row.state === 'queued' && queuedFollowup(row) === queuedFollowup(entry) && row.dueAt <= Date.now());
       // Follow-ups were already elected by completedStageBoundary with live
       // transport eligibility. Direct messages retain their separate FIFO.
       if (entry.state === 'queued' && !queuedFollowup(entry) && first !== entry) return null;

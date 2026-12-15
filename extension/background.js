@@ -2505,6 +2505,7 @@ function offerDesktopInput(tabId, message) {
   // sendAuthorizedAt fence every later offer. Waiting here only starves repairs.
   if (desktopInputOffers.has(message.id)) return;
   const intent = connectionEpoch, epoch = tabEpochs[String(tabId)];
+  let steerAcknowledged = false;
   const current = () => intent === connectionEpoch && Boolean(token) && !disconnected &&
     inputOpenings[message.id]?.tab === tabId && tabEpochs[String(tabId)] === epoch;
   const work = (async () => {
@@ -2517,7 +2518,10 @@ function offerDesktopInput(tabId, message) {
     if (!ownsDocument(source)) { await restoreChatgptTab(tabId, current); return; }
     const ready = await renderElectedInput(message.id, source);
     if (!ready || !current() || !ownsDocument(source)) return;
-    try { await chrome.tabs.sendMessage(tabId, message, { documentId }); }
+    try {
+      const result = await chrome.tabs.sendMessage(tabId, message, { documentId });
+      steerAcknowledged = result?.ok === true && (message.steerNow === true || !!message.steerTurnId);
+    }
     catch {
       // A lost isolated world is distinct from an absent provider page. The
       // existing restoration owner preserves a healthy/busy recorder and all
@@ -2526,6 +2530,9 @@ function offerDesktopInput(tabId, message) {
     }
   })().catch(() => undefined).finally(() => {
     if (desktopInputOffers.get(message.id) === work) desktopInputOffers.delete(message.id);
+    // The page has released its composer slot. An earlier wake from the ACK
+    // can arrive before that release and find the next Steer still busy.
+    if (steerAcknowledged && intent === connectionEpoch && !disconnected) void offerLiveSteers().catch(() => undefined);
   });
   desktopInputOffers.set(message.id, work);
 }
@@ -5421,6 +5428,7 @@ const HANDLERS = {
         ...(message.authorizeSteerStop === true ? { authorizeSteerStop: true } : {}),
         ...(message.authorize === true && providerForUrl(tab.url) === 'claude' && typeof message.nativeSkillSelected === 'boolean' ? { nativeSkillSelected: message.nativeSkillSelected } : {}),
         ...(message.offeredTurnId === null || typeof message.offeredTurnId === 'string' ? { offeredTurnId: message.offeredTurnId } : {}),
+        ...(message.offeredQuestionId === null || typeof message.offeredQuestionId === 'string' ? { offeredQuestionId: message.offeredQuestionId } : {}),
         partial: typeof message.partial === 'string' ? message.partial.slice(-8000) : undefined, messageId: typeof message.messageId === 'string' ? message.messageId : undefined, error: message.error, detail: typeof message.detail === 'string' && /^[a-z-]{1,40}$/.test(message.detail) ? message.detail : undefined, response: typeof message.response === 'string' ? message.response.slice(0, 16001) : undefined, project: typeof message.project === 'string' && /^g-p-[0-9a-f]{32}$/.test(message.project) ? message.project : undefined })
     });
     const claimed = result.ok && result.data?.input;

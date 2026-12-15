@@ -3821,7 +3821,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       ? { tab_id: body.tab_id, document_id: body.document_id } : undefined;
     const offeredTurnId = body.offeredTurnId === null || typeof body.offeredTurnId === 'string' && body.offeredTurnId.length <= 256
       ? body.offeredTurnId : undefined;
-    const input = await claimBrowserInput(body.id, body.owner, target, body.requiresAuthorization === true, browserOf(req), source, offeredTurnId);
+    const offeredQuestionId = body.offeredQuestionId === null || typeof body.offeredQuestionId === 'string' && body.offeredQuestionId.length <= 256
+      ? body.offeredQuestionId : undefined;
+    const input = await claimBrowserInput(body.id, body.owner, target, body.requiresAuthorization === true, browserOf(req), source, offeredTurnId, offeredQuestionId);
     return json(res, 200, { input }, origin);
   }
 
@@ -4049,11 +4051,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         }
         tidyCommands();
       }
-      // A committed terminal observation changes outbox eligibility even though
-      // no input row changed: finish stages and after-turn sends can now be claimed.
-      // Publish that boundary to the existing wake channel instead of waiting for
-      // the extension's idle maintenance poll. Claims still recheck exact state.
-      committed = { sessionId: result.sessionId, stored: result.stored, wake: !superseded && result.activity.terminal };
+      // A new generation can release the next explicit Steer just as a terminal
+      // observation can release after-turn input. Wake the existing offer path.
+      committed = { sessionId: result.sessionId, stored: result.stored,
+        wake: !superseded && (result.activity.terminal || result.activity.startedAt !== undefined) };
     } finally {
       observationWritesInFlight -= 1;
     }

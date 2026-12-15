@@ -15246,7 +15246,7 @@
         epoch === forEpoch && conversationId === target && CLF_DOM.conversationId() === target &&
         ![...userAnchorByMessage.values()].some(row => row.seq > anchor.seq);
     };
-    const retainedRecordedQuestion = () => {
+    const retainedRecordedQuestion = (visible) => {
       if (!ownsRecordedSteer() || (userSendReceipt !== sourceReceipt && userSendReceipt !== sourcePreparedReceipt) ||
           (sourceReceipt && !sourceReceipt.accepted && Date.now() - sourceReceipt.at <= USER_SEND_RECEIPT_MS)) return null;
       const expected = message.directTurn.questionId;
@@ -15256,6 +15256,10 @@
       const nativeUser = latest?.currentBranch?.user.messageId ?? lastUser?.rawMessageId ?? lastUser?.messageId ?? latest?.question;
       if (latest?.conversationConflict || (nativeUser && nativeUser !== expected &&
           !(userAnchorByMessage.get(nativeUser)?.seq < userAnchorByMessage.get(expected).seq))) return null;
+      // React can leave a known predecessor visible after adopting a successor.
+      // Only the exact current native branch can settle that disagreement.
+      if (visible && visible.id !== expected && (nativeUser !== expected ||
+          !(userAnchorByMessage.get(visible.id)?.seq < userAnchorByMessage.get(expected).seq))) return null;
       return expected;
     };
     const knownSourceQuestion = expected => reportedUserMessages.get(expected)?.conversationId === target ||
@@ -15283,8 +15287,9 @@
           }
         }
       }
-      if (rendered) return rendered.id;
-      if (ownsRecordedSteer()) return retainedRecordedQuestion();
+      const recorded = retainedRecordedQuestion(rendered);
+      if (recorded || rendered) return recorded || rendered.id;
+      if (ownsRecordedSteer()) return null;
       // Virtualizing a native question cannot revoke the exact recorded turn.
       // Only explicit Steer can retain this already-published same-document
       // anchor. A visible different question, pending adoption, changed turn or
@@ -15461,7 +15466,7 @@
       }
       intakeStage('claim');
       const reply = await ask({ type: 'desktop_input', id: message.id, conversationId: target, requiresAuthorization: true,
-        ...(message.steerNow ? { offeredTurnId: message.directTurn?.id ?? null } : {}),
+        ...(message.steerNow ? { offeredTurnId: message.directTurn?.id ?? null, offeredQuestionId: message.directTurn?.questionId ?? null } : {}),
         ...(project ? { project: CLF_DOM.projectHomeId() } : {}) });
       const input = reply?.data?.input;
       if (input?.silenceBoundary || input?.completedTurnId) { claimedSilence = input; sourceQuiet = true; }
