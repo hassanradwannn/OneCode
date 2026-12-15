@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.29': {
+    lead: () => 'Chat updates and interactive content recover independently.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Keep chat updates flowing', text: () => 'Replies and completion still arrive while a visual retries.' },
+      { icon: 'i-retry', title: () => 'Send a Steer as soon as ChatGPT is ready', text: () => 'OneCode follows the same draft through a composer redraw after Stop.' },
+      { icon: 'i-close', title: () => 'Dismiss failed messages in Remote', text: () => 'Use the dismiss button or let the notice expire after five minutes.' }
+    ]
+  },
   '1.7.28': {
     lead: () => 'ChatGPT Steer and response status stay in sync across Desktop and Remote.',
     highlights: [

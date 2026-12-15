@@ -486,6 +486,8 @@ export function projectInput(entry: InputEntry, remote = false): ControlApiInput
     automatic,
     purpose: entry.purpose ?? null,
     createdAt: entry.createdAt,
+    ...(remote && entry.failedAt !== undefined ? { failedAt: entry.failedAt } : {}),
+    ...(remote && entry.noticeDismissedAt !== undefined ? { noticeDismissedAt: entry.noticeDismissedAt } : {}),
     dueAt: entry.dueAt,
     offeredAt: entry.offeredAt ?? null,
     deliveredAt: entry.deliveredAt ?? null,

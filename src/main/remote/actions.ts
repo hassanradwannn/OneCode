@@ -5,7 +5,7 @@ import { REASONING_EFFORTS } from '../../shared/session.js';
 import { getSession, renameSession } from '../session/store.js';
 import { sendDesktopInput, cancelDesktopInput, sendQueuedDesktopInputNow } from '../session/start-input.js';
 import { applyWrittenFolderApproval } from '../root-approval.js';
-import { listInputs } from '../session/input.js';
+import { cancelInput, listInputs } from '../session/input.js';
 import { ensureSelectedChatReady, sessionControlsFor, stopSessionTurn } from '../bridge.js';
 import { getChatModels, startChatModelDiscovery } from '../chat-models.js';
 import { resolveChatModel } from '../../shared/chat-models.js';
@@ -38,6 +38,7 @@ export const remoteActionSchema = z.discriminatedUnion('action', [send,
   z.object({ action: z.literal('stop'), id: z.string().uuid(), sessionId, expectedTurnId: z.string().min(1).max(256) }).strict(),
   z.object({ action: z.literal('rename'), id: z.string().uuid(), sessionId, title: z.string().trim().min(1).max(120), expectedTitle: z.string().max(120) }).strict(),
   z.object({ action: z.literal('cancel'), id: z.string().uuid(), inputId: z.string().uuid() }).strict(),
+  z.object({ action: z.literal('dismissInputNotice'), id: z.string().uuid(), sessionId, inputId: z.string().uuid() }).strict(),
   z.object({ action: z.literal('sendQueuedNow'), id: z.string().uuid(), sessionId, inputId: z.string().uuid(),
     expectedTurnId: z.string().min(1).max(256).nullable() }).strict(),
   z.object({ action: z.literal('refreshModels'), id: z.string().uuid(), provider: z.enum(CHAT_PROVIDERS),
@@ -66,6 +67,10 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   if (body.action === 'refreshModels') return body.model === undefined ? startChatModelDiscovery(true, body.provider)
     : startChatModelDiscovery(true, body.provider, body.model);
   if (body.action === 'cancel') return { cancelled: await cancelDesktopInput(body.inputId) };
+  if (body.action === 'dismissInputNotice') {
+    if (!await cancelInput(body.inputId, { noticeSessionId: body.sessionId })) throw new Error('This notice is no longer available.');
+    return { dismissed: true };
+  }
   const session = body.sessionId ? await getSession(body.sessionId) : null;
   if (body.sessionId && !session?.conversationId) throw new Error('This task has no attached provider chat.');
   if (body.action === 'selectChat') return session?.conversationId && ['openrouter', 'ollama'].includes(chatProviderForConversation(session.conversationId))

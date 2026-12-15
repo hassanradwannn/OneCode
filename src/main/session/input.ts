@@ -1403,12 +1403,15 @@ async function publishHistory(): Promise<void> {
     catch { /* the durable delivery receipt remains; canonical retry is idempotent */ }
   }
 }
-export function cancelInput(id: string): Promise<boolean> {
+export function cancelInput(id: string, options: { noticeSessionId?: string } = {}): Promise<boolean> {
   return serial(async () => {
     const current = await load();
     const selected = current.find((entry) => entry.id === id);
     const found = selected && (companionOf(current, selected) ?? selected);
     if (!found || !['queued', 'browser', 'failed', 'cancelled'].includes(found.state)) return false;
+    if (options.noticeSessionId !== undefined &&
+        ((found.deliveredSessionId ?? found.sessionId) !== options.noticeSessionId ||
+          !['failed', 'cancelled'].includes(found.state))) return false;
     if (['failed', 'cancelled'].includes(found.state)) {
       // Dismissing a terminal notice is not Stop or withdrawal of an uncertain
       // Send. Preserve its lifecycle, revocation flags and late-ACK custody.

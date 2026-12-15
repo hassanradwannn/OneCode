@@ -904,10 +904,14 @@ var CLF_DOM = (() => {
       if (!routeCurrent() || touched || rebound || box?.isConnected) return false;
       const next = composer(), nextHost = composerBox() || composerActions()?.host;
       if (!next?.isConnected || !nextHost || promptWithoutMentions(next) !== insertedText) return false;
-      // Attachments belong to their original mounted form. Across a whole form
-      // replacement, require the unique task proof and no file on either side.
-      if (nextHost !== host && (host?.isConnected || files.length || hasComposerAttachments() ||
-          !/^\/\/ onecode-session: sk-onecode-session-[A-Za-z0-9_-]{43}$/m.test(value))) return false;
+      // A whole form replacement must carry the very same owned file controls,
+      // or the unique task marker when there is no attachment to prove continuity.
+      if (nextHost !== host) {
+        if (host?.isConnected) return false;
+        const nextFiles = composerAttachmentButtons(nextHost);
+        if (files.length ? nextFiles.length !== files.length || files.some(node => !nextFiles.includes(node)) :
+          hasComposerAttachments() || !/^\/\/ onecode-session: sk-onecode-session-[A-Za-z0-9_-]{43}$/m.test(value)) return false;
+      }
       box = next; host = nextHost; rebound = true;
       return true;
     };
@@ -2720,6 +2724,7 @@ var CLF_DOM = (() => {
         let pendingClick = null;
         let observer = null;
         let timer = null;
+        let stopReadinessTimer = null;
         let unsubscribeEvidence = null;
         let rejectedRetrySpent = false, rejectedRetryClicked = false, rejectedDraftSendSpent = false, retrying = false;
         let retryTouched = false;
@@ -2738,6 +2743,7 @@ var CLF_DOM = (() => {
           for (const name of retryEditEvents) document.removeEventListener(name, noteRetryEdit, true);
           if (unsubscribeEvidence) unsubscribeEvidence();
           if (timer !== null) clearTimeout(timer);
+          if (stopReadinessTimer !== null) clearInterval(stopReadinessTimer);
           // A fresh matching user row proves this text was accepted. Some provider
           // transitions retain that same draft; leaving it lets the next Loop append
           // to and resend the entire bootstrap. Preserve replaced editors/new drafts.
@@ -2808,9 +2814,12 @@ var CLF_DOM = (() => {
           // readiness through this same bounded operation; neither a guessed Enter nor
           // an unrelated Stop/composer-clear is evidence that this draft was submitted.
           if (conversationId() !== beforeConversation || composer() !== box || !box.isConnected ||
-              draftText() !== submitted || busy()) return finish(false, busy() ? 'page-busy' : 'draft-changed');
-          if (ownedDraft && !initialDraft.current()) return finish(false, 'draft-changed');
-          if (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') return;
+              draftText() !== submitted || busy() || (ownedDraft && !initialDraft.current())) {
+            // Stop can temporarily detach the editor or hide its file controls.
+            // Wait for the same lease to reappear; a different draft cannot pass it.
+            if (steerStopAttempted && sameChat()) return;
+            return finish(false, busy() ? 'page-busy' : 'draft-changed');
+          }
           const button = sendButton();
           // Explicit Steer interrupts its own source even when ChatGPT offers
           // a Send control alongside Stop. The staged draft keeps the same lease.
@@ -2828,11 +2837,17 @@ var CLF_DOM = (() => {
               }).catch(() => finish(false, 'steer-stop-unconfirmed'));
             } else if (steerStopReservation === 'allowed') {
               steerStopAttempted = true;
-              if (stopGeneration(canStop)) steer.stopClicked();
-              else steerStopAttempted = false;
+              if (stopGeneration(canStop)) {
+                steer.stopClicked();
+                // Some native controls become visible after layout without a
+                // DOM mutation. Recheck only during this bounded Stop/Send handoff.
+                stopReadinessTimer = setInterval(check, 100);
+                queueMicrotask(check);
+              } else steerStopAttempted = false;
             } else if (steerStopReservation === 'refused') finish(false, 'steer-stop-unconfirmed');
             return;
           }
+          if (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') return;
           if (!sendButtonEnabled(button)) return;
           if (authorizing) return;
           const click = async () => {
@@ -2873,6 +2888,9 @@ var CLF_DOM = (() => {
             try { if (onSendAttempt?.() === false) return finish(false, 'source-changed'); }
             catch { return finish(false, 'source-changed'); }
             attempted = true;
+            if (stopReadinessTimer !== null) {
+              clearInterval(stopReadinessTimer); stopReadinessTimer = null;
+            }
             // The deadline bounds readiness, not an already-dispatched receipt.
             // Keep this same observer and exact send lifetime until the provider
             // publishes its identity; never click again because that is delayed.

@@ -18,7 +18,7 @@ import '../renderer/icons.css';
 import type { InputAttachment } from '../shared/input.js';
 import { historyRoute, mergeHistory } from './history.js';
 import { CONTROL_EVENTS_PAGE_SIZE } from '../shared/control-limits.js';
-import { inputDeliveryInProgress, pendingMessages, pendingMessageStatus, retireSubmittedDraft, type OptimisticMessage } from './pending-messages.js';
+import { deliveryNoticeExpiresAt, inputDeliveryInProgress, pendingMessages, pendingMessageStatus, retireSubmittedDraft, type OptimisticMessage } from './pending-messages.js';
 import { settleRemotePoll } from './poll.js';
 import { installRemoteViewport, useComposerHeight } from './composer-layout.js';
 
@@ -114,6 +114,9 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const [modelSurface, setModelSurface] = useState<NativeModelSurface | undefined>();
   const [error, setError] = useState(''), [connected, setConnected] = useState(initialBootstrap !== null), [sending, setSending] = useState(false), [pending, setPending] = useState<string | null>(null), [editing, setEditing] = useState(false), [title, setTitle] = useState('');
   const [optimistic, setOptimistic] = useState<OptimisticMessage[]>([]);
+  const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<string>>(() => new Set());
+  const [dismissingNotices, setDismissingNotices] = useState<string[]>([]);
+  const [, refreshDeliveryNotices] = useState(0);
   const [pollError, setPollError] = useState(''), [historyError, setHistoryError] = useState(''), [historyLoaded, setHistoryLoaded] = useState(false);
   const [appearance, setAppearance] = useState(loadAppearance);
   const [mode, setMode] = useState<'off' | 'goal' | 'loop'>('off'), [modeChanged, setModeChanged] = useState(false);
@@ -317,7 +320,13 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const planInvalid = !!activePlan?.stages && (!activePlan.stages.length || activePlan.stages.some(stage => !stage.trim()) || JSON.stringify(activePlan.stages).length > 12000);
   const queuedFollowups = inputs.filter(row => !!selected && (row.deliveredSessionId ?? row.sessionId) === selected &&
     !row.automatic && row.delivery === 'pending' && row.state === 'queued' && ['after-turn', 'finish'].includes(row.mode));
-  const visiblePending = pendingMessages(optimistic, inputs, events, selected, composerKey);
+  const visiblePending = pendingMessages(optimistic, inputs, events, selected, composerKey, Date.now(), dismissedNotices);
+  const nextNoticeExpiry = Math.min(...visiblePending.map(row => deliveryNoticeExpiresAt(row.receipt) ?? Infinity));
+  useEffect(() => {
+    if (!Number.isFinite(nextNoticeExpiry)) return;
+    const timer = setTimeout(() => refreshDeliveryNotices(value => value + 1), Math.max(1, nextNoticeExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextNoticeExpiry]);
   const delivering = visiblePending.find(row => row.receipt && inputDeliveryInProgress(row.receipt) && !queuedFollowups.includes(row.receipt));
   const verifyModelSurface = actualProvider === 'chatgpt' && !!model && !!modelSurface && currentModel?.nativeSurface !== modelSurface;
   const modelProblem = verifyModelSurface ? '' : actualProvider === 'ollama' && !model ? 'Choose a detected local model.' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
@@ -349,6 +358,18 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     }
   };
   const mutate = async (body: Record<string, unknown>) => { try { setError(''); await action({ id: crypto.randomUUID(), ...body }); } catch (error) { setError((error as Error).message); } };
+  const dismissDeliveryNotice = async (sessionId: string, inputId: string) => {
+    if (dismissingNotices.includes(inputId)) return;
+    setDismissingNotices(ids => [...ids, inputId]);
+    try {
+      await action({ id: crypto.randomUUID(), action: 'dismissInputNotice', sessionId, inputId });
+      setDismissedNotices(ids => new Set([...ids, inputId]));
+    } catch (error) {
+      if (selectedRef.current === sessionId) setError((error as Error).message);
+    } finally {
+      setDismissingNotices(ids => ids.filter(id => id !== inputId));
+    }
+  };
   const moveProject = async (sessionId: string, from: string | null, to: string | null, undo = false) => {
     if (movingProject || from === to) return;
     setMovingProject(true); setError('');
@@ -484,7 +505,9 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           {selected && loadingEarlier && <div className="history-loading" role="status">Loading earlier messages…</div>}
           {selected && earlierFailed && <button type="button" onClick={() => void loadEarlier(true)}>Retry earlier messages</button>}
           {selected && <Transcript events={events} sessionId={selected} conversationId={detail?.session.id === selected ? detail.session.conversationId : null} openRequestId={focusOpenId} />}
-          {visiblePending.map(row => <article className="human optimistic" key={row.id}>{row.attachments?.some(file => file.mimeType.startsWith('image/')) && <div className="user-images">{row.attachments!.filter(file => file.mimeType.startsWith('image/')).map(file => <button type="button" className="user-image-thumb" aria-label={`Preview ${file.name}`} onClick={() => { void previewAttachment(file); }}>{file.preview ? <img src={file.preview} alt="" /> : <span className="user-image-loading">{file.name}</span>}</button>)}</div>}<div className="msg" dir="auto"><AuthoredText text={row.text} /></div><small>{pendingMessageStatus(row)}</small></article>)}
+          {visiblePending.map(row => <article className="human optimistic" key={row.id}>{row.attachments?.some(file => file.mimeType.startsWith('image/')) && <div className="user-images">{row.attachments!.filter(file => file.mimeType.startsWith('image/')).map(file => <button type="button" className="user-image-thumb" aria-label={`Preview ${file.name}`} onClick={() => { void previewAttachment(file); }}>{file.preview ? <img src={file.preview} alt="" /> : <span className="user-image-loading">{file.name}</span>}</button>)}</div>}<div className="msg" dir="auto"><AuthoredText text={row.text} /></div><div className="delivery-notice"><small>{pendingMessageStatus(row)}</small>
+            {selected && deliveryNoticeExpiresAt(row.receipt) !== null && <button type="button" className="dismiss-delivery-notice" aria-label="Dismiss delivery notice" disabled={dismissingNotices.includes(row.id)} onClick={() => { void dismissDeliveryNotice(selected, row.id); }}>×</button>}
+          </div></article>)}
           {activeTurn && <div className="thinking" role="status"><span className="thinking-dot" />{events.some(event => event.turnId === activeTurn && ['assistant_message', 'tool_call'].includes(event.kind)) ? 'Working…' : 'Thinking…'}</div>}
         </div>
       </div><div className="composer-area"><div className="status" role="status">{sending ? 'Sending…' : pending ? 'Checking delivery…' : delivering ? pendingMessageStatus(delivering) : activeTurn ? 'Working' : selected && !currentDetail ? 'Loading chat…' : 'Ready'}</div>{queuedFollowups.map(input => <div className="queued" key={input.id}><span>Queued after this turn</span>

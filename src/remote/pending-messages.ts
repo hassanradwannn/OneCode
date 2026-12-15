@@ -1,8 +1,17 @@
 import type { ControlApiEvent, ControlApiInput } from '../shared/control-api.js';
 import type { InputAttachment } from '../shared/input.js';
 export type OptimisticMessage = { id: string; sessionId: string | null; composerKey?: string; text: string; attachments?: InputAttachment[]; state: 'sending' | 'accepted' | 'unconfirmed'; receipt?: ControlApiInput };
+const DELIVERY_NOTICE_MS = 5 * 60_000;
+
+/** Notice lifetime does not change the original delivery receipt. */
+export function deliveryNoticeExpiresAt(input?: ControlApiInput): number | null {
+  return input && (input.state === 'failed' || input.state === 'cancelled') &&
+    input.delivery !== 'sent' && input.error ? (input.failedAt ?? input.createdAt) + DELIVERY_NOTICE_MS : null;
+}
+
 /** Receipt identity is the only join; identical text and nearby timestamps prove nothing. */
-export function pendingMessages(rows: OptimisticMessage[], inputs: ControlApiInput[], events: ControlApiEvent[], sessionId: string | null, composerKey?: string): OptimisticMessage[] {
+export function pendingMessages(rows: OptimisticMessage[], inputs: ControlApiInput[], events: ControlApiEvent[],
+  sessionId: string | null, composerKey?: string, now = Date.now(), dismissed?: ReadonlySet<string>): OptimisticMessage[] {
   const receipts = new Map(inputs.map(input => [input.id, input]));
   const pending = new Map(rows.map(row => [row.id, row]));
   const messages = events.filter(event => event.kind === 'user_message');
@@ -18,6 +27,8 @@ export function pendingMessages(rows: OptimisticMessage[], inputs: ControlApiInp
   return [...pending.values()].flatMap(row => {
     const receipt = receipts.get(row.id) ?? row.receipt;
     const target = receipt?.deliveredSessionId ?? receipt?.sessionId ?? row.sessionId;
+    const expiry = deliveryNoticeExpiresAt(receipt);
+    if (receipt?.noticeDismissedAt !== undefined || dismissed?.has(row.id) || expiry !== null && expiry <= now) return [];
     if (receipt?.state === 'cancelled' && receipt.delivery === 'not_sent' ||
         target !== sessionId || target === null && composerKey !== undefined && row.composerKey !== composerKey) return [];
     if (recordedInputs.has(row.id) || receipt?.messageId && recordedMessages.has(receipt.messageId)) return [];

@@ -132,6 +132,7 @@ import {
   noteChatOrigin,
   recordAgentMessage,
   recordChatObservations,
+  recordProviderArtifactObservation,
   recordRequestEvidence,
   recordNote,
   recordProgress,
@@ -3946,6 +3947,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const revived = noteAgentAlive(id, 'page');
     if (revived?.report) await recordAgentMessage(revived.report, 'sent', id);
     const parsed = parseObservations(body['events'], id);
+    if (body['artifactOnly'] === true) {
+      if (parsed.length !== 1 || parsed[0]?.kind !== 'provider_artifact')
+        return json(res, 400, { error: 'bad_artifact_observation' }, origin);
+      // Artifact persistence has no bearing on transcript delivery or the
+      // silence watchdog. Its separate journal receipt can retry independently.
+      return json(res, 200, await recordProviderArtifactObservation(id, parsed[0]), origin);
+    }
     // App sightings only teach connector identity (proof: a request this app served). They are
     // never transcript content and on their own must not create or touch a session.
     const sightings = parsed.flatMap(item => item.kind === 'app_sightings' ? item.apps ?? [] : []);

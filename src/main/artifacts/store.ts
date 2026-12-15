@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Artifact, ArtifactRevision } from '../../shared/artifact.js';
-import { replaceDurableFile } from '../durable.js';
+import { isWindowsReplacementBusy, replaceDurableFile } from '../durable.js';
 import { getSession, sessionsRoot, withSessionMutationFence } from '../session/store.js';
 
 export interface ArtifactRecord {
@@ -63,6 +63,32 @@ async function readRecordFile(file: string, artifactId?: string): Promise<Artifa
   }
 }
 
+/** A locked catalog can keep serving its old revision while a newer immutable
+ * record is published. Its existing name remains the artifact's index entry. */
+async function readArtifactHead(file: string, artifactId: string): Promise<{
+  record: ArtifactRecord | null; snapshots: string[];
+}> {
+  const directory = `${file}.revisions`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let names: string[];
+    try { names = await fs.readdir(directory); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      names = [];
+    }
+    const snapshots = names.filter(name => /^[1-9]\d{0,14}\.json$/.test(name))
+      .sort((a, b) => Number(b.slice(0, -5)) - Number(a.slice(0, -5)))
+      .map(name => path.join(directory, name));
+    if (!snapshots.length) return { record: await readRecordFile(file, artifactId), snapshots };
+    const latest = snapshots[0]!;
+    const record = await readRecordFile(latest, artifactId);
+    if (record?.artifact.headRevision === Number(path.basename(latest, '.json'))) return { record, snapshots };
+    // A concurrent edit can retire a snapshot after readdir. Resolve the new
+    // head again rather than silently returning the older catalog.
+  }
+  throw new Error('Latest artifact revision is unavailable');
+}
+
 async function writeRecordAtomic(file: string, record: ArtifactRecord, createOnly = false): Promise<void> {
   const encoded = JSON.stringify(record);
   if (Buffer.byteLength(encoded, 'utf8') > MAX_RECORD_BYTES) throw new Error('Artifact history is too large to retain safely');
@@ -96,7 +122,7 @@ async function writeRecordAtomic(file: string, record: ArtifactRecord, createOnl
 export async function readArtifactRecord(sessionId: string, artifactId: string): Promise<ArtifactRecord | null> {
   assertIds(sessionId, artifactId);
   if (!await getSession(sessionId)) return null;
-  return readRecordFile(artifactPath(sessionId, artifactId), artifactId);
+  return (await readArtifactHead(artifactPath(sessionId, artifactId), artifactId)).record;
 }
 
 export async function listArtifactRecords(sessionId: string): Promise<ArtifactRecord[]> {
@@ -107,7 +133,7 @@ export async function listArtifactRecords(sessionId: string): Promise<ArtifactRe
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
   const records = await Promise.all(entries
     .filter(entry => entry.isFile() && ARTIFACT_ID.test(entry.name.replace(/\.json$/i, '')) && entry.name.endsWith('.json'))
-    .map(entry => readRecordFile(path.join(artifactsDir(sessionId), entry.name), entry.name.slice(0, -5))));
+    .map(async entry => (await readArtifactHead(path.join(artifactsDir(sessionId), entry.name), entry.name.slice(0, -5))).record));
   return records.filter((record): record is ArtifactRecord => record !== null);
 }
 
@@ -126,14 +152,25 @@ export async function updateArtifactRecord(
   assertIds(sessionId, artifactId);
   return withSessionMutationFence(sessionId, async () => {
     const file = artifactPath(sessionId, artifactId);
-    const current = await readRecordFile(file, artifactId);
+    const { record: current, snapshots } = await readArtifactHead(file, artifactId);
     if (!current) throw new Error('Artifact was not found');
     if (current.artifact.headRevision !== expectedRevision) {
       throw new ArtifactRevisionConflictError(expectedRevision, current.artifact.headRevision);
     }
     const next = update(current);
     if (next.artifact.id !== artifactId || next.artifact.sessionId !== sessionId) throw new Error('Artifact identity cannot change');
-    await writeRecordAtomic(file, next);
+    if (next.artifact.headRevision !== expectedRevision + 1 || !Number.isSafeInteger(next.artifact.headRevision))
+      throw new Error('Artifact revision must advance by one');
+    if (!snapshots.length) {
+      try { await writeRecordAtomic(file, next); return next; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).syscall !== 'rename' || !isWindowsReplacementBusy(error)) throw error;
+      }
+    }
+    // Never unlink or overwrite a file Windows refuses to replace. This fresh,
+    // exclusively committed snapshot includes the retained revision history.
+    await writeRecordAtomic(path.join(`${file}.revisions`, `${next.artifact.headRevision}.json`), next, true);
+    await Promise.all(snapshots.map(snapshot => fs.rm(snapshot, { force: true }).catch(() => undefined)));
     return next;
   });
 }

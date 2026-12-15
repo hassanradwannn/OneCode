@@ -353,6 +353,8 @@ export interface ControlApiInput {
   automatic: boolean;
   purpose: string | null;
   createdAt: number;
+  failedAt?: number;
+  noticeDismissedAt?: number;
   dueAt: number;
   offeredAt: number | null;
   deliveredAt: number | null;

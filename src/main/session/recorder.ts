@@ -2311,11 +2311,27 @@ async function recordProviderArtifact(sessionId: string, conversationId: string,
   return result.changed ? 1 : 0;
 }
 
+/** A detached visual can never create a session or advance its turn. */
+export async function recordProviderArtifactObservation(conversationId: string, item: ChatObservation): Promise<{
+  sessionId: string | null; stored: number;
+}> {
+  if (!recordingEnabled()) return { sessionId: null, stored: 0 };
+  const sessionId = await supersededLineage(conversationId) ??
+    (await findSessionByConversation(conversationId, { requireUnique: true }))?.id ?? null;
+  if (!sessionId) return { sessionId, stored: 0 };
+  return { sessionId, stored: await recordProviderArtifact(sessionId, conversationId, item) };
+}
+
 async function nativeDisplayProjection(sessionId: string, conversationId: string, item: ChatObservation): Promise<boolean> {
   const id = item.providerMessageId ?? item.messageId;
   if (!item.renderedHtml || !id) return false;
-  if (await prepareNativeVisualProjection(sessionId, conversationId, id, item.renderedHtml)) return true;
-  return !!item.nativeVisualSurfaces?.length && await nativeVisualProjectionReady(sessionId, conversationId, id, item.nativeVisualSurfaces);
+  try {
+    if (await prepareNativeVisualProjection(sessionId, conversationId, id, item.renderedHtml)) return true;
+    return !!item.nativeVisualSurfaces?.length && await nativeVisualProjectionReady(sessionId, conversationId, id, item.nativeVisualSurfaces);
+  } catch {
+    logWarn('Native visual projection is unavailable; retaining the transcript observation');
+    return false;
+  }
 }
 
 async function recordChatObservationsNow(

@@ -93,6 +93,11 @@ function enqueue(name: string, write: () => Promise<void>): Promise<void> {
 
 /** Windows may briefly deny replacement while another handle is open. Keep the
  * same temp file and serialization slot until the atomic replacement settles. */
+export function isWindowsReplacementBusy(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY');
+}
+
 export async function replaceDurableFile(tmp: string, target: string): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -100,9 +105,7 @@ export async function replaceDurableFile(tmp: string, target: string): Promise<v
       return;
     } catch (error) {
       const delay = WINDOWS_RENAME_BACKOFF_MS[attempt];
-      const code = (error as NodeJS.ErrnoException).code;
-      if (process.platform !== 'win32' || delay === undefined ||
-          (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error;
+      if (delay === undefined || !isWindowsReplacementBusy(error)) throw error;
       await wait(delay);
     }
   }

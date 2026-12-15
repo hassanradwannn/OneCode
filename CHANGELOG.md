@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.29] — 2026-12-15
+
+Keep chat updates flowing when an interactive artifact needs to retry, improve the ChatGPT Stop-to-Send handoff, and dismiss failed messages in Remote. See [1.7.29 notes](docs/release-notes/v1.7.29.md).
+
 ## [1.7.28] — 2026-12-15
 
 Retry a ChatGPT Steer once when its preparation was rejected and the message never left the browser. See [1.7.28 notes](docs/release-notes/v1.7.28.md).

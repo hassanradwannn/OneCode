@@ -46,4 +46,6 @@ aside{display:flex;flex-direction:column;min-height:0;overflow:hidden;gap:8px;pa
 .remote-recovery ul { max-height: 140px; overflow: auto; padding-inline-start: 20px; }
 .remote-user-step pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .remote-user-step .step-actions { display: flex; gap: 8px; }
+.delivery-notice { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.dismiss-delivery-notice { flex: 0 0 auto; min-width: 36px; min-height: 36px; background: transparent; border: 0; color: var(--muted); font-size: 20px; }
 .composer .send-control { touch-action: manipulation; }

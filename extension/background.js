@@ -284,7 +284,7 @@ const PORT_TRUST_MS = 30_000;
  * app is unreachable would otherwise file A's messages into B's history.
  */
 let journal = [];
-/** Two transport slots, with one in-flight batch per conversation. The journal owns custody. */
+/** Two transport slots. Native artifacts can occupy only one, independently of the transcript. */
 const JOURNAL_CONCURRENCY = 2;
 const journalWorkers = new Set();
 const journalInFlight = new Map();
@@ -929,26 +929,36 @@ function noteDelivery(result, count, conversationId) {
   };
 }
 
-/** Finds the next deliverable conversation and its first batch in one journal pass. */
-function nextJournalBatch(preferredConversationId = null, excluded = []) {
-  const blocked = new Set(excluded);
+function artifactLane(entry) {
+  const event = entry.event;
+  if (event.kind !== 'provider_artifact') return null;
+  const stable = event.providerArtifactId || event.artifactNativeSurface?.startsWith('published:');
+  return JSON.stringify([entry.conversationId, event.providerArtifactId ?? null,
+    event.artifactNativeSurface ?? null, stable ? null : event.messageId]);
+}
+
+/** Keep transcript order and each artifact's revision order independently. */
+function nextJournalBatch(preferredConversationId = null, excluded = [], artifacts = false) {
+  const blocked = new Set();
   for (const ack of commandAckOutbox) {
     if (ack && ack.conversationId) blocked.add(ack.conversationId);
   }
+  const unavailable = new Set(excluded);
   const preferred = cleanConversationId(preferredConversationId);
-  let conversationId =
-    preferred && !blocked.has(preferred) && journal.some((entry) => entry.conversationId === preferred)
-      ? preferred
-      : null;
+  let conversationId = null;
+  let lane = null;
   let agent;
   let agentCommandId;
   const mine = [];
   for (const entry of journal) {
-    if (!conversationId) {
-      if (!entry.conversationId || blocked.has(entry.conversationId)) continue;
-      conversationId = entry.conversationId;
-    }
-    if (entry.conversationId !== conversationId || mine.length >= BATCH) continue;
+    if (!entry.conversationId || blocked.has(entry.conversationId) ||
+        (preferred && entry.conversationId !== preferred)) continue;
+    const asset = artifactLane(entry);
+    if (Boolean(asset) !== artifacts) continue;
+    const key = asset ?? entry.conversationId;
+    if (unavailable.has(key) || (lane && lane !== key)) continue;
+    lane = key;
+    conversationId = entry.conversationId;
     mine.push(entry);
     // Recovery provenance must come from the same journal entry. Older entries can have an
     // agent label but no command id; keep delivering them, but never upgrade that label into
@@ -957,9 +967,9 @@ function nextJournalBatch(preferredConversationId = null, excluded = []) {
       agent = entry.agent;
       agentCommandId = entry.agentCommandId;
     }
-    if (mine.length >= BATCH) break;
+    if (artifacts || mine.length >= BATCH) break;
   }
-  return conversationId ? { conversationId, mine, agent, agentCommandId } : null;
+  return conversationId ? { conversationId, lane, artifacts, mine, agent, agentCommandId } : null;
 }
 
 async function deliverJournalBatch(batch) {
@@ -971,10 +981,14 @@ async function deliverJournalBatch(batch) {
       conversationId,
       agent,
       agentCommandId,
+      ...(batch.artifacts ? { artifactOnly: true } : {}),
       events: mine.map((entry) => entry.event)
     })
   });
-  noteDelivery(result, mine.length, conversationId);
+  if (!batch.artifacts) noteDelivery(result, mine.length, conversationId);
+  // A snapshot may arrive before the exact native question has bound its
+  // session. The recorder cannot retain it yet, so keep its journal entry.
+  if (batch.artifacts && result.ok && result.data?.sessionId === null) return false;
   if (result.status === 413 && mine.length > 1) {
     // Too big for the app to accept. Send half; the remainder stays queued.
     const half = mine.slice(0, Math.floor(mine.length / 2));
@@ -1039,13 +1053,15 @@ function selectJournalBatch() {
     batch = nextJournalBatch(null, excluded);
     if (batch) journalServed.clear();
   }
+  if (!batch && ![...journalInFlight.keys()].some(key => key.startsWith('[')))
+    batch = nextJournalBatch(null, excluded, true);
   return batch;
 }
 
 async function runJournalWorker(batch) {
   try {
     for (let attempt = 0; batch && attempt < 20; attempt++) {
-      const id = batch.conversationId;
+      const id = batch.lane;
       journalServed.add(id);
       const work = deliverJournalBatch(batch);
       journalInFlight.set(id, work);
@@ -1097,7 +1113,7 @@ async function drain() {
 }
 
 function journalCountForConversation(conversationId) {
-  return journal.reduce((count, entry) => count + (entry.conversationId === conversationId ? 1 : 0), 0);
+  return journal.reduce((count, entry) => count + (entry.conversationId === conversationId && !artifactLane(entry) ? 1 : 0), 0);
 }
 
 /** Goal joins its own batches; another conversation's slow request is not its read barrier. */
