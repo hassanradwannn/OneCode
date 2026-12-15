@@ -1129,8 +1129,9 @@ var CLF_DOM = (() => {
 
   /** The rounded square, which is the one thing about stop that nobody translates. */
   function isStopSquare(button) {
-    // The dictation control keeps a popover state on itself; stop never does.
-    if (!button || button.hasAttribute('data-state')) return false;
+    if (!button) return false;
+    // The composer can put the same popover state on Stop and Send.
+    // Only the exact square in the native primary control identifies Stop.
     const paths = button.querySelectorAll('svg path');
     return paths.length === 1 && STOP_SQUARE.test(paths[0].getAttribute('d') || '');
   }
@@ -1174,11 +1175,10 @@ var CLF_DOM = (() => {
     return [...form.querySelectorAll('button[class*="size-token-button-composer"][class*="bg-composer-primary"]')]
       .filter(button => {
         if (!renderedComposerNode(button) || button.closest('form') !== form) return false;
-        // Dictation keeps a popover state on itself; send never does.
-        if (button.hasAttribute('data-state')) return false;
+        if (button.matches(SPEECH)) return false;
         const paths = button.querySelectorAll('svg path');
-        // Not the stop square, and not the four-path microphone.
-        if (paths.length === 1 && STOP_SQUARE.test(paths[0].getAttribute('d') || '')) return false;
+        if (isStopSquare(button)) return false;
+        // The microphone has four paths in this slot.
         return paths.length >= 1 && paths.length <= 2;
       });
   }

@@ -16174,7 +16174,13 @@
         if (CLF_DOM.provider === 'gemini' && CLF_DOM.warmupRecoveryPending?.()) return false;
         if (explicitChatGPTSteer && !authorizing && !sendAttempted && !receipt &&
             ['steer-stop-unconfirmed', 'send-not-ready'].includes(nativeSendRefusal)) {
+          // This claim never clicked Send. Release only its exact untouched
+          // browser draft so it cannot block the next authored direction.
+          let cleared = false;
+          try { cleared = await draft.withdrawBeforeSend(() => alive && epoch === forEpoch && CLF_DOM.conversationId() === target); }
+          catch { /* Leave a draft whose custody cannot be proved. */ }
           preserveAttachmentDraft = true;
+          if (cleared) return fail('OneCode cleared its unsent draft. Retry the message in OneCode.', 'send-withdrawn-before-click', true);
           return fail(nativeSendRefusal === 'steer-stop-unconfirmed'
             ? 'ChatGPT did not confirm that its response stopped. Your message is still in its composer.'
             : 'ChatGPT did not make Send available. Your message is still in its composer.', nativeSendRefusal);

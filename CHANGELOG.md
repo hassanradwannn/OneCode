@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.27] — 2026-12-15
+
+Recognize the current ChatGPT Stop control during a Steer and release an unchanged app-owned draft after a pre-send failure. See [1.7.27 notes](docs/release-notes/v1.7.27.md).
+
 ## [1.7.26] — 2026-12-15
 
 Keep rapid ChatGPT Steers queued across the gap between responses, and recover a missed receipt when ChatGPT's reply identifies the exact question. See [1.7.26 notes](docs/release-notes/v1.7.26.md).
