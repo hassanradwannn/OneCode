@@ -27,9 +27,9 @@ async function installWindowsTailscale(): Promise<boolean> {
   return true;
 }
 
-async function openWindowsTailscale(): Promise<boolean> {
+export async function openWindowsTailscale(binaryPath?: string): Promise<boolean> {
   if (process.platform !== 'win32') return false;
-  const cli = locateBinary('tailscale');
+  const cli = locateBinary('tailscale', binaryPath);
   if (!cli) return false;
   const gui = path.join(path.dirname(cli), 'tailscale-ipn.exe');
   if (!existsSync(gui)) return false;

@@ -184,10 +184,12 @@ async function runCli(binary: string, args: string[]): Promise<string> {
 
 export async function startTailscale(opts: TunnelStartOptions, overrides: Partial<Dependencies> = {}): Promise<TunnelHandle> {
   let stopped = false, active: TunnelHandle | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+  const repair = overrides.repair ?? (() => restartSystemTailscale(process.platform, opts.settings.binaryPath));
   const attempt = async (initial = false): Promise<void> => {
     if (stopped) return;
     try {
-      const handle = await withTailscaleMutation(() => startTailscaleOwned({ ...opts, report: report => { if (!stopped) opts.report(report); } }, overrides));
+      const handle = await withTailscaleMutation(() => startTailscaleOwned(
+        { ...opts, report: report => { if (!stopped) opts.report(report); } }, { ...overrides, repair }));
       if (stopped) await handle.stop(); else active = handle;
     } catch (error) {
       if (stopped) return;
@@ -206,7 +208,7 @@ export async function startTailscale(opts: TunnelStartOptions, overrides: Partia
       // Startup may be waiting for the very daemon this explicit action repairs.
       // Its existing prerequisite watcher owns recovery; do not replay Connect.
       if (active?.repairTailscale) await active.repairTailscale();
-      else await (overrides.repair ?? restartSystemTailscale)();
+      else await repair();
     }
   };
 }

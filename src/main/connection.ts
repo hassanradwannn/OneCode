@@ -750,13 +750,14 @@ let pendingTailscaleRepair: Promise<void> | null = null;
 export function repairTailscaleConnection(): Promise<void> {
   if (pendingTailscaleRepair) return pendingTailscaleRepair;
   pendingTailscaleRepair = (async () => {
-    if (!canRestartTailscale() || shutdownRequested || pendingDisconnect || getConfig().tunnel.kind !== 'tailscale' ||
-        (activeCoreTransport && (activeCoreTransport.kind !== 'tailscale' || !sameCoreTransport(activeCoreTransport, coreTransport(getConfig().tunnel))))) {
+    const settings = getConfig().tunnel;
+    if (!canRestartTailscale() || shutdownRequested || pendingDisconnect || settings.kind !== 'tailscale' ||
+        (activeCoreTransport && (activeCoreTransport.kind !== 'tailscale' || !sameCoreTransport(activeCoreTransport, coreTransport(settings))))) {
       throw new Error('Repair is available only for the current Tailscale connection on Windows or Linux.');
     }
     if (inFlightToolCalls() > 0) throw new Error('Wait for running tools to finish before restarting Tailscale.');
     if (tunnel?.repairTailscale) await tunnel.repairTailscale();
-    else await restartSystemTailscale();
+    else await restartSystemTailscale(process.platform, settings.binaryPath);
   })().finally(() => { pendingTailscaleRepair = null; });
   return pendingTailscaleRepair;
 }
