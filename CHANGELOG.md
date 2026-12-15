@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.32] — 2026-12-15
+
+Confirm ChatGPT Steers before showing them as sent, clear older turns after a verified newer reply finishes, and reopen the Windows Tailscale tray app during network repair. See [1.7.32 notes](docs/release-notes/v1.7.32.md).
+
 ## [1.7.31] — 2026-12-15
 
 Update now restarts after bounded cleanup even when background work cannot stop. Installation preparation errors leave verified downloads ready to retry. See [1.7.31 notes](docs/release-notes/v1.7.31.md).

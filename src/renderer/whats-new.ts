@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.32': {
+    lead: () => 'Steers and chat status follow confirmed ChatGPT replies.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Keep one pending Steer', text: () => 'Desktop and Remote show one message while ChatGPT confirms delivery.' },
+      { icon: 'i-retry', title: () => 'Clear stale Thinking', text: () => 'A verified newer reply ends an older Thinking indicator.' },
+      { icon: 'i-settings', title: () => 'Restore the Windows Tailscale tray app', text: () => 'Fix network opens the tray app after restarting the Tailscale service.' }
+    ]
+  },
   '1.7.31': {
     lead: () => 'Update now can restart even when background work is stuck.',
     highlights: [
