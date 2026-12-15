@@ -43,7 +43,7 @@
   // before touching the shared DOM. Otherwise old and new composer observers can continually
   // remove and reinsert each other's controls, starving transport/timers and freezing the tab.
   // A healthy incumbent in this context still wins the static/recovery injection race.
-  const RECORDER_VERSION = 180;
+  const RECORDER_VERSION = 181;
   // Presentation belongs to this extension installation, even when Stable and
   // Beta share a native browser profile. Keep the shared styling/exclusion classes,
   // but never expose the legacy cleanup markers: older healthy worlds remove every
@@ -1066,9 +1066,9 @@
   async function sendSubmittedText(stillCurrent, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null,
                              matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, sentRequest = null,
                              whileGenerating = false, initialDraft = null, prepareAttachments = null, nativeMedia = false, onSendAttempt = null,
-                             priorUserIdsForNode = null, nativeUserReceipts = null, requestedModel = null, requestedEffort = null, beforeRejectedRetry = null, onThinking = null, beforeClick = null) {
+                             priorUserIdsForNode = null, nativeUserReceipts = null, requestedModel = null, requestedEffort = null, beforeRejectedRetry = null, onThinking = null, beforeClick = null, steer = null) {
     return CLF_DOM.send({ stillCurrent, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, explain, sentRequest, whileGenerating, initialDraft,
-      prepareAttachments, nativeMedia, onSendAttempt, onThinking, priorUserIdsForNode, nativeUserReceipts, requestedModel, requestedEffort, beforeRejectedRetry, beforeClick,
+      prepareAttachments, nativeMedia, onSendAttempt, onThinking, priorUserIdsForNode, nativeUserReceipts, requestedModel, requestedEffort, beforeRejectedRetry, beforeClick, steer,
       observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
   }
   const GOAL_MARKER_INSTRUCTION = '\n\nFor this Goal session only: at the end of each final reply, write exactly one separate last line: [[COS_GOAL:COMPLETE]] if the entire requested task is finished, or [[COS_GOAL:CONTINUE]] if requested work remains. Do not claim completion for partial work. If user input is required, explain it and omit both markers.';
@@ -6327,6 +6327,12 @@
         const ownerConflict = Boolean(
           priorMessage?.conflicted || (localOwner && priorMessage?.owner && priorMessage.owner !== localOwner)
         );
+        // A fast native reply can finish before its local generation is adopted.
+        // The current exact native terminal establishes order without assigning ownership.
+        const currentNativeFinal = Boolean(!ownerConflict && exactTerminal && message.stable === true &&
+          turn.terminalState === 'complete' && !turn.conversationConflict && turn.conversationId === askedConversation &&
+          index === answer.turns.length - 1 && newestUser?.id && newestUser.id === latestCapturedQuestionId &&
+          message.responseToQuestionId === newestUser.id && !CLF_DOM.generating());
         let owner = ownerConflict ? '' : localOwner || (priorMessage && priorMessage.owner) || '';
         // Ownership may strengthen after an earlier scan saw the message before its DOM turn
         // was bound. It may never weaken merely because a concurrent later scan has no local
@@ -6397,11 +6403,11 @@
             conversationId: turn.conversationId, question: logicalQuestion || acceptedQuestion || page?.acceptedQuestionId || turn.question,
             nativeQuestion: turn.question, final: terminalMessageId };
         }
-        if (priorMessage?.signature === signature) {
+        if (priorMessage?.signature === signature && (!currentNativeFinal || priorMessage.currentNativeFinal)) {
           if (!priorMessage.closedFinal && closedFinal) priorMessage.closedFinal = closedFinal;
           continue;
         }
-        messagesReported.set(message.messageId, { signature, owner, conflicted: ownerConflict, text: message.rawText, closedFinal });
+        messagesReported.set(message.messageId, { signature, owner, conflicted: ownerConflict, text: message.rawText, closedFinal, currentNativeFinal });
         if (state === 'streaming' && owner && priorMessage?.text !== message.rawText && freshPublication) noteTurnProgress(owner, 'page-text');
         const liveAssistant = !earlierFinal && (
           Boolean(localOwner && index === activeTurnIndex) ||
@@ -6411,6 +6417,7 @@
           messageId: message.messageId,
           providerMessageId: message.rawMessageId,
           ...(message.responseToQuestionId ? { responseToQuestionId: message.responseToQuestionId } : {}),
+          ...(currentNativeFinal ? { currentNativeFinal: true } : {}),
           ...(message.resolvedModel ? { resolvedModel: message.resolvedModel } : {}),
           ...(message.references ? { references: message.references } : {}),
           ...(message.createTime ? { authoredAt: message.createTime } : {}),
@@ -10481,6 +10488,7 @@
   }
 
   function stageView(input) {
+    if (input.steering) return null;
     const { job, goal, phase = nativePhase, summary } = input;
     if (job && job.busy) {
       const asked = job.sourceSend &&
@@ -10930,6 +10938,7 @@
     const view = stageView({
       job, progress: operationProgress, changedAt: lastChangeAt,
       summary: compactionSummaryProgress(),
+      steering: desktopInputBusy && observed.inputIntake?.direct === true,
       generating: generating && CLF_DOM.generating(),
       goal: goalConfig
         ? { ...goalConfig, phase: goalPhase, error: goalError, retryMs: goalRetryWaitMs, draft: goalDraft, opening }
@@ -15216,18 +15225,24 @@
     const forEpoch = epoch;
     const sourceTurn = turnId;
     const sourceActivity = turnProgressRevision;
+    const explicitChatGPTSteer = CLF_DOM.provider === 'chatgpt' && Boolean(message.directTurn?.questionId &&
+      (message.steerNow || message.steerTurnId === message.directTurn.id));
     const sourceReceipt = userSendReceipt;
     let sourcePreparedReceipt = null;
     let sourceNativeProof = null;
     let sourceReadinessDraft = null;
     let authorizationJoinWaiting = false;
+    let nativeSteerStopClicked = false;
     const ownsRecordedSteer = () => {
       const expected = message.directTurn?.questionId;
       const anchor = userAnchorByMessage.get(expected);
-      return CLF_DOM.provider === 'chatgpt' && Boolean(expected && anchor && anchor.seq > 0) &&
-        message.steerTurnId === message.directTurn?.id && turnId === message.steerTurnId &&
-        openedUserMessageId === expected && recordedTurnQuestion?.turnId === turnId &&
-        recordedTurnQuestion.questionId === expected && alive && generating && !resumeIdentityPending && !stopRequestedAt &&
+      const activeSource = generating && turnId === message.directTurn?.id && openedUserMessageId === expected &&
+        recordedTurnQuestion?.turnId === turnId && recordedTurnQuestion?.questionId === expected;
+      // The same claimed Steer can still own an offscreen question after its
+      // native Stop ends the old generation, while the new Send is pending.
+      const stoppedHere = nativeSteerStopClicked && (!turnId || turnId === sourceTurn) && !CLF_DOM.generating();
+      return explicitChatGPTSteer && Boolean(expected && anchor && anchor.seq > 0) &&
+        (activeSource || stoppedHere) && alive && !resumeIdentityPending && !stopRequestedAt &&
         epoch === forEpoch && conversationId === target && CLF_DOM.conversationId() === target &&
         ![...userAnchorByMessage.values()].some(row => row.seq > anchor.seq);
     };
@@ -15522,8 +15537,8 @@
         intakeStage('direct-turn');
         // The offer only wakes this document. The just-committed outbox claim names the exact turn
         // this message is for; a changed turn or a lost claim forbids sending it into another one.
-        // ChatGPT takes a message while it works and folds it into the running turn, a call still
-        // running included (measured 2026-10-09, #1231), so nothing is stopped first.
+        // Direct provider delivery retains the source identity. Explicit ChatGPT
+        // Steer uses it to stop the current response before submitting.
         if (input.directTurn?.id !== message.directTurn.id ||
             (input.directTurn?.questionId ?? null) !== (message.directTurn.questionId ?? null)) return fail(t(
           'content_delivery_turn_changed',
@@ -15648,6 +15663,9 @@
         // Keep the exact staged text beside any native file or upload error
         // so the user can inspect the draft after attachment staging fails.
         preserveAttachmentDraft = true;
+        if (attachmentFailure === 'upload-draft-edited') return fail(t(
+          'content_delivery_draft_preserved', 'The composer changed; your draft was preserved'
+        ), attachmentFailure);
         return fail(t(
           'content_delivery_attachment_upload_unconfirmed',
           "Attachment upload was not confirmed. Check the unsent draft and any file error in the provider before trying again."
@@ -15962,6 +15980,12 @@
       };
       let receipt = null;
       let nativeSendRefusal = null;
+      const steer = explicitChatGPTSteer ? {
+        current: onTarget,
+        authorizeStop: async () => (await ask({ type: 'desktop_input', id: input.id, owner: input.owner,
+          conversationId: target, authorizeSteerStop: true }, onTarget))?.data?.ok === true,
+        stopClicked: () => { nativeSteerStopClicked = true; }
+      } : null;
       const answerResumed = () => CLF_DOM.provider === 'chatgpt' && !!target && !message.directTurn &&
         !input.recovery && !chatGPTAttachments && CLF_DOM.generating();
       // This text was inserted by the app, and the newer shell stores inserted text
@@ -16068,7 +16092,7 @@
           if (!current()) return false;
           if (!live) modelFailure = reason || 'selection-changed-after-upload';
           return Boolean(live);
-        } : null);
+        } : null, steer);
       // #744: one retry when the editor was replaced before anything asked to send it.
       intakeStage('sending');
       if (!(await nativeSend().catch(error => {
@@ -16087,6 +16111,13 @@
             : fail(t('content_delivery_draft_preserved', 'The composer changed; your draft was preserved'));
         }
         if (CLF_DOM.provider === 'gemini' && CLF_DOM.warmupRecoveryPending?.()) return false;
+        if (explicitChatGPTSteer && !authorizing && !sendAttempted && !receipt &&
+            ['steer-stop-unconfirmed', 'send-not-ready'].includes(nativeSendRefusal)) {
+          preserveAttachmentDraft = true;
+          return fail(nativeSendRefusal === 'steer-stop-unconfirmed'
+            ? 'ChatGPT did not confirm that its response stopped. Your message is still in its composer.'
+            : 'ChatGPT did not make Send available. Your message is still in its composer.', nativeSendRefusal);
+        }
         if (!sendAttempted && !receipt && chatGPTAttachments && onTarget() && nativeSendRefusal) {
           const error = uploadedModelSelection && modelFailure
             ? t('content_delivery_model_unconfirmed', 'Requested model or reasoning could not be confirmed')

@@ -31,7 +31,7 @@ import { messageReferences } from '../shared/session.js';
 import type { ArtifactKind } from '../shared/artifact.js';
 import { admitNativeArtifactSnapshot, admitNativeOutputIdentity } from '../shared/native-output.js';
 import { turnTrace } from '../shared/turn-trace.js';
-import { publishBrowserDecision, authorizeBrowserInput, authorizeRejectedInputRetry, browserInputForReceipt, noteGeminiInputThinking, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, type InputActivity } from './session/input.js';
+import { publishBrowserDecision, authorizeBrowserInput, authorizeBrowserSteerStop, authorizeRejectedInputRetry, browserInputForReceipt, noteGeminiInputThinking, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, type InputActivity } from './session/input.js';
 import { authorizedPluginRefreshPublications, hasRequestedPluginRefresh, pendingPluginRefreshes, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh } from './plugin-refresh.js';
 import { attachBrowserWake, wakeBrowserWork } from './browser-wake.js';
 import { tunnelRouteSettling } from './tunnel/route-settle.js';
@@ -139,6 +139,7 @@ import {
   reserveGeminiWorkerSession,
   setCallAttributionListener,
   type ChatObservation,
+  type ChatObservationActivity,
   type PageCallEvidence
 } from './session/recorder.js';
 import { noticeApprovalWaiting, noticeChatStopped } from './stuck-notice.js';
@@ -2212,6 +2213,9 @@ function parseObservations(input: unknown, expectedConversationId?: string): Cha
       if (fiberId) observation.fiberConversationId = fiberId;
     }
     if (item['final'] === true) observation.final = true;
+    if (item['currentNativeFinal'] === true && kind === 'assistant_message' && observation.final &&
+        observation.state === 'final' && observation.providerMessageId && observation.responseToQuestionId)
+      observation.currentNativeFinal = true;
     if (typeof item['outcome'] === 'string' && OUTCOMES.has(item['outcome'])) {
       observation.outcome = item['outcome'] as ChatObservation['outcome'];
     }
@@ -2329,6 +2333,9 @@ async function reconcileWorkerFinish(id: string, sessionId: string, observations
   const stopped = boundary?.kind === 'turn_end' && boundary.outcome === 'stopped' &&
     summary?.conversationId === id && summary.activeTurnId === null &&
     observations?.some(entry => entry.kind === 'turn_end' && entry.outcome === 'stopped' && entry.turnId === boundary.turnId);
+  // A worker's old response can settle while the user's Steer waits for Send.
+  // Keep that worker in its current assignment until the exact input settles.
+  if (!stopped && await hasPendingBrowserSteer(id)) return true;
   const finalText = stopped ? null : retainedTerminalText ?? await workerFinalAcrossBatches(sessionId, id, observations);
   const current = agentInfoForOwnedConversation(id);
   if ((!stopped && !finalText) || !current || current.runId !== worker.runId || current.state !== worker.state ||
@@ -2541,6 +2548,7 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   const id = await controlledConversation(sessionId);
   const control = goalSwitchFor(id);
   const blocked = goalBlockReason(id);
+  const allowManualInput = !isChatBlocked(id);
   const session = await getSession(sessionId);
   if (session?.conversationId !== id) throw new Error('conversation_changed');
   // A persisted start is history, not proof that the provider is still generating.
@@ -2558,8 +2566,8 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
     const policy = await sessionInputPolicy(sessionId);
     return { sessionId, conversationId: id, activeTurnId, unfinishedTurnId: session.activeTurnId ?? null,
       plan: await readSessionPlan(sessionId), userRequests, recovery: [], finishHeld: false, finishWaiting: false,
-      queueAtFinish: false, canInject: false, canSendDirectly: !blocked && !!policy.directTurn,
-      canSendQueuedWhenIdle: !blocked && policy.settled, stopPending: apiTurn === 'stopping',
+      queueAtFinish: false, canInject: false, canSendDirectly: allowManualInput && !!policy.directTurn,
+      canSendQueuedWhenIdle: allowManualInput && policy.settled, stopPending: apiTurn === 'stopping',
       apiActivity: apiActivity(sessionId, session.activeTurnId ?? null), objective: '', loopAfterTurn: false,
       apiContext: await (await import('./api/runner.js')).apiContextForSession(sessionId,id),
       proLoopDelivery: false, automation: 'off', blocked, job: null };
@@ -2573,8 +2581,8 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   return { sessionId, plan, conversationId: id, activeTurnId, unfinishedTurnId: session.activeTurnId ?? null, finishHeld,
     recovery, userRequests,
     queueAtFinish: !blocked && inputPolicy.queueAtFinish, canInject: !blocked && inputPolicy.canInject,
-    canSendDirectly: !blocked && !!inputPolicy.directTurn,
-    canSendQueuedWhenIdle: !blocked && inputPolicy.browserAllowed && inputPolicy.settled,
+    canSendDirectly: allowManualInput && !!inputPolicy.directTurn,
+    canSendQueuedWhenIdle: allowManualInput && inputPolicy.browserAllowed && inputPolicy.settled,
     finishGoalDraft: getSessionFinishDraft(sessionId, activeTurnId),
     finishWaiting,
     goalDraft: draft ? { stage: draft.stage, model: draft.model, text: draft.text.slice(-8000), error: draft.error } : null,
@@ -3771,6 +3779,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     if (body.rejectedRetry === 'retry' || body.rejectedRetry === 'send')
       return json(res, 200, { ok: target === null && await authorizeRejectedInputRetry(body.id, body.owner, browserOf(req), body.rejectedRetry) }, origin);
+    if (body.authorizeSteerStop === true) return json(res, 200, { ok: !!target && !staleCompanion(req) &&
+      await authorizeBrowserSteerStop(body.id, body.owner, browserOf(req), target) }, origin);
     if (body.recoveryAction === 'stop' || body.recoveryAction === 'stopped' || body.recoveryAction === 'settled' || body.recoveryAction === 'close' || body.recoveryAction === 'reloaded') {
       const ok = !!target && recoveryInputAllowed((await findSessionByConversation(target))?.id ?? '', target) &&
         await advanceRecoveryInput(body.id, body.owner, target, body.recoveryAction);
@@ -9670,7 +9680,7 @@ async function noteRecoveryObservations(
   conversationId: string,
   sessionId: string | null,
   observations: readonly ChatObservation[],
-  activity: { meaningful: boolean; working: boolean; terminal: boolean; at?: number; endedTurnId?: string }
+  activity: ChatObservationActivity
 ): Promise<void> {
   const accessLimit = (item: ChatObservation): boolean => item.kind === 'chat_error' &&
     (item.blocking === true ||
@@ -9690,6 +9700,18 @@ async function noteRecoveryObservations(
     // erase newer server-side work which arrived while its tab was closed.
     if (repairsInFlight.get(conversationId)?.state !== 'done') repairsInFlight.delete(conversationId);
     return;
+  }
+  if (sessionId && recorded?.conversationId === conversationId && !recorded.activeTurnId &&
+      activity.supersededByQuestionId && recorded.nativeQuestion?.messageId === activity.supersededByQuestionId) {
+    const grant = activeUntil.get(conversationId);
+    if (!grant || (grant.sessionId === sessionId && grant.turnId === activity.endedTurnId)) {
+      // The newer question has already been answered. Do not recover or
+      // continue its obsolete predecessor, even if it used local tools.
+      endActivity(conversationId);
+      noteRecoveryActivity(conversationId);
+      await revokeSilenceInputs(sessionId);
+      await revokeSilenceLoop(conversationId);
+    }
   }
   const ended = observations.findLast(item => item.kind === 'turn_end');
   const thinkingFailed = ended?.outcome === 'failed' && ended.reason === 'thinking_failed' &&
@@ -11598,6 +11620,8 @@ const REPAIR_CHANGE_DETAILS: Record<string, string> = {
   'new-document': 'the page was reloaded or replaced',
   'woke-up': 'the suspended tab woke up',
   'first-unanswered': 'the page did not answer the first check',
+  'last-unanswered': 'the page did not confirm it was safe to reload',
+  'unknown-document': 'the browser did not confirm which page would reload',
   'changed-turn': 'a new answer started',
   'changed-question': 'a new message was sent',
   'changed-unknown': 'the answer changed',

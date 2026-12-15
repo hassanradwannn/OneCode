@@ -4397,8 +4397,8 @@ async function performBrowserRepairs(repairs, policy, current = () => true, begi
       // retires an interrupted-response repair. Claim only at the action boundary.
       if (requiresClaim) {
         // A responsive document flushes native progress and manual Stop before
-        // main revalidates its original grant. An unresponsive page contributes
-        // no evidence; main still owns its existing bounded repair authority.
+        // main revalidates its original grant. A slow recorder can be answering
+        // even when its safety check times out.
         // A compaction pickup is authorized by its exact WAL token/phase. Its
         // own busy page is what it may recover, not an ordinary turn to keep idle.
         const inspectTurn = target && !suspended;
@@ -4428,7 +4428,9 @@ async function performBrowserRepairs(repairs, policy, current = () => true, begi
             : tabDocuments[String(target.id)] !== documentId ? 'new-document'
             : !inspectTurn ? null
             : latest?.safe === false ? (latest.why === 'changed' ? repairChangeDetail(latest) : latest.why || 'unknown')
-            : !check?.safe && latest?.safe === true ? 'first-unanswered' : null;
+            : !check?.safe && latest?.safe === true ? 'first-unanswered'
+            : protectStreaming && !documentId ? 'unknown-document'
+            : protectStreaming && latest?.safe !== true ? 'last-unanswered' : null;
           if (changed) {
             // No browser action occurred. Release only this exact claim; a
             // concurrently retired episode cannot be reconstructed by this ACK.
@@ -5361,7 +5363,7 @@ const HANDLERS = {
       const result = await call('/input/attachment', { method: 'POST', body: JSON.stringify({ id, owner, conversationId, attachmentId: message.attachmentId, offset: message.offset }) });
       return ownsDocument(source) ? result : { ok: false, error: 'stale_document' };
     }
-    if (message.recoveryAction && message.owner !== owner) return { ok: false };
+    if ((message.recoveryAction || message.authorizeSteerStop === true) && message.owner !== owner) return { ok: false };
     if (message.recoveryAction === 'close') {
       if (!conversationId || tab.pinned || tab.pendingUrl || !ownsDocument(source)) return { ok: false };
       const proof = await tabReply(source.tab, { type: 'clf-recovery-close-check', conversationId, id }, { documentId: source.documentId });
@@ -5416,6 +5418,7 @@ const HANDLERS = {
       method: 'POST', body: JSON.stringify({ id, owner, conversationId, tab_id: source.tab, document_id: source.documentId, recoveryAction: ['stop', 'stopped', 'settled'].includes(message.recoveryAction) ? message.recoveryAction : undefined, silenceBusyTurnId: typeof message.silenceBusyTurnId === 'string' ? message.silenceBusyTurnId : undefined,
         recoveryVeto: ['page-final', 'terminal-unconfirmed'].includes(message.recoveryVeto) ? message.recoveryVeto : undefined,
         requiresAuthorization: message.requiresAuthorization === true, authorize: message.authorize === true,
+        ...(message.authorizeSteerStop === true ? { authorizeSteerStop: true } : {}),
         ...(message.authorize === true && providerForUrl(tab.url) === 'claude' && typeof message.nativeSkillSelected === 'boolean' ? { nativeSkillSelected: message.nativeSkillSelected } : {}),
         ...(message.offeredTurnId === null || typeof message.offeredTurnId === 'string' ? { offeredTurnId: message.offeredTurnId } : {}),
         partial: typeof message.partial === 'string' ? message.partial.slice(-8000) : undefined, messageId: typeof message.messageId === 'string' ? message.messageId : undefined, error: message.error, detail: typeof message.detail === 'string' && /^[a-z-]{1,40}$/.test(message.detail) ? message.detail : undefined, response: typeof message.response === 'string' ? message.response.slice(0, 16001) : undefined, project: typeof message.project === 'string' && /^g-p-[0-9a-f]{32}$/.test(message.project) ? message.project : undefined })
@@ -6583,7 +6586,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 180;
+const PAGE_RECORDER_VERSION = 181;
 
 let deferredRecoveryWork = null;
 

@@ -2111,7 +2111,9 @@ export async function readCompletedFinal(sessionId: string, conversationId: stri
   const nativeFinal = final.kind === 'turn_end' || (final.final === true && !!final.providerMessageId);
   if (question && positionOf(question) >= positionOf(final) && !correction(question)) return null;
   // With no generation identity, require an actual preceding authored boundary.
-  if (!final.turnId && (!question || question.time > final.time)) return null;
+  const exactNativeQuestion = final.kind === 'assistant_message' && final.providerMessageId &&
+    question?.kind === 'user_message' && final.responseToQuestionId && final.responseToQuestionId === question.messageId;
+  if (!final.turnId && (!question || (!exactNativeQuestion && question.time > final.time))) return null;
   if (entry.summary.activeTurnId && !sameTurn(entry.summary.activeTurnId, final.turnId)) return null;
   const boundaries = recent.filter(event => event.kind === 'turn_start' || event.kind === 'turn_end').sort((a, b) => a.seq - b.seq);
   const last = boundaries.at(-1), prior = boundaries.at(-2);
@@ -2133,8 +2135,11 @@ export async function readCompletedFinal(sessionId: string, conversationId: stri
     // The page's ten-minute check ends a turn as `stalled` when it never saw the end. After
     // Gemini's own final for that turn, the turn did end; nothing new happened (#1099).
     const sameResponse = sameTurn(event.turnId, final.turnId) || (nativeFinal && reopenedAfterStall(event.turnId, final.turnId));
-    if (event.kind === 'turn_end') return !sameResponse ||
-      (event.outcome !== 'completed' && !(event.outcome === 'stalled' && nativeFinal));
+    if (event.kind === 'turn_end') {
+      // Retiring an older open generation is not work after the newer reply.
+      if (exactNativeQuestion && event.supersededByQuestionId === question.messageId) return false;
+      return !sameResponse || (event.outcome !== 'completed' && !(event.outcome === 'stalled' && nativeFinal));
+    }
     // The first start of the final's own turn, recorded after that final: Gemini reported a fast
     // answer's end before the page opened the turn from the Send receipt (#1099). Not new work.
     if (event.kind === 'turn_start') return !(nativeReopen && event === last) && !(sameResponse && event.turnId !== final.turnId) &&

@@ -156,6 +156,7 @@ const entrySchema = inputArgs.extend({
     ended: z.literal('page-final').optional() }).optional(),
   /** Exact native turn this browser correction may join. New explicit Steer freezes its source question too. */
   directTurn: z.object({ id: z.string().min(1).max(256), startedAt: z.number(), questionId: z.string().min(1).max(256).optional() }).optional(),
+  steerStopAuthorizedAt: z.number().optional(),
   finishOwner: z.object({ turnId: z.string().min(1).max(256), periodic: z.boolean(), mode: z.enum(['goal', 'loop']).optional(), userRequested: z.boolean().optional() }).optional(),
   requestedMode: z.enum(['auto', 'after-turn', 'finish']).optional(),
   transportIntent: z.enum(['tool', 'browser']).optional(),
@@ -1621,6 +1622,21 @@ export function permitGeminiWarmupInitialization(id: string, owner: string, brow
     // reservation spent, but do not return permission for a now-bound session.
     const after = await getSession(row.sessionId);
     return after && !after.conversationId && Date.now() < recovery.expiresAt ? warmupRecoveryView(recovery) : null;
+  });
+}
+
+/** Reserve the native Stop for this Steer claim without spending its Send. */
+export function authorizeBrowserSteerStop(id: string, owner: string, browser: string | null, conversationId: string): Promise<boolean> {
+  return serial(async () => {
+    const current = await load();
+    const row = current.find(entry => entry.id === id && entry.owner === owner && entry.claimedBrowser === browser);
+    if (!browser || row?.chatProvider !== 'chatgpt' || row.conversationId !== conversationId || row.state !== 'browser' ||
+        !row.sessionId || !row.steerTurnId || !row.directTurn?.questionId || row.cancelledByUser ||
+        row.steerStopAuthorizedAt !== undefined || row.sendAuthorizedAt !== undefined || !await browserInputAllowed(row)) return false;
+    const { sessionId, steerTurnId, directTurn } = row;
+    if ((await steeringSource(sessionId, conversationId, steerTurnId))?.questionId !== directTurn.questionId) return false;
+    await commit(current.map(entry => entry === row ? { ...row, steerStopAuthorizedAt: Date.now() } : entry));
+    return (await steeringSource(sessionId, conversationId, steerTurnId))?.questionId === directTurn.questionId;
   });
 }
 

@@ -858,6 +858,11 @@ var CLF_DOM = (() => {
         const activatesControl = event.type === 'pointerdown' ? event.button === 0 && onControl :
           !event.isComposing && (event.key === 'Enter' || event.key === 'Escape' || (event.key === ' ' && onControl));
         if (!activatesControl) return;
+        // Opening an image for inspection leaves its file and the editor intact.
+        // The remove action may be nested inside that same preview control.
+        const attachmentHost = currentHost || host;
+        if (onControl && event.key !== 'Escape' && attachmentHost && composerAttachmentButtons(attachmentHost).some(remove =>
+          !remove.contains(target) && composerImagePreview(remove)?.opener === action)) return;
       }
       touched = true;
     };
@@ -1179,7 +1184,7 @@ var CLF_DOM = (() => {
   }
 
   function sendControls() {
-    const labelled = nativeComposerControls(SEND);
+    const labelled = nativeComposerControls(SEND).filter(button => !button.matches(STOP) && !isStopSquare(button));
     return labelled.length > 0 ? labelled : localeFreeSendControls();
   }
 
@@ -2571,7 +2576,7 @@ var CLF_DOM = (() => {
     return String(clone.textContent || '').replace(/\s+/g, '');
   }
 
-  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, explain = null, sentRequest = null, whileGenerating = false, onSendAttempt = null, priorUserIdsForNode = null, nativeUserReceipts = null, initialDraft = null, beforeRejectedRetry = null, beforeClick = null } = {}) {
+  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, explain = null, sentRequest = null, whileGenerating = false, steer = null, onSendAttempt = null, priorUserIdsForNode = null, nativeUserReceipts = null, initialDraft = null, beforeRejectedRetry = null, beforeClick = null } = {}) {
     // Why a Send ended without acceptance, as one short code for the caller's diagnostics (#820).
     // It names the first refusal only and never changes what Send does.
     const refused = (why) => { try { explain?.(why); } catch { /* Diagnostics never change Send. */ } return false; };
@@ -2602,6 +2607,7 @@ var CLF_DOM = (() => {
       const beforeStop = stopButton();
       const canRetryRejectedOpening = typeof beforeRejectedRetry === 'function' && !beforeConversation && !whileGenerating;
       const oldAccountRetry = canRetryRejectedOpening ? accountChangedRetry() : null;
+      let steerStopReservation = null;
       let steerStopAttempted = false;
       const priorUsers = messages().filter((message) => message.role === 'user');
       // A native section can contain several questions or be recycled by React.
@@ -2738,6 +2744,7 @@ var CLF_DOM = (() => {
         const check = () => {
           if (done) return;
           if (!stillCurrent() || (beforeConversation && conversationId() !== beforeConversation)) return finish(false, 'chat-changed');
+          if (!attempted && steer && !steer.current()) return finish(false, 'source-changed');
           if (attempted) {
             const retry = canRetryRejectedOpening ? accountChangedRetry() : null;
             if ((!retry || retry === oldAccountRetry) && accepted()) return finish(true);
@@ -2789,22 +2796,28 @@ var CLF_DOM = (() => {
           if (ownedDraft && !initialDraft.current()) return finish(false, 'draft-changed');
           if (box.getAttribute('aria-disabled') === 'true' || box.getAttribute('contenteditable') === 'false') return;
           const button = sendButton();
-          if (!sendButtonEnabled(button)) {
-            // Explicit Steer may encounter a layout that retains Stop with a staged
-            // draft. Spend one native Stop under the same exact draft/source lease,
-            // then wait for Send within this operation's original deadline.
-            if (whileGenerating && !steerStopAttempted && acceptUserReceipt && initialDraft?.current() &&
-                !approvalWaiting() && stillCurrent() && composer() === box &&
-                draftText() === submitted) {
-              const stop = stopButton();
-              if (stop?.isConnected && !stop.disabled && stop.getAttribute('aria-disabled') !== 'true') {
-                steerStopAttempted = true;
-                stopGeneration(() => !done && stillCurrent() && composer() === box && initialDraft.current() &&
-                  draftText() === submitted && !approvalWaiting());
-              }
-            }
+          // Explicit Steer interrupts its own source even when ChatGPT offers
+          // a Send control alongside Stop. The staged draft keeps the same lease.
+          if (steer && (generating() || stopButton())) {
+            const stop = stopButton();
+            const canStop = () => !done && stillCurrent() && steer.current() && composer() === box &&
+              initialDraft?.current() && draftText() === submitted && !approvalWaiting();
+            if (steerStopAttempted || !acceptUserReceipt || !sendButtonEnabled(stop) ||
+                !stop.getClientRects().length || !canStop()) return;
+            if (!steerStopReservation) {
+              steerStopReservation = 'pending';
+              void Promise.resolve(steer.authorizeStop()).then(allowed => {
+                steerStopReservation = allowed === true ? 'allowed' : 'refused';
+                check();
+              }).catch(() => finish(false, 'steer-stop-unconfirmed'));
+            } else if (steerStopReservation === 'allowed') {
+              steerStopAttempted = true;
+              if (stopGeneration(canStop)) steer.stopClicked();
+              else steerStopAttempted = false;
+            } else if (steerStopReservation === 'refused') finish(false, 'steer-stop-unconfirmed');
             return;
           }
+          if (!sendButtonEnabled(button)) return;
           if (authorizing) return;
           const click = async () => {
             if (done) return;
@@ -2814,7 +2827,7 @@ var CLF_DOM = (() => {
             refreshOwnedEditor();
             const control = ownedDraft ? sendButton() : button;
             const ownsDraft = () => sameChat() && composer() === box && box.isConnected && draftText() === submitted &&
-              !busy() && (!ownedDraft || initialDraft.current());
+              !busy() && (!steer || (steer.current() && !generating())) && (!ownedDraft || initialDraft.current());
             const controlReady = () => sendButtonEnabled(control) && sendButton() === control &&
               box.getAttribute('aria-disabled') !== 'true' && box.getAttribute('contenteditable') !== 'false';
             if (!ownsDraft()) return finish(false, 'send-not-ready');
@@ -2880,7 +2893,11 @@ var CLF_DOM = (() => {
         if (observeEvidence) unsubscribeEvidence = observeEvidence(check);
         // Readiness and acceptance share one deadline below the app's command lease.
         const timeout = Number.isFinite(acceptanceTimeoutMs) ? Math.max(1, Math.min(30000, acceptanceTimeoutMs)) : 30000;
-        timer = setTimeout(() => { if (attempted) check(); if (!attempted || !acceptUserReceipt) finish(false); }, timeout);
+        timer = setTimeout(() => {
+          if (attempted) check();
+          if (!attempted || !acceptUserReceipt)
+            finish(false, !attempted && steer && generating() ? 'steer-stop-unconfirmed' : undefined);
+        }, timeout);
         check();
       });
     } catch {
@@ -2913,7 +2930,7 @@ var CLF_DOM = (() => {
       const images = preview.querySelectorAll('img');
       if (images.length !== 1) return;
       const image = images[0];
-      return { name: preview.getAttribute('aria-label') || image.getAttribute('alt') || 'Image', image };
+      return { name: preview.getAttribute('aria-label') || image.getAttribute('alt') || 'Image', image, opener: preview };
     }
   }
 

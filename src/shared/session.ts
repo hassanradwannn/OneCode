@@ -569,6 +569,8 @@ export type SessionEvent =
    */
   | (BaseEvent & { kind: 'turn_start'; detail?: string })
   | (BaseEvent & { kind: 'turn_end'; outcome: TurnOutcome; detail?: string; reason?: 'thinking_failed' | 'steer'; providerMessageId?: string;
+      /** A newer native question finished before its local generation could be observed. */
+      supersededByQuestionId?: string;
       /** The user sent a message into this running answer and ChatGPT carried the response on into the next turn (#1301). */
       continued?: true })
   /**

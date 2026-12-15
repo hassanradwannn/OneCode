@@ -600,7 +600,7 @@ async function storedHistory(sessionId: string): Promise<StoredHistory> {
         }
         if (lastTurnEndedAt === null || event.time >= lastTurnEndedAt) {
           lastTurnEndedAt = event.time;
-          lastTurnStartedAt = event.turnId ? turnStarts.get(event.turnId) ?? null : null;
+          lastTurnStartedAt = event.turnId && !event.supersededByQuestionId ? turnStarts.get(event.turnId) ?? null : null;
         }
       } else if (event.kind === 'page_tool' && event.messageId) {
         const held = pageTools.get(pageToolKey(event.messageId));
@@ -1621,7 +1621,7 @@ async function reopenFalselyEndedTurn(
     const [boundary] = await readRecentEvents(sessionId, 1, { kinds: ['turn_start', 'turn_end', 'user_message'] });
     const summary = await getSession(sessionId);
     const owner = recordedRequestTurn(summary?.requestTurns, requestId, conversationId);
-    if (!current() || summary?.conversationId !== conversationId || boundary?.kind !== 'turn_end' ||
+    if (!current() || summary?.conversationId !== conversationId || boundary?.kind !== 'turn_end' || boundary.supersededByQuestionId ||
         !boundary.turnId || !owner || owner.origin >= boundary.seq ||
         responseTurnId(summary.timelineTurns, owner.turnId) !== responseTurnId(summary.timelineTurns, boundary.turnId)) return null;
     ended = { turnId: boundary.turnId, startedAt: live.lastTurnStartedAt,
@@ -1826,6 +1826,8 @@ export interface ChatObservation {
   providerMessageId?: string;
   /** Exact preceding public native question in the same ordered provider capture. */
   responseToQuestionId?: string;
+  /** The exact latest native question has a stable final and the provider is idle. */
+  currentNativeFinal?: boolean;
   /** Server-reported model of an assistant reply; see SessionEvent.resolvedModel. */
   resolvedModel?: string;
   /** Sources an assistant reply cites inline; see SessionEvent.references. */
@@ -2123,6 +2125,16 @@ export async function recordRequestEvidence(
   return sessionId;
 }
 
+export interface ChatObservationActivity {
+  meaningful: boolean;
+  working: boolean;
+  terminal: boolean;
+  at?: number;
+  startedAt?: number;
+  endedTurnId?: string;
+  supersededByQuestionId?: string;
+}
+
 export function recordChatObservations(
   conversationId: string,
   observations: readonly ChatObservation[],
@@ -2130,7 +2142,7 @@ export function recordChatObservations(
 ): Promise<{
   sessionId: string | null;
   stored: number;
-  activity: { meaningful: boolean; working: boolean; terminal: boolean; at?: number; startedAt?: number; endedTurnId?: string };
+  activity: ChatObservationActivity;
   goalCandidates: Array<{ replyId: string; turnId: string; eventSeq: number }>;
 }> {
   const hasEvidence = observations.some((item) => item.kind === 'tool_evidence');
@@ -2313,10 +2325,10 @@ async function recordChatObservationsNow(
 ): Promise<{
   sessionId: string | null;
   stored: number;
-  activity: { meaningful: boolean; working: boolean; terminal: boolean; at?: number; startedAt?: number; endedTurnId?: string };
+  activity: ChatObservationActivity;
   goalCandidates: Array<{ replyId: string; turnId: string; eventSeq: number }>;
 }> {
-  const activity: { meaningful: boolean; working: boolean; terminal: boolean; at?: number; startedAt?: number; endedTurnId?: string } = { meaningful: false, working: false, terminal: false };
+  const activity: ChatObservationActivity = { meaningful: false, working: false, terminal: false };
   if (!recordingEnabled()) return { sessionId: null, stored: 0, activity, goalCandidates: [] };
   if (!conversations.has(conversationId)) {
     const lineage = await supersededLineage(conversationId);
@@ -2365,7 +2377,8 @@ async function recordChatObservationsNow(
   // Only a turn already open before this batch qualifies; apply the end after all
   // observations so a newer turn or an explicit verdict cannot be overwritten.
   const recoverableTurns = new Set(live?.openTurns);
-  let recoveredFinal: { turnId: string; time: number; seq: number; origin: number; native: boolean } | undefined;
+  let recoveredFinal: { turnId: string; time: number } | undefined;
+  let newerNativeFinal: { turnId: string; questionId: string; origin: number } | undefined;
   let terminalFinalAt: number | undefined;
 
   for (const item of observations) {
@@ -2477,9 +2490,14 @@ async function recordChatObservationsNow(
           (turns && responseTurnId(turns, canonicalTurn) === responseTurnId(turns, live.turnId))) ? live.turnId : null;
         if (state === 'final' && written.event.kind === 'assistant_message' && finishingTurn && recoverableTurns.has(finishingTurn) &&
             !explicitEnds.has(finishingTurn)) {
-          recoveredFinal = { turnId: finishingTurn, time: item.time,
-            seq: written.event.finalContentSeq ?? written.event.origin ?? written.event.seq,
-            origin: written.event.origin ?? written.event.seq, native: Boolean(written.event.providerMessageId) };
+          recoveredFinal = { turnId: finishingTurn, time: item.time };
+        }
+        if (item.currentNativeFinal === true && state === 'final' && written.event.kind === 'assistant_message' &&
+            item.responseToQuestionId && written.event.responseToQuestionId === item.responseToQuestionId &&
+            written.event.providerMessageId && !canonicalTurn && chatProviderForConversation(conversationId) === 'chatgpt' &&
+            live?.turnId && recoverableTurns.has(live.turnId) && !explicitEnds.has(live.turnId)) {
+          newerNativeFinal = { turnId: live.turnId, questionId: item.responseToQuestionId,
+            origin: written.event.origin ?? written.event.seq };
         }
         if (
           written.event.kind === 'assistant_message' &&
@@ -2659,7 +2677,7 @@ async function recordChatObservationsNow(
           // an old stop must never close a new question or generation.
           if (!stopOverride || (live.turnId && live.turnId !== item.turnId)) continue;
           const [latest] = await readRecentEvents(sessionId, 1, { kinds: ['turn_start', 'turn_end', 'user_message'] });
-          if (latest?.kind !== 'turn_end' || latest.turnId !== item.turnId ||
+          if (latest?.kind !== 'turn_end' || latest.turnId !== item.turnId || latest.supersededByQuestionId ||
               latest.outcome === 'stopped' || item.time < latest.time) continue;
         }
         if (live?.turnId === item.turnId) {
@@ -2721,20 +2739,37 @@ async function recordChatObservationsNow(
     activity.at = Math.max(activity.at ?? 0, terminalFinalAt);
     activity.terminal = true;
   }
-  if (recoveredFinal && completion && live?.turnId === recoveredFinal.turnId && live.openTurns.has(recoveredFinal.turnId)) {
-    const { turnId, time } = recoveredFinal;
+  let supersedingQuestionId: string | undefined;
+  if (newerNativeFinal && live?.turnId === newerNativeFinal.turnId && !completion) {
+    const summary = await getSession(sessionId);
+    const open = summary?.timelineTurns?.[newerNativeFinal.turnId];
+    const question = summary?.nativeQuestion;
+    if (summary?.conversationId === conversationId && summary.activeTurnId === newerNativeFinal.turnId &&
+        open?.questionId && question?.messageId === newerNativeFinal.questionId && open.questionId !== question.messageId &&
+        open.origin < question.origin && question.origin < newerNativeFinal.origin) {
+      supersedingQuestionId = question.messageId;
+    }
+  }
+  const recoveredEnd = supersedingQuestionId && newerNativeFinal
+    ? { turnId: newerNativeFinal.turnId, time: Date.now(), outcome: 'interrupted' as const }
+    : recoveredFinal && completion ? { ...recoveredFinal, outcome: 'completed' as const } : null;
+  if (recoveredEnd && live?.turnId === recoveredEnd.turnId && live.openTurns.has(recoveredEnd.turnId)) {
+    const { turnId, time, outcome } = recoveredEnd;
     await appendEvent(sessionId, {
-      time, source: 'extension', kind: 'turn_end', turnId, outcome: 'completed',
-      detail: 'recovered from a final assistant message after the provider page reloaded',
+      time, source: 'extension', kind: 'turn_end', turnId, outcome,
+      ...(supersedingQuestionId ? { supersededByQuestionId: supersedingQuestionId,
+        detail: 'ChatGPT finished answering a newer message' } :
+        { detail: 'recovered from a final assistant message after the provider page reloaded' }),
       ...(agent ? { agent } : {})
     });
     // Commit before publishing, preserving the same late-tool evidence as an explicit end.
     live.openTurns.delete(turnId);
     live.knownTurnEnds.add(turnId);
-    live.lastTurnOutcome = 'completed';
-    live.lastTurnStartedAt = live.turnStartedAt;
+    live.lastTurnOutcome = outcome;
+    live.lastTurnStartedAt = supersedingQuestionId ? null : live.turnStartedAt;
     // Native message time may be its creation time, long before this final was observed.
-    live.endedTurn = { turnId, startedAt: live.turnStartedAt, endedAt: Date.now(), requestIds: live.turnRequestIds };
+    live.endedTurn = supersedingQuestionId ? null :
+      { turnId, startedAt: live.turnStartedAt, endedAt: Date.now(), requestIds: live.turnRequestIds };
     live.turnRequestIds = new Set<string>();
     live.turnStartedAt = null;
     live.turnId = null;
@@ -2742,6 +2777,7 @@ async function recordChatObservationsNow(
     activity.at = Math.max(activity.at ?? 0, time);
     activity.terminal = true;
     activity.endedTurnId = turnId;
+    if (supersedingQuestionId) activity.supersededByQuestionId = supersedingQuestionId;
     stored++;
   }
   if (recoveredGoalSeen && live) live.lastTurnOutcome = 'completed';
