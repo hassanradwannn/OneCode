@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.20] — 2026-12-15
+
+Fix ChatGPT Stop and Send during Steer, keep worker assignments attached to their primes, and retire stale Thinking when the browser confirms a newer reply. See [1.7.20 notes](docs/release-notes/v1.7.20.md).
+
 ## [1.7.19] — 2026-12-15
 
 Keep ChatGPT uploads through filename changes, require native attachment confirmation, and stop rejected Core calls from triggering browser reloads. See [1.7.19 notes](docs/release-notes/v1.7.19.md).
