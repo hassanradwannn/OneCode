@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.23] — 2026-12-15
+
+Keep ChatGPT uploads through provider format conversions, including HEIC files reported as generic attachments by the operating system. See [1.7.23 notes](docs/release-notes/v1.7.23.md).
+
 ## [1.7.22] — 2026-12-15
 
 Accept successive ChatGPT Steers while an earlier direction is still queued, then deliver them in order through each confirmed successor. See [1.7.22 notes](docs/release-notes/v1.7.22.md).

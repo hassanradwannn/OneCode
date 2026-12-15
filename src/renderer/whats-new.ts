@@ -16,11 +16,11 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
-  '1.7.22': {
+  '1.7.23': {
     lead: () => 'ChatGPT Steer and response status stay in sync across Desktop and Remote.',
     highlights: [
       { icon: 'i-chat', title: () => 'Steer the selected chat', text: () => 'Steer stops the active response and sends your draft. Consecutive Steers keep their order, and workers keep their assignments when you message them.' },
-      { icon: 'i-file-text', title: () => 'Inspect photos before sending', text: () => 'Opening the photo preview keeps the staged draft and its upload in place.' },
+      { icon: 'i-file-text', title: () => 'Send photos through format changes', text: () => 'OneCode confirms photos even if ChatGPT converts HEIC or changes how an upload appears.' },
       { icon: 'i-retry', title: () => 'Clear stale Thinking', text: () => 'OneCode clears an older turn when ChatGPT has finished the newer reply and checks the current page before reloading.' }
     ]
   },
