@@ -5,10 +5,6 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 
 export interface WslProcessIdentity { distro: string; pid: number; startTime: string }
-export function mergeWslProcessIdentities(previous: WslProcessIdentity[], observed: WslProcessIdentity[]): WslProcessIdentity[] {
-  return [...new Map([...previous, ...observed]
-    .map(row => [JSON.stringify([row.distro, row.pid, row.startTime]), row])).values()];
-}
 export type WslCustodyState = 'pending' | 'tagged' | 'termination-unknown';
 
 export interface WslExecCustodyRecord {
@@ -305,21 +301,6 @@ export class FileWslExecCustody {
   }
   list(): WslExecCustodyRecord[] { return [...this.records.values()].map(row => ({ ...row, identities: [...row.identities] })); }
 
-  /** The successor will reopen this exact durable record after an application update. */
-  async verifyRetained(record: WslExecCustodyRecord): Promise<boolean> {
-    return this.enqueue(async () => {
-      try {
-        const file = this.file(record);
-        const stat = await fs.lstat(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_REGISTRY_BYTES) return false;
-        const saved = validateRecord(JSON.parse(await fs.readFile(file, 'utf8')));
-        const current = this.records.get(this.key(record.processId, record.incarnation));
-        const expected = JSON.stringify(record);
-        return JSON.stringify(current) === expected && JSON.stringify(saved) === expected;
-      } catch { return false; }
-    });
-  }
-
   async promote(processId: number, incarnation: number, from: string, to: string): Promise<void> {
     this.requireReady();
     await this.enqueue(async () => {
@@ -391,8 +372,7 @@ export class FileWslExecCustody {
     let current = this.get(record.processId, record.incarnation);
     if (!current || current.runToken !== record.runToken) return { complete: false, remaining: [], error: 'WSL custody identity is stale.' };
     let scan = await this.scan(current);
-    current = { ...current, state: scan.complete && scan.identities.length === 0 ? 'tagged' : 'termination-unknown',
-      identities: scan.complete ? scan.identities : mergeWslProcessIdentities(current.identities, scan.identities),
+    current = { ...current, state: scan.complete && scan.identities.length === 0 ? 'tagged' : 'termination-unknown', identities: scan.identities,
       lastScanAt: Date.now(), lastError: scan.error };
     await this.update(current);
     if (!scan.complete && scan.identities.length === 0) return { complete: false, remaining: current.identities, error: scan.error };
@@ -429,17 +409,14 @@ export class FileWslExecCustody {
         'onecode-wsl-signal', current.runToken, String(identity.pid), identity.startTime, 'KILL'], COMMAND_TIMEOUT_MS);
       if (result.code === 23 || result.code === 24) continue;
       if (result.error || result.code !== 0) {
-        current = { ...current, state: 'termination-unknown',
-          identities: scan.complete ? scan.identities : mergeWslProcessIdentities(current.identities, scan.identities),
-          lastScanAt: Date.now(), lastError: 'Could not verify or force-stop a tagged WSL process.' };
+        current = { ...current, state: 'termination-unknown', identities: scan.identities, lastScanAt: Date.now(), lastError: 'Could not verify or force-stop a tagged WSL process.' };
         await this.update(current);
         return { complete: false, remaining: scan.identities, error: current.lastError };
       }
     }
     await new Promise(resolve => setTimeout(resolve, 200));
     scan = await this.scan(current);
-    current = { ...current, state: scan.complete && scan.identities.length === 0 ? 'tagged' : 'termination-unknown',
-      identities: scan.complete ? scan.identities : mergeWslProcessIdentities(current.identities, scan.identities),
+    current = { ...current, state: scan.complete && scan.identities.length === 0 ? 'tagged' : 'termination-unknown', identities: scan.identities,
       lastScanAt: Date.now(), lastError: scan.error };
     if (!scan.complete || scan.identities.length) {
       await this.update(current);

@@ -49,7 +49,7 @@ import {
 import { terminateProcessTree } from '../exec.js';
 import { prefixPowershellScriptWithUtf8, type ShellType } from './shell.js';
 import { FileExecSpool, MemoryExecSpool, type CompletedExecSpoolRecord, type ExecSpool, type LiveExecSpoolRecord } from './unified-exec-spool.js';
-import { FileWslExecCustody, mergeWslProcessIdentities, type WslExecCustodyRecord, type WslExecCustodyPublicRow } from './wsl-exec-custody.js';
+import { FileWslExecCustody, type WslExecCustodyRecord, type WslExecCustodyPublicRow } from './wsl-exec-custody.js';
 import type { ChatProvider } from '../../shared/chat-provider.js';
 
 // --------------------------------------------------------------------------- errors
@@ -966,11 +966,10 @@ export class UnifiedExecProcessManager {
         this.lazyInitRetryUsed = false;
         this.spoolRestoreListener?.(records);
         if (wslCustody) {
-          // A stored tag may be stale after a crash. Show it as unknown while
-          // exited leaders are revalidated asynchronously without sending signals.
+          // A stored tag may be stale after a crash. Do not scan/kill or block app startup;
+          // show it as unknown until the user requests exact-token revalidation/cancellation.
           this.wslNeedsRevalidation.clear();
           for (const row of wslCustody.list()) this.wslNeedsRevalidation.add(row.processId);
-          void this.revalidateExitedWslCustody(wslCustody);
         }
         this.notifyProcessChange();
         return records;
@@ -1186,13 +1185,9 @@ export class UnifiedExecProcessManager {
     const record = store?.get(processId, incarnation);
     if (!store || !record) return;
     const scan = await store.scan(record);
-    if (store !== this.wslCustody || !store.get(processId, incarnation)) return;
     let persisted = false;
     if (!scan.complete) {
-      // An inaccessible distro does not invalidate positive matches in a distro
-      // we could read, or evidence retained from an earlier scan.
-      const identities = mergeWslProcessIdentities(record.identities, scan.identities);
-      await store.update({ ...record, state: 'termination-unknown', identities, lastScanAt: Date.now(), lastError: scan.error })
+      await store.update({ ...record, state: 'termination-unknown', lastScanAt: Date.now(), lastError: scan.error })
         .then(() => { persisted = true; }, error => this.noteWslStorageFailure(error));
     } else if (scan.identities.length === 0) {
       await store.remove(processId, incarnation).then(() => { persisted = true; }, error => this.noteWslStorageFailure(error));
@@ -1990,51 +1985,21 @@ export class UnifiedExecProcessManager {
     return confirmed;
   }
 
-  private canCarryWslCustody(row: WslExecCustodyRecord): boolean {
-    return row.leaderExited && row.state === 'termination-unknown' && row.lastScanAt !== null &&
-      !!row.lastError && row.identities.length === 0 && !this.wslLeaderExitUnconfirmed.has(row.processId) &&
-      !this.processes.has(row.processId) && !this.liveOperations.has(row.processId);
-  }
-
-  private async revalidateExitedWslCustody(store: FileWslExecCustody): Promise<void> {
-    const rows = store.list().filter(row => row.leaderExited);
-    for (let index = 0; index < rows.length && store === this.wslCustody; index += 4) {
-      await Promise.allSettled(rows.slice(index, index + 4)
-        .map(row => this.reconcileWslCustody(row.processId, row.incarnation)));
-    }
-  }
-
-  wslBlocksUpdate(): boolean {
-    return this.wslCustody?.list().some(row => !this.canCarryWslCustody(row)) ?? false;
-  }
-
-  /** Confirm durable custody or settle an exact orphan before update shutdown hides the GUI. */
-  async prepareUpdateShutdown(preserveWslCustody = false): Promise<void> {
+  /** Settle restored orphan custody before update shutdown hides the GUI. Live work stays owned by shutdown. */
+  async prepareUpdateShutdown(): Promise<void> {
     const store = this.wslCustody;
     if (!store) return;
     const active = new Set(this.processes.keys());
     await store.confirmPriorBootLeaders(active);
     for (const row of store.list()) {
       if (active.has(row.processId)) continue;
-      if (preserveWslCustody && this.canCarryWslCustody(row)) {
-        if (await store.verifyRetained(row)) continue;
-        throw new Error('The retained WSL process record could not be verified. OneCode remains open. See Background work.');
-      }
       if (!row.leaderExited || !await this.terminateWslCustody(row))
         throw new Error('Update could not confirm a retained WSL process stopped. OneCode remains open; review Background work and retry after resolving it.');
     }
     if (store !== this.wslCustody) throw new Error('Terminal ownership changed during update preparation. Retry the update.');
   }
 
-  async terminateAllProcesses(preserveWslCustody = false): Promise<void> {
-    const custodyAtShutdown = this.wslCustody;
-    const carry = new Map((preserveWslCustody ? custodyAtShutdown?.list() ?? [] : [])
-      .filter(row => this.canCarryWslCustody(row)).map(row => [row.processId, row]));
-    const canCarry = (row: WslExecCustodyRecord): boolean => {
-      const original = carry.get(row.processId);
-      return this.wslCustody === custodyAtShutdown && original?.incarnation === row.incarnation &&
-        original.runToken === row.runToken && this.canCarryWslCustody(row);
-    };
+  async terminateAllProcesses(): Promise<void> {
     const spawning = [...this.spawnFlights];
     for (const [id] of spawning) if (!this.processes.has(id)) this.cancelBeforeSpawnReturns.add(id);
     await Promise.all(spawning.map(([, flight]) => flight.done));
@@ -2078,7 +2043,6 @@ export class UnifiedExecProcessManager {
     const wslRows = custody?.list() ?? [];
     for (let index = 0; index < wslRows.length; index += 4) {
       await Promise.allSettled(wslRows.slice(index, index + 4).map(async row => {
-        if (canCarry(row)) return true;
         if (unconfirmedWslLeaders.has(row.processId) || !row.leaderExited) {
           if (!unconfirmedWslLeaders.has(row.processId) && confirmedWslLeaders.has(row.processId))
             await custody?.markLeaderExited(row.processId, row.incarnation);
@@ -2091,14 +2055,10 @@ export class UnifiedExecProcessManager {
       }));
     }
     // Completion capture can concurrently prove the same token empty and retire
-    // it after this snapshot. An in-place update may also transfer an exact,
-    // already-detached record to the successor. Live and unverified leaders
-    // remain subject to the same shutdown confirmation and output sealing.
-    const retained = custody?.list() ?? [];
-    const verified = custody ? await Promise.all(retained.map(async row =>
-      canCarry(row) && await custody.verifyRetained(row))) : [];
-    if (custody !== this.wslCustody || verified.includes(false) ||
-        (custody?.list() ?? []).some(row => !canCarry(row)))
+    // it after this snapshot. Its stale termination result is not remaining
+    // work. Only the same canonical store can prove all obligations retired;
+    // failed scans and writes retain their rows and still block the handoff.
+    if (custody !== this.wslCustody || (custody?.list().length ?? 0) > 0)
       throw new Error('Tagged WSL processes could not all be proven stopped; durable cancellation records remain available.');
     if (results.some(result => result.status === 'fulfilled' && !result.value.confirmed))
       throw new Error('One or more Windows process trees could not be confirmed stopped; any exact WSL custody remains available.');

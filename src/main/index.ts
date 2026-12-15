@@ -115,7 +115,7 @@ import {
 import { runShutdownSequence } from './shutdown.js';
 import { startAgentRuntimeGc, stopAgentRuntimeGc } from './runtime-gc.js';
 import { restoreManagedWorktrees } from './worktrees/index.js';
-import { applyStagedUpdate, UPDATE_HANDOFF_MS, retireUpdatesAfterReady, startUpdateChecks, updateStatus } from './update.js';
+import { applyStagedUpdate, UPDATE_HANDOFF_MS, prepareImmediateUpdateRefresh, retireUpdatesAfterReady, startUpdateChecks, updateStatus } from './update.js';
 import { confirmLinuxUpdateWindow } from './update-linux.js';
 import { requestProviderStopsForUpdate } from './update-stop.js';
 import { resumeUpdateRefresh } from './update-all.js';
@@ -831,10 +831,12 @@ app.on('will-quit', (event) => {
   stopInputStartup();
   tray?.destroy();
   tray = null;
+  const update = updateStatus();
+  const installNow = update.installCommitted === true && update.installMode === 'now';
 
   void runShutdownSequence(
     [
-      ...(updateStatus().installCommitted && updateStatus().installMode === 'now'
+      ...(installNow
         ? [{ name: 'provider Stop requests', budgetMs: 10_000, run: () => [requestProviderStopsForUpdate()] }]
         : []),
       // Phase 1: stop the listeners from admitting work and let accepted requests drain.
@@ -844,22 +846,23 @@ app.on('will-quit', (event) => {
       // API is read-only and drains within 2s; stopping it also removes its token file.
       {
         name: 'admission/drain',
-        budgetMs: 40_000,
+        budgetMs: installNow ? 12_000 : 40_000,
         run: () => [chatScheduler.stop(), shutdownConnection(), shutdownBridge(), shutdownControlApi(), shutdownAgentApi(), shutdownRemote(), stopAgentRuntimeGc()]
       },
       // Phase 2: only after request handlers are done may their owned child processes go.
       {
         name: 'process cleanup',
         // At capacity, exact Windows tree stops run in sixteen batches of four.
-        // Their bounded helpers may each need five seconds; the outer deadline
-        // must let those stops finish before deciding whether an update can run.
-        budgetMs: 120_000,
-        run: () => [unifiedExecManager.terminateAllProcesses(updateStatus().installCommitted === true && updateStatus().channel === 'release'),
-          workspaceTerminalsExited(), stopComputerHelper(), shutdownPetOverlay(), pluginManager.close(),
+        // Ordinary shutdown gives each batch time to finish. An explicit update
+        // bounds the attempt and leaves any unresolved records for recovery.
+        budgetMs: installNow ? 15_000 : 120_000,
+        run: () => [unifiedExecManager.terminateAllProcesses(), workspaceTerminalsExited(),
+          stopComputerHelper(), shutdownPetOverlay(), pluginManager.close(),
           Promise.resolve().then(() => loadedCosBrowser()?.stop())]
       },
       // Phase 3: recorder work can enqueue both session projections and named durable state.
       { name: 'recorder flush', budgetMs: 10_000, run: () => [flushRecorder()] },
+      ...(installNow ? [{ name: 'connector refresh request', budgetMs: 2_000, run: () => [prepareImmediateUpdateRefresh()] }] : []),
       // These are independent writers. One rejection must never skip the other flush.
       { name: 'durable flush', budgetMs: 10_000, run: () => [flushSessions(), flushDurable()] },
       // Last, because it is the one phase whose effect is meant to outlive this process: a
@@ -889,7 +892,8 @@ app.on('will-quit', (event) => {
           app.exit(0);
         });
       }
-    }
+    },
+    installNow
   );
 });
 

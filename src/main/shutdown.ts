@@ -34,7 +34,7 @@ export interface ShutdownPhase {
   readonly budgetMs: number;
   /** Starts the phase's work. Called once, only when the phase is reached. */
   readonly run: () => Array<Promise<unknown>>;
-  /** Irreversible handoffs require every preceding phase to have completed successfully. */
+  /** Require every preceding phase to succeed before starting this phase. */
   readonly requiresSuccessfulPrevious?: boolean;
 }
 
@@ -90,22 +90,26 @@ function raceDeadline(work: Promise<unknown>, budgetMs: number): Promise<boolean
  */
 export async function runShutdownSequence(
   phases: readonly ShutdownPhase[],
-  hooks: ShutdownHooks
+  hooks: ShutdownHooks,
+  allowHandoffAfterFailedCleanup = false
 ): Promise<void> {
   try {
-    await runPhases(phases, hooks);
+    await runPhases(phases, hooks, allowHandoffAfterFailedCleanup);
   } finally {
     // The one line the whole module exists for.
     hooks.exit();
   }
 }
 
-async function runPhases(phases: readonly ShutdownPhase[], hooks: ShutdownHooks): Promise<void> {
+async function runPhases(phases: readonly ShutdownPhase[], hooks: ShutdownHooks, allowHandoffAfterFailedCleanup: boolean): Promise<void> {
   const failed: string[] = [];
   for (const phase of phases) {
     if (phase.requiresSuccessfulPrevious && failed.length) {
-      hooks.error(`shutdown ${phase.name} skipped because prerequisites failed: ${failed.join(', ')}`);
-      continue;
+      if (!allowHandoffAfterFailedCleanup) {
+        hooks.error(`shutdown ${phase.name} skipped because prerequisites failed: ${failed.join(', ')}`);
+        continue;
+      }
+      hooks.warn(`shutdown ${phase.name} proceeding on explicit update request after cleanup failed: ${failed.join(', ')}`);
     }
     hooks.info(`shutdown ${phase.name} starting`);
     let tasks: Array<Promise<unknown>>;

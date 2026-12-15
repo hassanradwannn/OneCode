@@ -1,8 +1,8 @@
 # OneCode changelog
 
-## [1.7.30] — 2026-12-15
+## [1.7.31] — 2026-12-15
 
-Keep Windows update preparation usable when WSL cannot check a detached job. Retain the verified download and show installation blockers separately. See [1.7.30 notes](docs/release-notes/v1.7.30.md).
+Update now restarts after bounded cleanup even when background work cannot stop. Installation preparation errors leave verified downloads ready to retry. See [1.7.31 notes](docs/release-notes/v1.7.31.md).
 
 ## [1.7.29] — 2026-12-15
 

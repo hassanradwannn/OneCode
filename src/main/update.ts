@@ -206,10 +206,10 @@ let requestedBetaRevision: string | null = null;
 let requestedMode: 'when-idle' | 'now' = 'when-idle';
 let installEpoch = 0;
 let installPoll: ReturnType<typeof setTimeout> | null = null;
-let installCheck: Promise<void> | null = null;
+let installCheck: { epoch: number; run: Promise<void> } | null = null;
 let quitForUpdate: (() => void) | null = null;
 let prepareUpdateHandoff: ((version: string) => Promise<void>) | null = null;
-let preflightUpdateShutdown: ((preserveWslCustody: boolean) => Promise<void>) | null = null;
+let preflightUpdateShutdown: (() => Promise<void>) | null = null;
 let busyProjection = updateBusyReasons;
 let installTarget = currentWindowsInstallTarget;
 let windowsDownload = downloadWindowsUpdate;
@@ -778,7 +778,7 @@ export function markInstallOnQuit(expectedVersion?: string): boolean {
 }
 
 /** Configured by the existing IPC/shutdown owner, never by the download engine. */
-export function configureUpdateInstall(quit: () => void, prepare?: (version: string) => Promise<void>, preflight?: (preserveWslCustody: boolean) => Promise<void>): void {
+export function configureUpdateInstall(quit: () => void, prepare?: (version: string) => Promise<void>, preflight?: () => Promise<void>): void {
   quitForUpdate = quit;
   if (preflight) preflightUpdateShutdown = preflight;
   if (prepare) prepareUpdateHandoff = prepare;
@@ -809,7 +809,6 @@ export async function requestUpdateInstall(expectedVersion: string, mode: 'when-
   if (installPoll) clearTimeout(installPoll);
   installPoll = null;
   set({ installRequested: true, installMode: mode, busyReasons: [], installError: undefined });
-  if (installCheck) await installCheck;
   await checkInstallIntent();
   if (status.latest === expectedVersion && status.installError) throw new Error(status.installError);
   return runAfterInstall ? 'restarting' : 'waiting';
@@ -827,7 +826,6 @@ export async function requestBetaUpdateInstall(expectedRevision: string): Promis
   if (installPoll) clearTimeout(installPoll);
   installPoll = null;
   set({ installRequested: true, busyReasons: [], installError: undefined });
-  if (installCheck) await installCheck;
   await checkBetaInstallIntent();
   if (status.latestRevision === expectedRevision && status.installError) throw new Error(status.installError);
   return runAfterInstall ? 'restarting' : 'waiting';
@@ -843,46 +841,43 @@ function deferBusyInstall(reasons: UpdateBusyReason[], check: () => Promise<void
 
 function checkInstallIntent(): Promise<void> {
   if (runAfterInstall) return Promise.resolve();
-  if (installCheck) return installCheck;
   const version = requestedVersion;
   const epoch = installEpoch;
+  if (installCheck?.epoch === epoch) return installCheck.run;
   const mode = requestedMode;
+  const whenIdle = mode === 'when-idle';
   const ready = staged;
   const current = () => installEpoch === epoch && requestedVersion === version && version !== null && staged === ready && ready?.version === status.latest && status.stage === 'ready';
   const run = (async () => {
     if (!current() || !ready) return;
-    let reasons: UpdateBusyReason[];
-    try { reasons = await busyProjection(true); }
-    catch { reasons = ['unavailable']; }
-    if (!current()) return;
-    if (!reasons.length || mode === 'now') {
-      try {
-        if (await fileDigest(ready.file) !== ready.digest) throw new Error('The staged update changed after verification');
-        if (ready.patchFile && await fileDigest(ready.patchFile) !== ready.patchDigest) throw new Error('The staged hotfix changed after verification');
-        if (ready.hotfix && await fileDigest(ready.hotfix) !== ready.hotfixDigest) throw new Error('The staged hotfix manifest changed after verification');
-        if ((ready.kind === 'installer' || ready.kind === 'hotfix' || ready.kind === 'composite') && await installTarget() !== ready.target)
-          throw new Error('The OneCode installation registration changed');
-        if ((ready.kind === 'appimage' || ready.kind === 'linux-composite') && !appImageIdentityMatches(ready.appImageIdentity, ready.target))
-          throw new Error('The mounted AppImage identity changed');
-        // Re-read after filesystem/registry waits. No sampled timer or model status grants idleness.
-        if (mode !== 'now') reasons = await busyProjection(true);
-      } catch (error) {
-        if (!current()) return;
-        cancelUpdateInstall(); set({ stage: 'failed', error: (error as Error).message }); return;
-      }
-    }
-    if (!current()) return;
-    if (mode === 'now') set({ busyReasons: reasons });
-    else if (deferBusyInstall(reasons, checkInstallIntent)) return;
-    try { await preflightUpdateShutdown?.(true); }
-    catch (error) {
-      if (current()) { cancelUpdateInstall(); set({ installError: (error as Error).message }); }
+    // Immediate installation commits against the verified artifact and target.
+    // Task cleanup still runs in shutdown, where a hung owner has a deadline.
+    const waitForIdle = async () => {
+      const reasons = await busyProjection().catch((): UpdateBusyReason[] => ['unavailable']);
+      return current() && !deferBusyInstall(reasons, checkInstallIntent);
+    };
+    if (whenIdle && !await waitForIdle()) return;
+    try {
+      if (await fileDigest(ready.file) !== ready.digest) throw new Error('The staged update changed after verification');
+      if (ready.patchFile && await fileDigest(ready.patchFile) !== ready.patchDigest) throw new Error('The staged hotfix changed after verification');
+      if (ready.hotfix && await fileDigest(ready.hotfix) !== ready.hotfixDigest) throw new Error('The staged hotfix manifest changed after verification');
+      if ((ready.kind === 'installer' || ready.kind === 'hotfix' || ready.kind === 'composite') && await installTarget() !== ready.target)
+        throw new Error('The OneCode installation registration changed');
+      if ((ready.kind === 'appimage' || ready.kind === 'linux-composite') && !appImageIdentityMatches(ready.appImageIdentity, ready.target))
+        throw new Error('The mounted AppImage identity changed');
+    } catch (error) {
+      if (current()) { staged = null; cancelUpdateInstall(); set({ stage: 'failed', error: (error as Error).message }); }
       return;
     }
     if (!current()) return;
-    if (mode !== 'now') {
-      reasons = await busyProjection(true).catch((): UpdateBusyReason[] => ['unavailable']);
-      if (!current() || deferBusyInstall(reasons, checkInstallIntent)) return;
+    if (whenIdle) {
+      if (!await waitForIdle()) return;
+      try { await preflightUpdateShutdown?.(); }
+      catch (error) {
+        if (current()) { cancelUpdateInstall(); set({ installError: (error as Error).message }); }
+        return;
+      }
+      if (!current() || !await waitForIdle()) return;
     }
     if (ready.kind === 'linux-hotfix') {
       let layer: PreparedLinuxLayer['layer'] | undefined;
@@ -894,10 +889,7 @@ function checkInstallIntent(): Promise<void> {
         if (!current()) return;
         layer = await stageLinuxHotfix(ready.hotfix);
         if (!current()) return;
-        if (mode !== 'now') {
-          reasons = await busyProjection(true).catch((): UpdateBusyReason[] => ['unavailable']);
-          if (!current() || deferBusyInstall(reasons, checkInstallIntent)) return;
-        }
+        if (whenIdle && !await waitForIdle()) return;
         preparedLinuxLayer = { layer, successor };
         layer = undefined;
       } catch (error) {
@@ -907,19 +899,19 @@ function checkInstallIntent(): Promise<void> {
         await layer?.discard().catch(() => undefined);
       }
     }
-    if (markInstallOnQuit(version!)) {
+    if (current() && markInstallOnQuit(version!)) {
       if (mode === 'now') logInfo(`update: explicit immediate install of ${version}; stopping app-owned work through shutdown`);
       quitForUpdate!();
     }
-  })().finally(() => { if (installCheck === run) installCheck = null; });
-  installCheck = run;
+  })().finally(() => { if (installCheck?.run === run) installCheck = null; });
+  installCheck = { epoch, run };
   return run;
 }
 
 function checkBetaInstallIntent(): Promise<void> {
-  if (installCheck) return installCheck;
   const revision = requestedBetaRevision;
   const epoch = installEpoch;
+  if (installCheck?.epoch === epoch) return installCheck.run;
   const ready = betaStaged;
   const current = () => installEpoch === epoch && requestedBetaRevision === revision && revision !== null && betaStaged === ready &&
     ready?.targetRevision === status.latestRevision && status.stage === 'ready';
@@ -940,7 +932,7 @@ function checkBetaInstallIntent(): Promise<void> {
     }
     if (!current()) return;
     if (deferBusyInstall(reasons, checkBetaInstallIntent)) return;
-    try { await preflightUpdateShutdown?.(false); }
+    try { await preflightUpdateShutdown?.(); }
     catch (error) {
       if (current()) { cancelUpdateInstall(); set({ installError: (error as Error).message }); }
       return;
@@ -950,8 +942,8 @@ function checkBetaInstallIntent(): Promise<void> {
     if (!current() || deferBusyInstall(reasons, checkBetaInstallIntent)) return;
     runAfterInstall = true;
     quitForUpdate!();
-  })().finally(() => { if (installCheck === run) installCheck = null; });
-  installCheck = run;
+  })().finally(() => { if (installCheck?.run === run) installCheck = null; });
+  installCheck = { epoch, run };
   return run;
 }
 
@@ -998,6 +990,12 @@ export function setInstallFolderAccessForTests(probe: (folder: string) => Promis
 
 export const UPDATE_HANDOFF_MS = process.platform === 'linux' ? 120_000 : 30_000;
 
+/** Connector refresh is part of the bounded cleanup for an explicit Update now. */
+export async function prepareImmediateUpdateRefresh(): Promise<void> {
+  if (runAfterInstall && requestedMode === 'now' && staged?.version === requestedVersion)
+    await prepareUpdateHandoff?.(staged.version);
+}
+
 export async function applyStagedUpdate(): Promise<void> {
   if (!UPDATES_ENABLED) return;
   if (LOCAL_BETA_UPDATE && runAfterInstall && requestedBetaRevision === betaStaged?.targetRevision) {
@@ -1017,6 +1015,7 @@ export async function applyStagedUpdate(): Promise<void> {
   if (!runAfterInstall || requestedVersion !== staged?.version) return;
   const ready = staged;
   const relaunch = runAfterInstall;
+  const prepare = requestedMode === 'now' ? null : prepareUpdateHandoff;
   const preparedLayer = preparedLinuxLayer;
   preparedLinuxLayer = null;
   staged = null;
@@ -1027,7 +1026,7 @@ export async function applyStagedUpdate(): Promise<void> {
       if (!preparedLayer) throw new Error('The verified Linux application layer was not prepared');
       if (ready.appImageIdentity && !appImageIdentityMatches(ready.appImageIdentity, ready.appImageIdentity.target))
         throw new Error('The mounted AppImage identity changed');
-      await prepareUpdateHandoff?.(ready.version);
+      await prepare?.(ready.version);
       await preparedLayer.layer.activate(async () => {
         await startLinuxUpdate({ version: ready.version, executable: preparedLayer.successor.executable,
           digest: preparedLayer.successor.digest, installation: ready.appImageIdentity ? 'appimage' : 'deb',
@@ -1045,7 +1044,7 @@ export async function applyStagedUpdate(): Promise<void> {
       if (!ready.target || await installTarget() !== ready.target) throw new Error('The OneCode installation registration changed');
       // The ordinary Install when done path also refreshes changed Core schemas
       // after restart, without enabling the global automatic-refresh preference.
-      await prepareUpdateHandoff?.(ready.version);
+      await prepare?.(ready.version);
       // NSIS /D must be the final, unquoted argument. It names only the verified current install.
       const elevate = ready.kind !== 'hotfix' && process.platform === 'win32' && !(await installFolderAccess(path.dirname(process.execPath)));
       await startWindowsUpdate({ ...ready, elevate, note: handoffNote(), resources: process.resourcesPath,
@@ -1061,7 +1060,7 @@ export async function applyStagedUpdate(): Promise<void> {
       try {
         await chmod(next, 0o755);
         if (await fileDigest(next) !== ready.digest) throw new Error('The copied AppImage changed after verification');
-        await prepareUpdateHandoff?.(ready.version);
+        await prepare?.(ready.version);
         const replace = async () => {
           if (!appImageIdentityMatches(ready.appImageIdentity, ready.target)) throw new Error('The mounted AppImage identity changed');
           await rename(next, ready.target);
