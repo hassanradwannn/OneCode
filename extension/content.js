@@ -15996,11 +15996,14 @@
       const submittedDigest = CLF_DOM.provider === 'chatgpt' && !temporary
         ? await submittedUserDigest(submittedText).catch(() => null) : null;
       const uploadedCount = (input.images?.length || 0) + (input.attachments?.length || 0);
+      const uploadedImages = (input.images?.length || 0) +
+        (input.attachments || []).filter(file => file.mimeType.startsWith('image/')).length;
       let chatGPTSendAt = null;
       const attachmentSubmission = since => {
         const sent = sentRequestSince(since, forEpoch);
         const proof = sent?.attachmentReceipt;
-        return proof && proof.images.length + proof.files.length === uploadedCount ? sent : null;
+        return proof && proof.images.length >= uploadedImages &&
+          proof.images.length + proof.files.length === uploadedCount ? sent : null;
       };
       const steerReceiptSince = since => {
         const submitted = sentRequestSince(since, forEpoch);
