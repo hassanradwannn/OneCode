@@ -14,7 +14,7 @@
  */
 (() => {
   'use strict';
-  const OBSERVER_VERSION = 10;
+  const OBSERVER_VERSION = 11;
   const prior = window.__cosUsageObserver;
   // An extension update re-executes this file in pages that stay open, and the same protocol
   // version used to keep the *old* code running until the tab was reloaded — measured
@@ -72,6 +72,7 @@
   // small replay window for document_start -> content-script readiness and deduplicate
   // repeated provider observations across responses as well as inside one stream.
   const origins = new Map();
+  const recentSubmittedUsers = new Map();
   const originReaders = new Set();
   const readers = new Set();
   const ORIGIN_LISTEN_MS = 15 * 60_000;
@@ -398,13 +399,20 @@
     if (active) post({ type: 'cos-accepted-user', conversationId, id: user.id, observedAt, digests,
       ...(user.attachmentReceipt ? { attachmentReceipt: user.attachmentReceipt } : {}) }, location.origin);
   }
-  async function inspectRequestOrigins(response, observedAt) {
+  async function inspectRequestOrigins(response, observedAt, submittedUser) {
     if (!active) return;
     let url;
     try { url = new URL(response.url); } catch { return; }
     if (url.origin !== location.origin || !/^\/backend-api\/(?:conversation|f\/conversation(?:\/resume)?)$/.test(url.pathname)) return;
     if (!response.ok || !response.headers.get('content-type')?.includes('text/event-stream')) return;
-    if (originReaders.size >= 2) return;
+    if (originReaders.size >= 2) {
+      // A stopped stream's passive clone can still be draining when the next
+      // question starts. Keep capacity for that question's own server receipt.
+      if (!submittedUser) return;
+      const oldest = originReaders.values().next().value;
+      originReaders.delete(oldest);
+      void oldest.cancel().catch(() => {});
+    }
     const copy = response.clone(), reader = copy.body?.getReader();
     if (!reader) return;
     originReaders.add(reader);
@@ -496,9 +504,13 @@
       } else if (key) streams.delete(key);
       for (const frame of frames) {
         if (!frame.trim()) continue;
-        const origin = readOrigin(frame, stream);
-        if (origin?.conversationId === payload.conversation_id)
-          publishOrigin(origin.conversationId, origin.requestIds, Date.now());
+        const origin = readOrigin(frame, stream, true);
+        if (origin?.conversationId !== payload.conversation_id) continue;
+        const now = Date.now();
+        publishOrigin(origin.conversationId, origin.requestIds, now);
+        const sent = recentSubmittedUsers.get(origin.acceptedUser?.id);
+        if (sent?.conversationId === origin.conversationId && now >= sent.at && now - sent.at <= 10_000)
+          void publishAcceptedUser(origin.conversationId, origin.acceptedUser, sent.at).catch(() => {});
       }
     }
   }
@@ -547,8 +559,13 @@
       // chat's first question can leave the page before it is read once (#942). Its exact id lets
       // the isolated world confirm the Send it just clicked. Ids only: the prompt stays here.
       if (messageIds.length === 1) {
+        if (typeof body.conversation_id === 'string' && CONVERSATION.test(body.conversation_id)) {
+          if (recentSubmittedUsers.size >= 16) recentSubmittedUsers.delete(recentSubmittedUsers.keys().next().value);
+          recentSubmittedUsers.set(messageIds[0], { conversationId: body.conversation_id, at: observedAt });
+        }
         const attachmentReceipt = userAttachmentReceipt(users[0]);
         post({ type: 'cos-send-request', messageIds, observedAt, ...(attachmentReceipt ? { attachmentReceipt } : {}) }, location.origin);
+        return messageIds[0];
       }
     } catch { /* A body this reader does not understand proves nothing. */ }
   }
@@ -578,7 +595,7 @@
     observedFetch = function (...args) {
       // Request order fences late responses, not accounts. No account identity is inferred.
       const observedAt = Date.now(), order = ++requestOrder;
-      noteSendModel(args, observedAt);
+      const submittedUser = active ? noteSendModel(args, observedAt) : null;
       const resume = active ? resumeRequest(args) : null;
       const sentTo = active ? sendConversation(args) : null;
       const result = downstreamFetch.apply(this, args);
@@ -599,6 +616,13 @@
           ...(streamOpened && !inspectedResponses.has(response) ? { streamOpened: true } : {}) }, location.origin);
         if (inspectedResponses.has(response)) return;
         inspectedResponses.add(response);
+        if (sentTo && submittedUser && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+          try {
+            const url = new URL(response.url);
+            if (url.origin === location.origin && /^\/backend-api\/(?:f\/)?conversation$/.test(url.pathname))
+              post({ type: 'cos-send-rejected', id: submittedUser, conversationId: sentTo, observedAt: responseAt }, location.origin);
+          } catch { /* A response without the send route is not its rejection. */ }
+        }
         let method = 'GET';
         try {
           const explicit = args[1] && typeof args[1].method === 'string' ? args[1].method : null;
@@ -609,7 +633,7 @@
         void inspectDeleted(response, method, sentTo, responseAt).catch(() => {});
         void inspect(response, observedAt, order).catch(() => {});
         void inspectSystemHints(response).catch(() => {});
-        if (method === 'POST') void inspectRequestOrigins(response, observedAt).catch(() => {});
+        if (method === 'POST') void inspectRequestOrigins(response, observedAt, submittedUser).catch(() => {});
       }).catch(() => {
         // Network rejection only retires custody; it cannot prove that the stream is gone.
         if (resume) post({ type: 'cos-resume-response', ...resume, status: null }, location.origin);

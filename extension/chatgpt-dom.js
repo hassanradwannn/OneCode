@@ -2576,7 +2576,7 @@ var CLF_DOM = (() => {
     return String(clone.textContent || '').replace(/\s+/g, '');
   }
 
-  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, explain = null, sentRequest = null, whileGenerating = false, steer = null, onSendAttempt = null, priorUserIdsForNode = null, nativeUserReceipts = null, initialDraft = null, beforeRejectedRetry = null, beforeClick = null } = {}) {
+  async function send({ acceptanceTimeoutMs = 30000, stillCurrent = () => true, matchesUser = null, observeEvidence = null, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null, receiptTimeoutMs = null, explain = null, sentRequest = null, whileGenerating = false, steer = null, onSendAttempt = null, priorUserIdsForNode = null, nativeUserReceipts = null, initialDraft = null, beforeRejectedRetry = null, beforeClick = null, rejectedRequest = null } = {}) {
     // Why a Send ended without acceptance, as one short code for the caller's diagnostics (#820).
     // It names the first refusal only and never changes what Send does.
     const refused = (why) => { try { explain?.(why); } catch { /* Diagnostics never change Send. */ } return false; };
@@ -2748,6 +2748,9 @@ var CLF_DOM = (() => {
           if (attempted) {
             const retry = canRetryRejectedOpening ? accountChangedRetry() : null;
             if ((!retry || retry === oldAccountRetry) && accepted()) return finish(true);
+            if (clickedAt !== null && rejectedRequest?.(clickedAt) && !retryTouched && draftText(composer() || box) === submitted &&
+                messages().filter(row => row.role === 'user').every(row => priorUserIds.has(row.id)))
+              return finish(false, 'provider-rejected');
             if (!canRetryRejectedOpening || conversationId() || retrying) return;
             const current = () => !done && !retryTouched && stillCurrent() && !conversationId() && !approvalWaiting() && !hasComposerAttachments();
             if (retry && !rejectedRetrySpent && retry !== oldAccountRetry) {

@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.24] — 2026-12-15
+
+Confirm ChatGPT Steers with the provider before reporting delivery or sending the next queued direction. See [1.7.24 notes](docs/release-notes/v1.7.24.md).
+
 ## [1.7.23] — 2026-12-15
 
 Keep ChatGPT uploads through provider format conversions, including HEIC files reported as generic attachments by the operating system. See [1.7.23 notes](docs/release-notes/v1.7.23.md).

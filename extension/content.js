@@ -953,6 +953,7 @@
   const SENT_REQUEST_MS = 10_000;
   const sentRequests = [];
   const acceptedUserReceipts = [];
+  const rejectedUserRequests = [];
   function readAttachmentReceipt(value) {
     const images = value?.images, files = value?.files;
     if (!Array.isArray(images) || !Array.isArray(files)) return null;
@@ -981,7 +982,8 @@
     if (!route) return null;
     const receipts = acceptedUserReceipts.filter(receipt => receipt.conversationId === route &&
       receipt.observedAt >= since && receipt.observedAt - since <= SENT_REQUEST_MS && receipt.digests.includes(digest) &&
-      (!submission || receipt.id === submission.id && acceptedAttachmentsMatch(submission.attachmentReceipt, receipt.attachmentReceipt)));
+      (!submission || receipt.id === submission.id &&
+        (!submission.attachmentReceipt || acceptedAttachmentsMatch(submission.attachmentReceipt, receipt.attachmentReceipt))));
     const latest = receipts.at(-1);
     return latest && receipts.every(receipt => receipt.id === latest.id)
       ? { id: latest.id, attachmentReceipt: submission ? latest.attachmentReceipt : undefined } : null;
@@ -1073,9 +1075,9 @@
   async function sendSubmittedText(stillCurrent, clearAcceptedDraft = true, beforeSend = null, acceptUserReceipt = null,
                              matchesUser = matchesSubmittedUser, receiptTimeoutMs = null, explain = null, sentRequest = null,
                              whileGenerating = false, initialDraft = null, prepareAttachments = null, nativeMedia = false, onSendAttempt = null,
-                             priorUserIdsForNode = null, nativeUserReceipts = null, requestedModel = null, requestedEffort = null, beforeRejectedRetry = null, onThinking = null, beforeClick = null, steer = null) {
+                             priorUserIdsForNode = null, nativeUserReceipts = null, requestedModel = null, requestedEffort = null, beforeRejectedRetry = null, onThinking = null, beforeClick = null, steer = null, rejectedRequest = null) {
     return CLF_DOM.send({ stillCurrent, clearAcceptedDraft, beforeSend, acceptUserReceipt, matchesUser, receiptTimeoutMs, explain, sentRequest, whileGenerating, initialDraft,
-      prepareAttachments, nativeMedia, onSendAttempt, onThinking, priorUserIdsForNode, nativeUserReceipts, requestedModel, requestedEffort, beforeRejectedRetry, beforeClick, steer,
+      prepareAttachments, nativeMedia, onSendAttempt, onThinking, priorUserIdsForNode, nativeUserReceipts, requestedModel, requestedEffort, beforeRejectedRetry, beforeClick, steer, rejectedRequest,
       observeEvidence: check => { pageViewChecks.add(check); return () => pageViewChecks.delete(check); } });
   }
   const GOAL_MARKER_INSTRUCTION = '\n\nFor this Goal session only: at the end of each final reply, write exactly one separate last line: [[COS_GOAL:COMPLETE]] if the entire requested task is finished, or [[COS_GOAL:CONTINUE]] if requested work remains. Do not claim completion for partial work. If user input is required, explain it and omit both markers.';
@@ -14827,6 +14829,17 @@
     for (const check of pageViewChecks) void check();
   });
   window.addEventListener('message', (event) => {
+    if (!alive || event.source !== window || event.origin !== location.origin || event.data?.type !== 'cos-send-rejected') return;
+    const { id, conversationId: owner, observedAt } = event.data;
+    const route = CLF_DOM.conversationId(), now = Date.now();
+    if (!route || owner !== route || !Number.isFinite(observedAt) || observedAt > now ||
+        now - observedAt > DESKTOP_RECEIPT_MS ||
+        !sentRequests.some(entry => entry.epoch === epoch && entry.id === id)) return;
+    rejectedUserRequests.push({ id, owner, observedAt, epoch });
+    if (rejectedUserRequests.length > 8) rejectedUserRequests.shift();
+    for (const check of pageViewChecks) void check();
+  });
+  window.addEventListener('message', (event) => {
     if (!alive || event.source !== window || event.origin !== location.origin || event.data?.type !== 'cos-send-model') return;
     const model = typeof event.data.model === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(event.data.model) ? event.data.model : null;
     const ids = Array.isArray(event.data.messageIds) ? event.data.messageIds.slice(0, 8) : [];
@@ -15983,11 +15996,17 @@
       const submittedDigest = CLF_DOM.provider === 'chatgpt' && !temporary
         ? await submittedUserDigest(submittedText).catch(() => null) : null;
       const uploadedCount = (input.images?.length || 0) + (input.attachments?.length || 0);
-      let attachmentSendAt = null;
+      let chatGPTSendAt = null;
       const attachmentSubmission = since => {
         const sent = sentRequestSince(since, forEpoch);
         const proof = sent?.attachmentReceipt;
         return proof && proof.images.length + proof.files.length === uploadedCount ? sent : null;
+      };
+      const steerReceiptSince = since => {
+        const submitted = sentRequestSince(since, forEpoch);
+        if (!submitted) return null;
+        const submission = chatGPTAttachments ? attachmentSubmission(since) : { id: submitted.id };
+        return submission ? acceptedUserSince(since, submittedDigest, submission) : null;
       };
       let receipt = null;
       let nativeSendRefusal = null;
@@ -16033,19 +16052,23 @@
         return true;
       }, (user, conversation) => {
         if ((!conversation && !temporary) || (target && !onTarget())) return false;
-        // Named by the request this Send's own click made (#942): the row may never be readable,
-        // but the id is ChatGPT's own for exactly the question that request delivered.
+        // A Steer's optimistic row and outgoing request can both appear before a
+        // refused send restores the draft. Hold delivery and its successor until the
+        // provider echoes the exact question owned by this click.
+        const steerReceipt = explicitChatGPTSteer && chatGPTSendAt !== null ? steerReceiptSince(chatGPTSendAt) : null;
+        if (explicitChatGPTSteer && steerReceipt?.id !== user.id) return false;
+        // The native request or response can identify the question before its row mounts.
         if (user.sentRequest) {
           if (!conversation || user.id === previousUserId) return false;
           receipt = { conversation, user: { id: user.id, postReceipt: true }, attachmentReceipt: user.attachmentReceipt };
           return true;
         }
-        let attachmentReceipt;
+        let attachmentReceipt = steerReceipt?.attachmentReceipt;
         // Accept only the same attachment IDs from that click's serialized
         // question and ChatGPT's accepted user message. Text and thumbnail
         // visibility alone do not prove the uploaded pixels were delivered.
-        if (chatGPTAttachments) {
-          const submission = attachmentSendAt === null ? null : attachmentSubmission(attachmentSendAt);
+        if (chatGPTAttachments && !attachmentReceipt) {
+          const submission = chatGPTSendAt === null ? null : attachmentSubmission(chatGPTSendAt);
           const native = userMessageSource(user)?.attachmentReceipt;
           if (!submission || submission.id !== user.id ||
               !acceptedAttachmentsMatch(submission.attachmentReceipt, native)) return false;
@@ -16068,6 +16091,7 @@
         return true;
       }, matchesSubmittedBootstrap, DESKTOP_RECEIPT_MS, why => { nativeSendRefusal = why; noteWithdraw(why); },
       since => {
+        if (explicitChatGPTSteer) return steerReceiptSince(since);
         if (!chatGPTAttachments) return acceptedUserSince(since, submittedDigest) || sentRequestSince(since, forEpoch);
         const submission = attachmentSubmission(since);
         return submission ? acceptedUserSince(since, submittedDigest, submission) : null;
@@ -16075,7 +16099,7 @@
       input.coreMention === false && !input.recovery && !agent,
       () => {
         if (CLF_DOM.provider === 'chatgpt' && (message.directTurn || chatGPTAttachments) && !onTarget()) return false;
-        if (chatGPTAttachments) attachmentSendAt = Date.now();
+        if (CLF_DOM.provider === 'chatgpt') chatGPTSendAt = Date.now();
         sendAttempted = true;
         if (directGeminiOpening) geminiOpeningAwaitingAck = true;
       },
@@ -16104,7 +16128,11 @@
           if (!current()) return false;
           if (!live) modelFailure = reason || 'selection-changed-after-upload';
           return Boolean(live);
-        } : null, steer);
+        } : null, steer, explicitChatGPTSteer ? since => {
+          const submission = sentRequestSince(since, forEpoch);
+          return submission && rejectedUserRequests.some(row => row.id === submission.id && row.owner === target &&
+            row.epoch === forEpoch && row.observedAt >= since);
+        } : null);
       // #744: one retry when the editor was replaced before anything asked to send it.
       intakeStage('sending');
       if (!(await nativeSend().catch(error => {
@@ -16166,7 +16194,9 @@
           // Proof that the click did not deliver: ChatGPT left this exact text in its composer and
           // showed no new user message. Clearing that exact draft lets the app send it once more;
           // anything less certain stays an unconfirmed send that is never replayed (#821).
-          if (CLF_DOM.provider === 'chatgpt' && !chatGPTAttachments && onTarget() && sendText(CLF_DOM.composer()?.textContent) === submittedText &&
+          if (CLF_DOM.provider === 'chatgpt' && !chatGPTAttachments &&
+              (!explicitChatGPTSteer || nativeSendRefusal === 'provider-rejected') &&
+              onTarget() && sendText(CLF_DOM.composer()?.textContent) === submittedText &&
               CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id === previousUserId) {
             let cleared = false;
             try { cleared = await draft.clear(); } catch { /* An unclearable draft is no proof. */ }

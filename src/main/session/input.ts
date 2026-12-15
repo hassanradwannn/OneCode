@@ -2864,6 +2864,10 @@ export function reconcileRecordedBrowserInput(sessionId: string, conversationId:
       row.owner && row.claimedBrowser === browser && row.offeredAt !== undefined && row.requiresAuthorization &&
       row.sendAuthorizedAt !== undefined && row.deliveredAt === undefined && !row.messageId &&
       !row.requiresChatGPTAttachmentReceipt &&
+      // The recorder can see an optimistic ChatGPT user row even when the provider
+      // rejects the Steer. Only the sending document can join its native receipt.
+      !(provider === 'chatgpt' && row.directTurn?.questionId &&
+        (row.steerTurnId === row.directTurn.id || row.sendNowAt !== undefined)) &&
       !row.cancelledByUser && (row.state === 'browser' || unconfirmedAuthorizedInput(row)) &&
       row.deliveryText && !companionOf(current, row));
     if (!candidates.length || (await getSession(sessionId))?.conversationId !== conversationId) return false;
