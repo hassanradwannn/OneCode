@@ -1227,7 +1227,9 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       ((row.finishOwner && row.state === 'queued') || (row.recovery && !terminal(row) && row.sendAuthorizedAt === undefined) ||
         (row.purpose === 'rotation' && !terminal(row) && row.sendAuthorizedAt === undefined))
       ? { ...row, state: 'cancelled' as const, error: 'Replaced by your new instruction before delivery.' } : row) : current;
-    let next = append(prioritized, entry, input.mode === 'auto' && !finishOwner && policy?.canInject === true);
+    const stackDirect = entry.sendNowAt !== undefined ||
+      (input.mode === 'auto' && !finishOwner && policy?.canInject === true);
+    let next = append(prioritized, entry, stackDirect);
     // A finish plan belongs to an existing session now. Publish every editable
     // checkpoint atomically; no composer text or first-send receipt owns its life.
     if (entry.mode === 'finish') next = materializeStages(next, entry);
