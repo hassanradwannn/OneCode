@@ -16,7 +16,7 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
-  '1.7.25': {
+  '1.7.26': {
     lead: () => 'ChatGPT Steer and response status stay in sync across Desktop and Remote.',
     highlights: [
       { icon: 'i-chat', title: () => 'Confirm consecutive Steers', text: () => 'ChatGPT confirms each Steer before OneCode marks it as sent and delivers the next direction.' },

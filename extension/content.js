@@ -954,6 +954,7 @@
   const sentRequests = [];
   const acceptedUserReceipts = [];
   const rejectedUserRequests = [];
+  const nativeReplyReceipts = new Map();
   function readAttachmentReceipt(value) {
     const images = value?.images, files = value?.files;
     if (!Array.isArray(images) || !Array.isArray(files)) return null;
@@ -1532,6 +1533,16 @@
    */
   function emit(observation) {
     if (temporaryPlannerPage()) return;
+    if (CLF_DOM.provider === 'chatgpt' && observation.kind === 'assistant_message' && observation.providerMessageId &&
+        observation.responseToQuestionId && observation.text?.trim() && typeof conversationId === 'string' &&
+        (!nativeReplyReceipts.has(observation.responseToQuestionId) ||
+          nativeReplyReceipts.get(observation.responseToQuestionId)?.epoch !== epoch)) {
+      // A native response explicitly linked to this question proves the model
+      // received it even when the stream's input echo was missed.
+      if (nativeReplyReceipts.size >= 32) nativeReplyReceipts.delete(nativeReplyReceipts.keys().next().value);
+      nativeReplyReceipts.set(observation.responseToQuestionId, { conversationId, epoch, at: Date.now() });
+      queueMicrotask(() => { for (const check of pageViewChecks) void check(); });
+    }
     const bounded = { ...observation };
     // One browser observation must fit the bridge's bounded HTTP body even when JavaScript
     // character counts badly understate UTF-8 (emoji/CJK). Share one byte budget between
@@ -14822,8 +14833,9 @@
     const ids = Array.isArray(event.data.messageIds) ? event.data.messageIds : [];
     if (ids.length !== 1 || typeof ids[0] !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ids[0])) return;
     const attachmentReceipt = readAttachmentReceipt(event.data.attachmentReceipt);
-    if (attachmentReceipt && (!Number.isFinite(observedAt) || observedAt > now || now - observedAt > SENT_REQUEST_MS)) return;
-    sentRequests.push({ id: ids[0], at: attachmentReceipt ? observedAt : now, epoch, attachmentReceipt });
+    if ((attachmentReceipt || observedAt !== undefined) &&
+        (!Number.isFinite(observedAt) || observedAt > now || now - observedAt > SENT_REQUEST_MS)) return;
+    sentRequests.push({ id: ids[0], at: observedAt ?? now, epoch, attachmentReceipt });
     while (sentRequests.length > 8) sentRequests.shift();
     // A Send still waiting on its receipt re-checks now rather than on the next page mutation.
     for (const check of pageViewChecks) void check();
@@ -16005,11 +16017,16 @@
         return proof && proof.images.length >= uploadedImages &&
           proof.images.length + proof.files.length === uploadedCount ? sent : null;
       };
+      const repliedToSteer = (id, since) => {
+        const reply = nativeReplyReceipts.get(id);
+        return !chatGPTAttachments && reply?.epoch === forEpoch && reply.conversationId === target && reply.at >= since;
+      };
       const steerReceiptSince = since => {
         const submitted = sentRequestSince(since, forEpoch);
         if (!submitted) return null;
         const submission = chatGPTAttachments ? attachmentSubmission(since) : { id: submitted.id };
-        return submission ? acceptedUserSince(since, submittedDigest, submission) : null;
+        if (!submission) return null;
+        return acceptedUserSince(since, submittedDigest, submission) || (repliedToSteer(submitted.id, since) ? { id: submitted.id } : null);
       };
       let receipt = null;
       let nativeSendRefusal = null;
@@ -16059,7 +16076,8 @@
         // refused send restores the draft. Hold delivery and its successor until the
         // provider echoes the exact question owned by this click.
         const steerReceipt = explicitChatGPTSteer && chatGPTSendAt !== null ? steerReceiptSince(chatGPTSendAt) : null;
-        if (explicitChatGPTSteer && steerReceipt?.id !== user.id) return false;
+        if (explicitChatGPTSteer && steerReceipt?.id !== user.id &&
+            (chatGPTSendAt === null || !repliedToSteer(user.id, chatGPTSendAt) || !matchesSubmittedBootstrap(user, submittedText))) return false;
         // The native request or response can identify the question before its row mounts.
         if (user.sentRequest) {
           if (!conversation || user.id === previousUserId) return false;

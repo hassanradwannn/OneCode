@@ -1108,9 +1108,17 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
         input.delivery || input.attachmentDelivery || input.stages?.length || finishOwner))
       throw new Error('Steer requires the current running turn in a normal chat');
     const requestedSteerTurnId = input.steerTurnId;
+    // There can be no selectable live turn between the old response's Stop and
+    // the successor's receipt. A new authored Send in this same ChatGPT chat
+    // still belongs behind the already-pending Steer.
+    const chainedSteer = requestedSession?.conversationId && input.mode === 'auto' &&
+      chatProviderForConversation(requestedSession.conversationId) === 'chatgpt' &&
+      authoredBrowserInput({ ...input, scheduleId, finishOwner }) &&
+      current.some(row => row.sessionId === input.sessionId && row.conversationId === requestedSession.conversationId &&
+        (row.state === 'queued' || row.state === 'browser') && row.sendNowAt !== undefined);
     let steerSource = input.steerTurnId && input.sessionId && requestedSession?.conversationId
       ? await steeringSource(input.sessionId, requestedSession.conversationId, input.steerTurnId) : null;
-    if (input.steerTurnId && !steerSource && !immediateSteerConversation) {
+    if (input.steerTurnId && !steerSource && !immediateSteerConversation && !chainedSteer) {
       // The renderer can race the recorder by one native turn boundary. Losing the authored
       // follow-up here forced the user to type it again and was especially common after a long
       // Steer/Compact cycle. A stale Steer target is not permission to inject into the successor,
@@ -1172,7 +1180,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     }
     // Unattributed work can fence browser Send without making this chat a tool recipient.
     // Leave that input neutral until the existing serialized claim selects a safe transport.
-    const transportIntent = scheduleId || input.steerTurnId ? 'browser' as const : toolDelivery ? 'tool' as const : input.attachments?.length ? 'browser' as const : input.mode === 'auto' && !finishOwner
+    const transportIntent = scheduleId || input.steerTurnId || chainedSteer ? 'browser' as const : toolDelivery ? 'tool' as const : input.attachments?.length ? 'browser' as const : input.mode === 'auto' && !finishOwner
       ? policy?.canInject ? 'tool' as const : !policy || policy.browserAllowed || policy.directTurn ? 'browser' as const : undefined : undefined;
     const directTurn = steerSource ?? (!input.steerTurnId && !toolDelivery && input.mode === 'auto' && !finishOwner && input.dueAt <= Date.now() ? policy?.directTurn : null);
     const observedModel = input.model ? resolveChatModel(getChatModels(inputProvider).models, input.model) : undefined;
@@ -1181,7 +1189,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       ...(steerSource ? { steerReady: true as const } : {}),
       ...(injectionOwner ? { toolTurnId: injectionOwner.turnId } : {}), ...(transportIntent ? { transportIntent } : {}),
       ...(requestedMode !== input.mode ? { requestedMode } : {}), ...(finishOwner ? { finishOwner } : {}), state: 'queued', owner: null, createdAt: Date.now(), conversationId: null };
-    if (immediateSteerConversation) entry.sendNowAt = entry.createdAt;
+    if (immediateSteerConversation || chainedSteer) entry.sendNowAt = entry.createdAt;
     const selection = requestedSession?.selectedModel;
     const sessionSurface = entry.chatProvider === 'chatgpt' && requestedSession?.conversationId && selection?.conversationId === requestedSession.conversationId &&
       selection.model === input.model && (selection.modelSurface === 'chat' || selection.modelSurface === 'work') ? selection.modelSurface : undefined;
@@ -2871,10 +2879,6 @@ export function reconcileRecordedBrowserInput(sessionId: string, conversationId:
       row.owner && row.claimedBrowser === browser && row.offeredAt !== undefined && row.requiresAuthorization &&
       row.sendAuthorizedAt !== undefined && row.deliveredAt === undefined && !row.messageId &&
       !row.requiresChatGPTAttachmentReceipt &&
-      // The recorder can see an optimistic ChatGPT user row even when the provider
-      // rejects the Steer. Only the sending document can join its native receipt.
-      !(provider === 'chatgpt' && row.directTurn?.questionId &&
-        (row.steerTurnId === row.directTurn.id || row.sendNowAt !== undefined)) &&
       !row.cancelledByUser && (row.state === 'browser' || unconfirmedAuthorizedInput(row)) &&
       row.deliveryText && !companionOf(current, row));
     if (!candidates.length || (await getSession(sessionId))?.conversationId !== conversationId) return false;
@@ -2888,6 +2892,15 @@ export function reconcileRecordedBrowserInput(sessionId: string, conversationId:
       } }));
     if (matches.length !== 1) return false;
     const row = matches[0]!;
+    if (provider === 'chatgpt' && row.directTurn?.questionId &&
+        (row.steerTurnId === row.directTurn.id || row.sendNowAt !== undefined)) {
+      // The question can be optimistic. A native reply linked to that exact
+      // question resolves the claim even after a browser disconnect or reload.
+      const replies = await readRecentEvents(sessionId, 16, { kinds: ['assistant_message'] });
+      if (!replies.some(reply => reply.kind === 'assistant_message' && reply.source === 'extension' &&
+          reply.providerMessageId && reply.responseToQuestionId === question.messageId &&
+          positionOf(reply) > positionOf(question) && reply.message.text.trim())) return false;
+    }
     return commitBrowserInputReceipt(row.id, row.owner!, conversationId, question.messageId);
   });
 }
