@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.21] — 2026-12-15
+
+Deliver consecutive ChatGPT Steers in order as soon as the next response can accept them, preserve worker assignments, and keep the browser's stopped and finished states in sync. See [1.7.21 notes](docs/release-notes/v1.7.21.md).
+
 ## [1.7.20] — 2026-12-15
 
 Fix ChatGPT Stop and Send during Steer, keep worker assignments attached to their primes, and retire stale Thinking when the browser confirms a newer reply. See [1.7.20 notes](docs/release-notes/v1.7.20.md).
