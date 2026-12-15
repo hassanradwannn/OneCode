@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.22] — 2026-12-15
+
+Accept successive ChatGPT Steers while an earlier direction is still queued, then deliver them in order through each confirmed successor. See [1.7.22 notes](docs/release-notes/v1.7.22.md).
+
 ## [1.7.21] — 2026-12-15
 
 Deliver consecutive ChatGPT Steers in order as soon as the next response can accept them, preserve worker assignments, and keep the browser's stopped and finished states in sync. See [1.7.21 notes](docs/release-notes/v1.7.21.md).
