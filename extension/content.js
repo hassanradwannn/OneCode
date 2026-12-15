@@ -955,6 +955,8 @@
   const acceptedUserReceipts = [];
   const rejectedUserRequests = [];
   const nativeReplyReceipts = new Map();
+  let nativeComposerPreparation = null;
+  let nativeComposerWrite = null;
   function readAttachmentReceipt(value) {
     const images = value?.images, files = value?.files;
     if (!Array.isArray(images) || !Array.isArray(files)) return null;
@@ -14852,6 +14854,17 @@
     for (const check of pageViewChecks) void check();
   });
   window.addEventListener('message', (event) => {
+    if (!alive || event.source !== window || event.origin !== location.origin || event.data?.type !== 'cos-composer-transport') return;
+    const { conversationId: owner, phase, observedAt } = event.data, now = Date.now();
+    if (!owner || owner !== CLF_DOM.conversationId() || (phase !== 'prepared' && phase !== 'write') ||
+        !Number.isFinite(observedAt) || observedAt > now || now - observedAt > DESKTOP_RECEIPT_MS) return;
+    const observation = { owner, observedAt, epoch };
+    if (phase === 'write') nativeComposerWrite = observation;
+    else if (nativeComposerPreparation?.epoch !== epoch || observedAt >= nativeComposerPreparation.observedAt)
+      nativeComposerPreparation = observation;
+    for (const check of pageViewChecks) void check();
+  });
+  window.addEventListener('message', (event) => {
     if (!alive || event.source !== window || event.origin !== location.origin || event.data?.type !== 'cos-send-model') return;
     const model = typeof event.data.model === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(event.data.model) ? event.data.model : null;
     const ids = Array.isArray(event.data.messageIds) ? event.data.messageIds.slice(0, 8) : [];
@@ -16034,7 +16047,12 @@
         current: onTarget,
         authorizeStop: async () => (await ask({ type: 'desktop_input', id: input.id, owner: input.owner,
           conversationId: target, authorizeSteerStop: true }, onTarget))?.data?.ok === true,
-        stopClicked: () => { nativeSteerStopClicked = true; }
+        stopClicked: () => { nativeSteerStopClicked = true; },
+        ...(chatGPTAttachments ? {} : { prepareOnly: since => {
+          const belongsToSend = request => request?.owner === target && request.epoch === forEpoch && request.observedAt >= since;
+          return belongsToSend(nativeComposerPreparation) && nativeComposerPreparation.observedAt - since <= SENT_REQUEST_MS &&
+            !belongsToSend(nativeComposerWrite) && !sentRequestSince(since, forEpoch);
+        } })
       } : null;
       const answerResumed = () => CLF_DOM.provider === 'chatgpt' && !!target && !message.directTurn &&
         !input.recovery && !chatGPTAttachments && CLF_DOM.generating();
@@ -16222,11 +16240,14 @@
           // showed no new user message. Clearing that exact draft lets the app send it once more;
           // anything less certain stays an unconfirmed send that is never replayed (#821).
           if (CLF_DOM.provider === 'chatgpt' && !chatGPTAttachments &&
-              (!explicitChatGPTSteer || nativeSendRefusal === 'provider-rejected') &&
+              (!explicitChatGPTSteer || ['provider-rejected', 'prepare-rejected'].includes(nativeSendRefusal)) &&
               onTarget() && sendText(CLF_DOM.composer()?.textContent) === submittedText &&
               CLF_DOM.messages().filter(row => row.role === 'user').at(-1)?.id === previousUserId) {
             let cleared = false;
-            try { cleared = await draft.clear(); } catch { /* An unclearable draft is no proof. */ }
+            try {
+              cleared = nativeSendRefusal === 'prepare-rejected'
+                ? await draft.withdrawBeforeSend(sendingTarget) : await draft.clear();
+            } catch { /* An unclearable draft is no proof. */ }
             if (cleared) return fail('Native Send did not take the message.');
           }
           return fail('Native Send receipt was not confirmed.');

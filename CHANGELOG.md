@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.28] — 2026-12-15
+
+Retry a ChatGPT Steer once when its preparation was rejected and the message never left the browser. See [1.7.28 notes](docs/release-notes/v1.7.28.md).
+
 ## [1.7.27] — 2026-12-15
 
 Recognize the current ChatGPT Stop control during a Steer and release an unchanged app-owned draft after a pre-send failure. See [1.7.27 notes](docs/release-notes/v1.7.27.md).

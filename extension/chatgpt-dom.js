@@ -2605,6 +2605,9 @@ var CLF_DOM = (() => {
       const beforeConversation = conversationId();
       const beforeGenerating = generating();
       const beforeStop = stopButton();
+      const nativeAlerts = () => [...document.querySelectorAll('aside[role="alert"]')].filter(node =>
+        renderedComposerNode(node) && node.textContent?.trim()).map(node => [node, node.textContent.trim()]);
+      let priorSendAlerts = null;
       const canRetryRejectedOpening = typeof beforeRejectedRetry === 'function' && !beforeConversation && !whileGenerating;
       const oldAccountRetry = canRetryRejectedOpening ? accountChangedRetry() : null;
       let steerStopReservation = null;
@@ -2720,6 +2723,7 @@ var CLF_DOM = (() => {
         let unsubscribeEvidence = null;
         let rejectedRetrySpent = false, rejectedRetryClicked = false, rejectedDraftSendSpent = false, retrying = false;
         let retryTouched = false;
+        let draftDeparted = false;
         const retryEditEvents = ['beforeinput', 'input', 'keydown', 'pointerdown', 'paste', 'drop'];
         const noteRetryEdit = event => {
           const editor = composer();
@@ -2748,9 +2752,18 @@ var CLF_DOM = (() => {
           if (attempted) {
             const retry = canRetryRejectedOpening ? accountChangedRetry() : null;
             if ((!retry || retry === oldAccountRetry) && accepted()) return finish(true);
-            if (clickedAt !== null && rejectedRequest?.(clickedAt) && !retryTouched && draftText(composer() || box) === submitted &&
-                messages().filter(row => row.role === 'user').every(row => priorUserIds.has(row.id)))
-              return finish(false, 'provider-rejected');
+            const exactDraftRestored = draftText(composer() || box) === submitted;
+            const unchangedHistory = messages().filter(row => row.role === 'user').every(row => priorUserIds.has(row.id));
+            if (!exactDraftRestored || !unchangedHistory) draftDeparted = true;
+            if (clickedAt !== null && !retryTouched && exactDraftRestored && unchangedHistory) {
+              if (rejectedRequest?.(clickedAt)) return finish(false, 'provider-rejected');
+              // An exact restored draft plus a new native alert can confirm a
+              // failed preparation. If any Send request left the page, wait
+              // for its own outcome instead of authorizing another attempt.
+              if (draftDeparted && steer?.prepareOnly?.(clickedAt) &&
+                  nativeAlerts().some(([node, label]) => priorSendAlerts?.get(node) !== label))
+                return finish(false, 'prepare-rejected');
+            }
             if (!canRetryRejectedOpening || conversationId() || retrying) return;
             const current = () => !done && !retryTouched && stillCurrent() && !conversationId() && !approvalWaiting() && !hasComposerAttachments();
             if (retry && !rejectedRetrySpent && retry !== oldAccountRetry) {
@@ -2871,6 +2884,7 @@ var CLF_DOM = (() => {
               if (Number.isFinite(receiptTimeoutMs) && receiptTimeoutMs > 0)
                 timer = setTimeout(() => { check(); finish(false); }, receiptTimeoutMs);
             }
+            if (steer?.prepareOnly) priorSendAlerts = new Map(nativeAlerts());
             clickedAt = Date.now();
             try {
               control.click();

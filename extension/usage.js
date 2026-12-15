@@ -14,7 +14,7 @@
  */
 (() => {
   'use strict';
-  const OBSERVER_VERSION = 11;
+  const OBSERVER_VERSION = 12;
   const prior = window.__cosUsageObserver;
   // An extension update re-executes this file in pages that stay open, and the same protocol
   // version used to keep the *old* code running until the tab was reloaded — measured
@@ -570,6 +570,17 @@
     } catch { /* A body this reader does not understand proves nothing. */ }
   }
   const inspectedResponses = new WeakSet();
+  function composerTransport(args) {
+    try {
+      const method = String(args[1]?.method || args[0]?.method || 'GET').toUpperCase();
+      const url = new URL(typeof args[0] === 'string' ? args[0] : args[0] instanceof URL ? args[0].href : args[0].url, location.origin);
+      if (method !== 'POST' || url.origin !== location.origin) return null;
+      const path = /^\/backend-api\/(?:f\/)?conversation(\/prepare)?\/?$/.exec(url.pathname);
+      const conversationId = /^\/c\/([0-9a-f-]{36})\/?$/i.exec(location.pathname)?.[1];
+      return path && conversationId && CONVERSATION.test(conversationId)
+        ? { conversationId, phase: path[1] ? 'prepared' : 'write' } : null;
+    } catch { return null; }
+  }
   function resumeRequest(args) {
     try {
       const init = args[1];
@@ -595,6 +606,13 @@
     observedFetch = function (...args) {
       // Request order fences late responses, not accounts. No account identity is inferred.
       const observedAt = Date.now(), order = ++requestOrder;
+      const composerRequest = active ? composerTransport(args) : null;
+      if (composerRequest?.phase === 'write') {
+        // Record the write synchronously, before the site can act on a failure.
+        // A queued cross-world message could arrive after the restored draft.
+        window.dispatchEvent(new MessageEvent('message', { source: window, origin: location.origin,
+          data: { type: 'cos-composer-transport', ...composerRequest, observedAt } }));
+      }
       const submittedUser = active ? noteSendModel(args, observedAt) : null;
       const resume = active ? resumeRequest(args) : null;
       const sentTo = active ? sendConversation(args) : null;
@@ -616,6 +634,13 @@
           ...(streamOpened && !inspectedResponses.has(response) ? { streamOpened: true } : {}) }, location.origin);
         if (inspectedResponses.has(response)) return;
         inspectedResponses.add(response);
+        if (composerRequest?.phase === 'prepared' && response.ok) {
+          try {
+            const url = new URL(response.url);
+            if (url.origin === location.origin && /^\/backend-api\/(?:f\/)?conversation\/prepare\/?$/.test(url.pathname))
+              post({ type: 'cos-composer-transport', ...composerRequest, observedAt }, location.origin);
+          } catch { /* A response without the prepare route is not its receipt. */ }
+        }
         if (sentTo && submittedUser && response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
           try {
             const url = new URL(response.url);

@@ -3150,7 +3150,8 @@ export function failBrowserInput(id: string, owner: string, error: string, detai
       logWarn(`input ${entry.id}: The provider did not take the clicked Send; ${retry ? 'queued once more' : 'reported as not sent'}`);
       await commit(current.map(row => sameDelivery(entry, row) ? retry
         ? { ...row, state: 'queued', owner: null, offeredAt: undefined, sendAuthorizedAt: undefined, requiresAuthorization: undefined,
-          deliveryText: undefined, nativeSkill: undefined, nativeSkillSelected: undefined, error: undefined, notTakenRetries: (row.notTakenRetries ?? 0) + 1 }
+          steerStopAuthorizedAt: undefined, deliveryText: undefined, nativeSkill: undefined, nativeSkillSelected: undefined,
+          error: undefined, notTakenRetries: (row.notTakenRetries ?? 0) + 1 }
         : { ...row, state: 'failed', error: NOT_TAKEN_FAILED } : row));
       if (!retry) {
         decisionWaiters.get(id)?.reject(new Error('goal_browser_send_failed: ' + NOT_TAKEN_FAILED));
