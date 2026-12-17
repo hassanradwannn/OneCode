@@ -14001,10 +14001,10 @@
     if ((boot.model || boot.reasoningEffort) && !(await CLF_DOM.selectModelSettings(boot.model, boot.reasoningEffort, stillOnTarget,
       reason => { if (typeof reason === 'string' && /^[a-z-]{1,40}$/.test(reason)) bootstrapModelFailure = reason; },
       boot.modelSurface, boot.modelLabel, resumeModelOptions))) {
-      return void (await fail(t(
-        'content_bootstrap_model_unavailable',
-        "The requested model or reasoning is unavailable or could not be confirmed in the provider"
-      ), bootstrapModelFailure ? `model:${bootstrapModelFailure}` : undefined));
+      const error = strictResume && bootstrapModelFailure === 'closed-effort-mismatch'
+        ? t('content_bootstrap_resume_effort_unconfirmed', 'ChatGPT could not confirm the saved reasoning effort in the replacement chat')
+        : t('content_bootstrap_model_unavailable', 'The requested model or reasoning is unavailable or could not be confirmed in the provider');
+      return void (await fail(error, bootstrapModelFailure ? `model:${bootstrapModelFailure}` : undefined));
     }
     // ChatGPT's Chat/Work/model transition can replace the entire home composer after
     // the picker has already confirmed the requested selection. Do not treat that

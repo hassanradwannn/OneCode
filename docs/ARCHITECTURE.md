@@ -316,6 +316,8 @@ Steering receipt baselines use the previous native user-message ID even while it
 
 Committed Compact & Resume transactions remain durable task receipts. Their waiting deadlines and unfinished recovery budget cannot expire the successor's local tool authorization. Retention grants no execution by itself: admission still validates the current attachment, exact native question, original generation and committed command receipt.
 
+ChatGPT can retain an earlier model-picker snapshot on the closed composer button. The current composer model and reasoning effort take precedence for Resume's pre-Send confirmation. The retained picker still supplies the choices available for navigation. Resume keeps the saved model and effort when preparing the replacement chat.
+
 Shutdown settles exact process termination attempts before checking the same WSL custody store for remaining obligations. Concurrent completion capture may already have proved a token empty and retired it. Unconfirmed leaders and descendants remain recorded for recovery. Update now continues after a bounded cleanup attempt for every task owner.
 
 Browser repair dispatch uses bounded transient flights per conversation, leaving shared input pickup available to independent chats. The same document cannot receive input or be reused while its repair runs. Main's existing token and native document checks retain mutation authority; connection changes withdraw navigation. Successful unscoped installed-plugin inventory remains recorded as unattributed metadata and does not justify reloading an active conversation.

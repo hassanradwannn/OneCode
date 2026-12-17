@@ -3646,7 +3646,8 @@
     const legacy = [...document.querySelectorAll('[data-testid="composer-intelligence-picker-content"], [data-model-picker-view]')].filter(activePanel);
     // A closed portal can survive the native exit transition. Its old selection
     // must never shadow the live composer once the picker has closed.
-    const node = identified?.panel || (legacy.length === 1 ? legacy[0] : null) || identified?.node || fallback;
+    const panel = identified?.panel || (legacy.length === 1 ? legacy[0] : null);
+    const node = panel || identified?.node || fallback;
     let state = null;
     try { state = identified?.picker || readPickerSnapshot(node) || readShellPickerSnapshot(node); } catch { /* Unknown state invalidates prior proof. */ }
     const modes = [...document.querySelectorAll('[role="radio"][data-tpp-toggle-value]')].filter(item => item.getClientRects().length > 0 &&
@@ -3656,8 +3657,13 @@
       ? chats[0].getAttribute('aria-checked') === 'true' && works[0].getAttribute('aria-checked') === 'false' ? 'chat'
         : works[0].getAttribute('aria-checked') === 'true' && chats[0].getAttribute('aria-checked') === 'false' ? 'work' : null : null;
     if (state && nativeSurface) state = { ...state, nativeSurface };
-    const selected = state ? state.choices.find(choice => choice.bucket === state.currentBucket && choice.available)
-      : (node && node === fallback ? closedPickerSelection(node) : null);
+    const composerSelection = !panel && node ? closedPickerSelection(node) : null;
+    // A trigger can retain dropdownContent from a previous render while its
+    // live composer supplies a newer model and effort. Keep that catalog for
+    // picker navigation, but use the closed control to verify what will send.
+    const selected = composerSelection && node.getAttribute('aria-expanded') !== 'true' ? composerSelection
+      : state ? state.choices.find(choice => choice.bucket === state.currentBucket && choice.available)
+      : node === fallback ? composerSelection : null;
     const provenTrigger = identified?.node || (selected && node === fallback ? fallback : null);
     const activationOwner = provenTrigger || (fallback && !fallback.matches(reported) ? fallback : null);
     for (const trigger of triggers) {
