@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.33': {
+    lead: () => 'ChatGPT Compact & Resume reads the current reasoning setting in the replacement chat.',
+    highlights: [
+      { icon: 'i-retry', title: () => 'Resume with the saved reasoning setting', text: () => 'OneCode checks the live composer before sending the saved handoff.' }
+    ]
+  },
   '1.7.32': {
     lead: () => 'Steers and chat status follow confirmed ChatGPT replies.',
     highlights: [

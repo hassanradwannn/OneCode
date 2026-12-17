@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.33] — 2026-12-17
+
+Fix intermittent ChatGPT Compact & Resume failures when an outdated picker value overrides the reasoning setting in the replacement chat. See [1.7.33 notes](docs/release-notes/v1.7.33.md).
+
 ## [1.7.32] — 2026-12-15
 
 Confirm ChatGPT Steers before showing them as sent, clear older turns after a verified newer reply finishes, and reopen the Windows Tailscale tray app during network repair. See [1.7.32 notes](docs/release-notes/v1.7.32.md).
