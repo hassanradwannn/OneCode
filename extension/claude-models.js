@@ -69,7 +69,14 @@ var CLF_CLAUDE_MODELS = (() => {
     if (!scope) return [];
     const menu = scope.matches('[role="menu"]') ? scope : scope.closest('[role="menu"]');
     const thinking = labelledGroup(menu, 'Effort'), legacy = labelledGroup(menu, 'More models');
-    return rows(scope).filter(row => !thinking?.contains(row.node) && (scope !== menu || !legacy?.contains(row.node)));
+    return rows(scope).filter(row => !row.node.hasAttribute('data-effort-id') &&
+      !thinking?.contains(row.node) && (scope !== menu || !legacy?.contains(row.node)));
+  }
+  function effortSheet(menu) {
+    if (!menu?.matches('[role="menu"][data-cds="ModelSelector"]')) return null;
+    return unique([...menu.querySelectorAll('[role="group"]')].filter(group =>
+      group.closest('[role="menu"]') === menu && [...group.querySelectorAll('[role="menuitemradio"][data-effort-id]')]
+        .some(row => row.closest('[role="group"]') === group && enabled(row))));
   }
   const effortId = label => ({ low: 'low', medium: 'medium', high: 'high', extra: 'xhigh', max: 'max' })[compact(label).toLowerCase()] || null;
   const wait = (read, current, timeout = 3500) => new Promise(resolve => {
@@ -111,20 +118,25 @@ var CLF_CLAUDE_MODELS = (() => {
       if (!current()) return null;
       const trigger = button(); if (!enabled(trigger)) return null;
       if (!root()) trigger.click();
-      return wait(() => { const menu = root(); return menu && (modelRows(menu).length || rows(labelledGroup(menu, 'More models')).length) ? menu : null; }, current);
+      return wait(() => { const menu = root(); return menu &&
+        (modelRows(menu).length || rows(labelledGroup(menu, 'More models')).length || effortSheet(menu)) ? menu : null; }, current);
     };
     const submenuTrigger = (menu, name) => unique([...(menu?.querySelectorAll('[role="menuitem"]') || [])]
       .filter(node => node.closest('[role="menu"]') === menu && enabled(node) &&
         (leadingName(node) === name || name === 'Effort' && /^Effort (?:Low|Medium|High|Extra|Max|Extended|Off)$/.test(leadingName(node)))));
     const sub = async (menu, name) => {
       const trigger = submenuTrigger(menu, name); if (!trigger || !current()) return null;
-      let panel = ownedMenu(trigger, menu);
-      if (!panel) trigger.click();
-      panel = await wait(() => {
-        const next = ownedMenu(trigger, menu);
-        return next && next.querySelector('[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"]') ? next : null;
-      }, current);
-      return panel ? { trigger, panel, name } : null;
+      const read = () => {
+        const sheet = name === 'Effort' && effortSheet(root());
+        if (sheet) return { trigger, panel: sheet, name, inline: true, sheet: true };
+        const panel = ownedMenu(trigger, menu);
+        return panel && panel.querySelector('[role="menuitem"],[role="menuitemradio"],[role="menuitemcheckbox"]')
+          ? { trigger, panel, name } : null;
+      };
+      const opened = read();
+      if (opened) return opened;
+      trigger.click();
+      return wait(read, current);
     };
     const closeMenu = async (menu, stage = 'closingLegacy', trigger = null) => {
       if (!shown(menu)) return true;
@@ -149,7 +161,12 @@ var CLF_CLAUDE_MODELS = (() => {
       return false;
     };
     const catalog = async () => {
-      const menu = await open(); if (!menu) return null;
+      let menu = await open();
+      if (effortSheet(menu)) {
+        if (!await close()) return null;
+        menu = await open();
+      }
+      if (!menu) return null;
       const primary = modelRows(menu).map(row => ({ ...row, group: undefined }));
       let legacy = [];
       const inlineLegacy = labelledGroup(menu, 'More models');
@@ -196,7 +213,10 @@ var CLF_CLAUDE_MODELS = (() => {
       const toggles = [...scope.querySelectorAll('[role="menuitemcheckbox"]')].filter(node => node.closest('[role="menu"]') === menu && shown(node));
       if (levels.length) {
         if (toggles.length) return null;
-        const options = levels.map(row => ({ ...row, effort: effortId(row.label) }));
+        const options = levels.map(row => {
+          const native = row.node.getAttribute('data-effort-id');
+          return { ...row, effort: native === 'xhigh' ? 'xhigh' : effortId(native ?? row.label) };
+        });
         if (!options.every(row => row.effort) || new Set(options.map(row => row.effort)).size !== options.length || options.filter(row => row.selected).length !== 1) return null;
         options.control = { kind: 'levels', label: 'Effort' }; return options;
       }
@@ -210,27 +230,36 @@ var CLF_CLAUDE_MODELS = (() => {
       return options;
     }
     const reasoningScope = async menu => {
+      const sheet = effortSheet(menu); if (sheet) return { panel: sheet, inline: true, sheet: true };
       const inline = labelledGroup(menu, 'Effort'); if (inline) return { panel: inline, inline: true };
       if (!submenuTrigger(menu, 'Effort')) return { panel: null, inline: true };
       return await sub(menu, 'Effort');
     };
-    const efforts = async () => {
+    const efforts = async wanted => {
       const menu = await open(); if (!menu) return null;
       const scope = await reasoningScope(menu); if (!scope) return null;
       if (!scope.panel) return [];
-      const options = reasoningOptions(scope.panel);
-      if (!scope.inline && !await closeMenu(scope.panel, 'closingEffort', scope.trigger)) return null;
+      const options = await wait(() => {
+        const choices = reasoningOptions(scope.panel);
+        return choices && (!wanted || choices.some(row => row.effort === wanted && row.selected)) ? choices : null;
+      }, current);
+      if (scope.sheet ? !await close() : !scope.inline && !await closeMenu(scope.panel, 'closingEffort', scope.trigger)) return null;
       return options;
     };
     const effort = async wanted => {
       if (!wanted) return true;
       const menu = await open(); if (!menu) return false;
       const scope = await reasoningScope(menu); if (!scope?.panel) return false;
-      const options = reasoningOptions(scope.panel), matches = options?.filter(row => row.effort === wanted);
+      const options = await wait(() => reasoningOptions(scope.panel), current);
+      const matches = options?.filter(row => row.effort === wanted);
       if (matches?.length !== 1 || !current()) return false;
-      if (!matches[0].selected) matches[0].node.click();
-      if (!scope.inline && shown(scope.panel)) await closeMenu(scope.panel, 'closingEffort', scope.trigger);
-      const observed = await efforts();
+      if (!matches[0].selected) {
+        matches[0].node.click();
+        if (!await wait(() => !shown(scope.panel) || reasoningOptions(scope.panel)?.some(row => row.effort === wanted && row.selected), current))
+          return false;
+      }
+      if (scope.sheet ? !await close() : !scope.inline && !await closeMenu(scope.panel, 'closingEffort', scope.trigger)) return false;
+      const observed = await efforts(wanted);
       return Boolean(observed?.some(row => row.effort === wanted && row.selected));
     };
     async function inspect(requestedModel = null) {

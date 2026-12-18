@@ -3524,32 +3524,68 @@ var CLF_DOM = (() => {
         }
       },
       async version(version) {
-        const before = await state(); if (!before) return null;
-        const versionRows = () => [...(picker()?.querySelectorAll('[role="menuitemradio"],[role="option"],[role="menuitem"][aria-checked]') || [])].filter(shown);
+        const before = openPicker() ? await state() : await this.open();
+        if (!before) return null;
+        const menuSelector = '[role="menu"],[role="listbox"],[role="dialog"]';
+        const versionRows = (panel = picker()) => [...(panel?.querySelectorAll('[role="menuitemradio"],[role="option"],[role="menuitem"][aria-checked]') || [])]
+          .filter(node => shown(node) && node.closest(menuSelector) === (panel.closest(menuSelector) || null));
         if (before.version === version && !versionRows().length) return before;
         const label = before.versions.find(v => v.id === version)?.label;
         if (!label) return null;
         // The picker may already show the version list (including a checked row).
         // Select that row to return to its effort view; never assume the slider is open.
         if (!versionRows().length) {
-          const toggle = [...picker().querySelectorAll('[role="menuitem"][aria-expanded], [role="menuitem"][data-model-picker-view-toggle]')].filter(shown);
+          const menu = picker();
+          if (!menu) return null;
+          const toggle = [...menu.querySelectorAll('[role="menuitem"][aria-expanded], [role="menuitem"][data-model-picker-view-toggle]')].filter(shown);
           if (toggle.length !== 1) return null;
           toggle[0].click();
         }
-        const option = await wait(() => {
-          const native = versionRows().filter(node => node.getAttribute('aria-disabled') !== 'true');
-          const defaultKey = '__onecode_native_default__';
-          const named = before.versions.filter(value => value.id !== defaultKey);
-          // Native Default has no provider id/label. Account state proves that
-          // one extra row exists; every named option must match exactly once,
-          // leaving exactly one owned radio. No locale or menu position guess.
-          if (version === defaultKey && named.some(value => native.filter(node => pickerVersionNamed(node, value.label)).length !== 1)) return null;
-          const rows = native.filter(node => version === defaultKey
-            ? !named.some(value => pickerVersionNamed(node, value.label)) : pickerVersionNamed(node, label));
-          return rows.length === 1 ? rows[0] : null;
-        });
+        const view = await wait(() => versionRows().length ? picker() : null);
+        if (!view) return null;
+        const defaultKey = '__onecode_native_default__';
+        const named = before.versions.filter(value => value.id !== defaultKey);
+        const available = panel => versionRows(panel).filter(node => node.getAttribute('aria-disabled') !== 'true');
+        const top = available(view);
+        let options = top.filter(node => pickerVersionNamed(node, label));
+        if (version === defaultKey) {
+          // Legacy unnamed Default is eligible only when every other row has
+          // exactly one named native match.
+          if (named.some(value => top.filter(node => pickerVersionNamed(node, value.label)).length !== 1)) return null;
+          options = top.filter(node => !named.some(value => pickerVersionNamed(node, value.label)));
+        }
+        let older = null;
+        if (!options.length && version !== defaultKey) {
+          const triggers = [...view.querySelectorAll('[role="menuitem"][aria-haspopup="menu"]')].filter(node =>
+            shown(node) && node.closest(menuSelector) === (view.closest(menuSelector) || null) && node.getAttribute('aria-disabled') !== 'true');
+          if (triggers.length !== 1) return null;
+          const submenuTrigger = triggers[0];
+          const readOlder = () => {
+            if (picker() !== view || !view.contains(submenuTrigger)) return null;
+            const ids = (submenuTrigger.getAttribute('aria-controls') || '').trim().split(/\s+/).filter(Boolean);
+            if (ids.length > 1) return null;
+            const menus = [...document.querySelectorAll('[role="menu"]')].filter(node =>
+              node !== view && shown(node) && node.getAttribute('data-state') !== 'closed' &&
+              (ids.length === 1 ? node.id === ids[0] : submenuTrigger.id && node.getAttribute('aria-labelledby') === submenuTrigger.id));
+            return menus.length === 1 && versionRows(menus[0]).length ? ownMotion(menus[0]) : null;
+          };
+          older = readOlder();
+          if (!older) {
+            if (!key(submenuTrigger, 'ArrowRight')) return null;
+            older = await wait(readOlder);
+          }
+          if (!older) return null;
+          options = available(older).filter(node => pickerVersionNamed(node, label));
+        }
+        const option = options.length === 1 ? options[0] : null;
         if (!key(option, 'Enter')) return null;
-        return state(next => next.version === version && !versionRows().length);
+        const selected = await state(next => next.version === version && !versionRows().length &&
+          (!older?.isConnected || !shown(older) || older.getAttribute('data-state') === 'closed'));
+        if (!selected || openPicker()) return selected;
+        // Choosing an older model can close the root menu. The next version
+        // or effort must use the reopened native picker for that chosen model.
+        const reopened = await this.open();
+        return reopened?.version === version && !versionRows().length ? reopened : null;
       },
       async bucket(bucket) {
         let current = await state();

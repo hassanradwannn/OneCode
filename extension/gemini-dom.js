@@ -5,8 +5,13 @@
  */
 var CLF_DOM = (() => {
   const OWN = '[data-clf-root],.clf-stream,.clf-stage,.clf-composer,.clf-boot,[data-clf-user-text],#clf-control,#clf-panel';
-  const TURN = 'user-query,model-response';
-  const BOX = 'rich-textarea [contenteditable="true"][role="textbox"]';
+  const MODERN_USER = 'section[data-test-id="user-query"]';
+  const MODERN_RESPONSE = 'section[data-test-id="model-response"]';
+  const USER = 'user-query,' + MODERN_USER;
+  const RESPONSE = 'model-response,' + MODERN_RESPONSE;
+  const TURN = USER + ',' + RESPONSE;
+  const MODERN_EDITOR = 'div[data-test-id="prompt-input"][data-lexical-editor="true"][contenteditable="true"][role="textbox"]';
+  const BOX = 'rich-textarea [contenteditable="true"][role="textbox"],form ' + MODERN_EDITOR;
   const MENTION = '[data-mention-id],[data-mention-name],.mention-chip,[contenteditable="false"][data-type="mention"]';
   const INLINE_MENTION = '.inline-chip[data-chip-raw-text]';
   const MENTION_TOKENS = `strong,${INLINE_MENTION}`;
@@ -96,7 +101,7 @@ var CLF_DOM = (() => {
   const isAppHomePath = path => /^(?:\/u\/\d+)?\/app\/?$/.test(path);
   const conversationFromPath = path => /^(?:\/u\/\d+)?\/app\/([0-9a-f]{16})\/?$/i.exec(path)?.[1]?.toLowerCase() || null;
   const conversationId = () => conversationFromPath(location.pathname);
-  const composer = () => unique(all(BOX));
+  const composer = () => unique(all(BOX).filter(node => !node.closest(TURN)));
   const composerBox = () => {
     const box = composer();
     return box?.closest('input-area-v2,input-container,chat-input,form') || box?.closest('.text-input-field') || box?.parentElement || null;
@@ -125,7 +130,7 @@ var CLF_DOM = (() => {
     return start.origin === now.origin && (now.href === start.href || Boolean(conversationId() &&
       (now.pathname === start.pathname || now.pathname.replace(/\/[0-9a-f]{16}\/?$/i, '') === start.pathname.replace(/\/$/, ''))));
   };
-  const warmupOutput = () => all('model-response').filter(shown).map(node =>
+  const warmupOutput = () => all(RESPONSE).filter(shown).map(node =>
     text(messageNode({ node, role: 'assistant' }))).join(' ').trim();
   function openingWarmup(value) {
     // Only the validated app opening frame opts into the saved native Skill.
@@ -191,7 +196,7 @@ var CLF_DOM = (() => {
     if (!node) return '';
     const copy = node.cloneNode(true);
     const own = provenMention(node);
-    const user = node.closest?.('user-query');
+    const user = node.closest?.(USER);
     // Gemini prepends a hidden, sometimes truncated accessibility duplicate
     // inside .query-text. The visible native paragraphs are the authored row.
     if (user) for (const label of copy.querySelectorAll('h5.screen-reader-user-query-label')) label.remove();
@@ -236,14 +241,30 @@ var CLF_DOM = (() => {
   const responseThinking = node => Boolean(shown(node) && (node.getAttribute('aria-busy') === 'true' ||
     all('[aria-busy="true"]', node).some(shown) ||
     (!node.querySelector('.response-footer.complete') && all('thinking-overlay > *', node).some(shown))));
+  function nativeExchange(node) {
+    if (!node.matches(MODERN_USER + ',' + MODERN_RESPONSE)) return node.closest('.conversation-container');
+    if (node.parentElement?.closest(TURN)) return null;
+    // The React transcript mounts each role in its own wrapper immediately
+    // inside a shared, provider-identified exchange.
+    const exchange = node.parentElement?.parentElement;
+    if (!exchange?.matches('div[id]') || !exchange.closest('[data-test-id="chat-container"]')) return null;
+    const role = node.matches(MODERN_USER) ? MODERN_USER : MODERN_RESPONSE;
+    return unique(all(':scope > div > ' + role, exchange)) === node ? exchange : null;
+  }
+  function modernResponseBody(node) {
+    const id = nativeExchange(node)?.id, body = unique(all(':scope > [data-model-response-turn-id]', node));
+    return /^[0-9a-f]{16}$/i.test(id || '') && body?.getAttribute('data-model-response-turn-id')?.toLowerCase() === 'r_' + id.toLowerCase()
+      ? body : null;
+  }
   const nativeIds = new WeakMap();
   let nodeSerial = 0;
   function nativeId(node, role) {
     // Prefer the IDs rendered by Gemini. A per-document fallback is explicitly scoped,
     // never used to authenticate an MCP call or to infer request ownership.
     const response = node.closest('response-container,[data-response-id]');
-    const exchange = node.closest('.conversation-container');
+    const exchange = nativeExchange(node);
     const exchangeId = /^[0-9a-f]{16}$/i.test(exchange?.id || '') ? exchange.id.toLowerCase() : null;
+    if (node.matches(MODERN_USER + ',' + MODERN_RESPONSE) && !exchangeId) return null;
     // Native shells render user-query-content-undefined/index slots before the
     // exchange ID hydrates. Those slots are not accepted-message identities:
     // publishing one then its real exchange makes one Send become two questions.
@@ -475,18 +496,25 @@ var CLF_DOM = (() => {
     observeApprovalReplies();
     let warming = false;
     return all(TURN).filter(shown).filter(node => {
-      if (node.tagName === 'USER-QUERY' && (approvalReplyIds.has(nativeId(node, 'user')) || provisionalApprovalReplyIds.has(nativeId(node, 'user')))) return false;
-      if (node.tagName === 'USER-QUERY') {
-        const value = compact(authored(node.querySelector('.query-text') || node));
+      if (node.matches(USER) && (approvalReplyIds.has(nativeId(node, 'user')) || provisionalApprovalReplyIds.has(nativeId(node, 'user')))) return false;
+      if (node.matches(USER)) {
+        const value = compact(authored(messageNode({ node, role: 'user' })));
         // Historical setup text remains presentation metadata, never a new skill selection.
         warming = value === WARMUP || value === SKILL_WARMUP || value === '@gemini-code ' + WARMUP;
       }
       return !warming;
-    }).map(node => ({ node, nodes: [node], role: node.tagName === 'USER-QUERY' ? 'user' : 'assistant',
-      id: nativeId(node, node.tagName === 'USER-QUERY' ? 'user' : 'assistant') })).filter(turn => turn.id);
+    }).map(node => {
+      const role = node.matches(USER) ? 'user' : 'assistant';
+      return { node, nodes: [node], role, id: nativeId(node, role) };
+    }).filter(turn => turn.id);
   }, []);
-  const messageNode = turn => turn.role === 'user' ? turn.node.querySelector('.query-text,[id^="user-query-content-"]') || turn.node :
-    turn.node.querySelector('message-content') || turn.node.querySelector('.model-response-text .markdown,.markdown');
+  function messageNode({ node, role }) {
+    if (!node) return null;
+    if (node.matches(MODERN_USER)) return unique(all('[data-testid="user-prompt-content"]', node));
+    if (node.matches(MODERN_RESPONSE)) return modernResponseBody(node);
+    return role === 'user' ? node.querySelector('.query-text,[id^="user-query-content-"]') || node :
+      node.querySelector('message-content') || node.querySelector('.model-response-text .markdown,.markdown');
+  }
   const richMessageNodes = message => {
     if (message.role !== 'assistant' || !message.node?.isConnected || nativeId(message.node, 'assistant') !== message.id) return [];
     const node = messageNode(message);
@@ -671,8 +699,10 @@ var CLF_DOM = (() => {
     } catch { return { error: 'not_image' }; }
   }
   const turnIdOf = node => { const turn = node?.closest?.(TURN);
-    return turn && !(turn.tagName === 'USER-QUERY' && (approvalReplyIds.has(nativeId(turn, 'user')) || provisionalApprovalReplyIds.has(nativeId(turn, 'user'))))
-      ? nativeId(turn, turn.tagName === 'USER-QUERY' ? 'user' : 'assistant') : null; };
+    if (!turn) return null;
+    const role = turn.matches(USER) ? 'user' : 'assistant', id = nativeId(turn, role);
+    return role === 'user' && (approvalReplyIds.has(id) || provisionalApprovalReplyIds.has(id)) ? null : id;
+  };
   const messageIdOf = turnIdOf;
   const composerSubmitReady = () => composerWritable() && !generating() && !composerAuthoredText() && !hasComposerAttachments();
   function insertPrompt(value, mode = false, failure = null, observeEdit = null) {
@@ -1113,8 +1143,8 @@ var CLF_DOM = (() => {
   function warmupRecoveryState() {
     const held = warmupRecovery;
     const claim = held?.kind === 'command' ? commandClaim : openingClaim;
-    const users = all('user-query').filter(shown), row = users[0];
-    const value = users.length === 1 ? compact(authored(row.querySelector('.query-text') || row)) : '';
+    const users = all(USER).filter(shown), row = users[0];
+    const value = users.length === 1 ? compact(authored(messageNode({ node: row, role: 'user' }))) : '';
     if (held?.recovering) retainRecoveredWarmupRow(held, users.length === 1 ? row : null, value);
     else if (held && !held.row && users.length === 1 && value === held.warmup) {
       held.row = row; held.questionId = nativeId(row, 'user');
@@ -1140,7 +1170,7 @@ var CLF_DOM = (() => {
       Date.now() < held.deadline && warmupRouteCurrent(held.route) && isAppHomePath(location.pathname) &&
       !conversationId() && composerWritable() && !composerAuthoredText() && !generating() &&
       !hasComposerAttachments() && !approvalWaiting() &&
-      !all(`user-query,model-response,tool-call,[data-tool-call-id],${APPROVAL_CARD}`).some(shown));
+      !all(TURN + `,tool-call,[data-tool-call-id],${APPROVAL_CARD}`).some(shown));
     return { safe: safeState, kind: held?.kind || null, id: claim?.id || null,
       owner: claim?.client || claim?.owner || null, deadline: held?.deadline || null };
   }
@@ -1155,7 +1185,7 @@ var CLF_DOM = (() => {
     const refused = reason => {
       // Bounded preparation diagnostics contain no authored text or identifiers.
       try {
-        const users = all('user-query').filter(shown), row = users[0];
+        const users = all(USER).filter(shown), row = users[0];
         console.info('[OneCode warmup recovery] ' + JSON.stringify({ reason, edited: held.edited,
         firstEdit: held.firstEdit || null,
         callerCurrent: safe(stillCurrent, false), claimCurrent: (commandClaim || openingClaim) === claim,
@@ -1165,7 +1195,7 @@ var CLF_DOM = (() => {
         rowConnected: Boolean(held.row?.isConnected), questionPinned: Boolean(held.questionKey),
         conversationPinned: Boolean(held.nativeConversation),
         conversationCurrent: !held.nativeConversation || conversationId() === held.nativeConversation,
-        warmupExact: users.length === 1 && compact(authored(row.querySelector('.query-text') || row)) === held.warmup,
+        warmupExact: users.length === 1 && compact(authored(messageNode({ node: row, role: 'user' }))) === held.warmup,
         readyExact: compact(warmupOutput()) === 'READY', filesPresent: hasComposerAttachments(), approvalPresent: approvalWaiting(),
         toolsPresent: all(`tool-call,[data-tool-call-id],${APPROVAL_CARD}`).some(shown),
         initializationSpent: Boolean(claim.warmupRecovery?.initialization) })); } catch { /* Diagnostics cannot change preparation. */ }
@@ -1183,8 +1213,8 @@ var CLF_DOM = (() => {
         !all(`tool-call,[data-tool-call-id],${APPROVAL_CARD}`).some(shown) && recoveredWarmupConversationCurrent(held);
     };
     const hydrationRowsCurrent = () => {
-      const rows = all('user-query').filter(shown);
-      const value = rows.length === 1 ? compact(authored(rows[0].querySelector('.query-text') || rows[0])) : '';
+      const rows = all(USER).filter(shown);
+      const value = rows.length === 1 ? compact(authored(messageNode({ node: rows[0], role: 'user' }))) : '';
       if (rows.length > 1 || (rows.length && ![WARMUP, SKILL_WARMUP].includes(value)) ||
           (held.nativeConversation && conversationId() !== held.nativeConversation) ||
           (rows.length && held.warmup && value !== held.warmup)) return false;
@@ -1208,7 +1238,7 @@ var CLF_DOM = (() => {
     try {
       let emptySince = null;
       const preparation = await waitFor(() => {
-        if (all('user-query').some(shown)) return 'retained';
+        if (all(USER).some(shown)) return 'retained';
         if (warmupInitializationResolver && warmupInitializationState().safe) {
           if (emptySince === null) emptySince = Date.now();
           if (Date.now() - emptySince >= 500) return 'initialize';
@@ -1229,7 +1259,7 @@ var CLF_DOM = (() => {
         held.initializing = false;
         claim.warmupRecovery = recoveryProjection(granted);
         const emptyCurrent = () => hydrationCurrent() && !conversationId() && isAppHomePath(location.pathname) &&
-          !all('user-query,model-response').some(shown) && !generating();
+          !all(TURN).some(shown) && !generating();
         held.warmup = WARMUP;
         const initializerBox = composer();
         if (!emptyCurrent() || !initializerBox) return refused('initialization-source-changed');
@@ -1249,8 +1279,8 @@ var CLF_DOM = (() => {
       }
       held.initializing = false;
       const settled = await waitFor(() => {
-        const warm = all('user-query').filter(shown);
-        const value = warm.length === 1 ? compact(authored(warm[0].querySelector('.query-text') || warm[0])) : '';
+        const warm = all(USER).filter(shown);
+        const value = warm.length === 1 ? compact(authored(messageNode({ node: warm[0], role: 'user' }))) : '';
         if (!held.warmup && [WARMUP, SKILL_WARMUP].includes(value)) held.warmup = value;
         const proof = warmupRecoveryState();
         return proof.safe && proof.conversationId && !composerAuthoredText() && !generating() &&
@@ -1271,12 +1301,13 @@ var CLF_DOM = (() => {
     // custody of that exact tool-free text while native cleanup catches up; an
     // empty editor is still required before restoring or authorizing the task.
     const owns = () => !edited && current() && (!composerAuthoredText() || compact(composerAuthoredText()) === compact(warmup)) && !hasComposerAttachments() &&
-      compact(authored(all('user-query').at(-1)?.querySelector('.query-text') || all('user-query').at(-1))) === warmup;
+      compact(authored(messageNode({ node: all(USER).at(-1), role: 'user' }))) === warmup;
     document.addEventListener('beforeinput', noteEdit, true);
     document.addEventListener('input', noteEdit, true);
     try {
       const outcome = await waitFor(() => {
-        const output = all('model-response').filter(shown).map(text).join('\n');
+        const output = all(RESPONSE).filter(shown).map(node =>
+          text(node.matches(MODERN_RESPONSE) ? modernResponseBody(node) : node)).join('\n');
         if (!composerAuthoredText() && !generating() && output.trim() && composerWritable()) return 'settled';
         if (output !== previous) { previous = output; changedAt = Date.now(); }
         return Date.now() - changedAt >= 45000 ? 'stalled' : null;
@@ -1410,7 +1441,7 @@ var CLF_DOM = (() => {
           // original-document adoption before continuing to the real task.
           if (refreshRequested && !refreshResult) return null;
           if (refreshRequested && refreshResult?.spent && refreshResult?.recovered !== true) return 'refresh-refused';
-          return conversationId() && all('user-query').some(node =>
+          return conversationId() && all(USER).some(node =>
             compact(authored(node.querySelector('.query-text') || node)) === warmup) && conversationId();
         }, () => !held.edited && stillCurrent(), Math.max(0, deadline - Date.now()));
       } finally {
@@ -1508,7 +1539,7 @@ var CLF_DOM = (() => {
     let previousStop, previousQuestions, previousResponses;
     const noteReceiptEdit = event => {
       const target = event.target;
-      if (event.isTrusted && (target?.closest?.(`${BOX},user-query`) ||
+      if (event.isTrusted && (target?.closest?.(`${BOX},${USER}`) ||
           target?.closest?.('button') === sendButton() || composerBox()?.contains(target))) receiptEdited = true;
     };
     let ownMention = null;
@@ -1522,8 +1553,8 @@ var CLF_DOM = (() => {
       if (connector && provenMention(box)) outgoingMention = ownMention = { name: provenMention(box).name, expected: submitted, current: receiptCurrent, priorIds: prior };
       cancelApprovalReplyProofs('new-send');
       previousStop = stopButton();
-      previousQuestions = new WeakSet(all('user-query'));
-      previousResponses = new WeakSet(all('model-response'));
+      previousQuestions = new WeakSet(all(USER));
+      previousResponses = new WeakSet(all(RESPONSE));
       onSendAttempt?.();
       button.click();
     } finally {
@@ -1536,10 +1567,10 @@ var CLF_DOM = (() => {
         const now = conversationId();
         if (onThinking && !thinkingReported && !receiptEdited && inputClaim === initialInput &&
             previousQuestions && !composerAuthoredText()) {
-          const question = all('user-query').filter(shown).at(-1);
+          const question = all(USER).filter(shown).at(-1);
           if (question && !previousQuestions.has(question) && !prior.has(nativeId(question, 'user'))) {
-            const exchange = question.closest('.conversation-container') || question.parentElement;
-            const response = exchange?.querySelector('model-response');
+            const exchange = nativeExchange(question) || question.parentElement;
+            const response = exchange?.querySelector(RESPONSE);
             const stop = stopButton();
             if ((stop && stop !== previousStop) || (response && !previousResponses.has(response) && responseThinking(response))) {
               thinkingReported = true;
@@ -1710,7 +1741,10 @@ var CLF_DOM = (() => {
     for (const control of copy.querySelectorAll(`${APPROVAL_CARD},action-card,button,script,style`)) control.remove();
     return !compact(text(copy));
   };
-  const messageComplete = message => Boolean(message?.node?.querySelector('.response-footer.complete')) &&
+  const responseComplete = node => Boolean(node?.querySelector('.response-footer.complete') ||
+    node?.matches(MODERN_RESPONSE + '[data-turn-status="settled"]') && modernResponseBody(node) &&
+      shown(node.querySelector(':scope > [data-testid="chat-response-action-bar"][role="toolbar"]')));
+  const messageComplete = message => responseComplete(message?.node) &&
     !approvalOnlyResponse(message.node) && !pendingApprovalIn(message.node) && !generating();
   function completedResponseReceipt(allowStaleStop = false) {
     if (!approvalReceiptsReady()) return null;
@@ -1718,10 +1752,11 @@ var CLF_DOM = (() => {
     const latest = turns().at(-1);
     if (!question || answer?.role !== 'assistant' || !answer.node.isConnected ||
         latest?.node !== answer.node || latest?.id !== answer.id ||
+        (answer.node.matches(MODERN_RESPONSE) && nativeExchange(answer.node) !== nativeExchange(question.node)) ||
         approvalOnlyResponse(answer.node) ||
         !new RegExp(`^gemini:${conversationId()}:assistant:[0-9a-f]{16}$`).test(answer.id) ||
-        !answer.node.querySelector('.response-footer.complete') || approvalWaiting() ||
-        all('model-response [aria-busy="true"]').some(shown) || (!allowStaleStop && generating()) ||
+        !responseComplete(answer.node) || approvalWaiting() ||
+        all(':is(' + RESPONSE + ') [aria-busy="true"]').some(shown) || (!allowStaleStop && generating()) ||
         errors().some(error => error.blocking)) return null;
     return { provider: 'gemini', conversationId: conversationId(), questionId: question.id, messageId: answer.id, text: answer.text };
   }
@@ -1731,7 +1766,7 @@ var CLF_DOM = (() => {
     // disappearance by itself cannot manufacture this receipt.
     return receipt && receipt.questionId === questionId ? { ...receipt, outcome: 'complete' } : null;
   }
-  const generating = () => stopButton() !== null || approvalWaiting() || responseThinking(all('model-response').filter(shown).at(-1));
+  const generating = () => stopButton() !== null || approvalWaiting() || responseThinking(all(RESPONSE).filter(shown).at(-1));
   const stopGeneration = current => { const stop = stopButton(); if (!current() || !enabled(stop)) return false; stop.click(); return true; };
   const attachmentRows = () => composerBox() ? all('uploader-file-preview', composerBox()).filter(shown) : [];
   function attachmentName(row) {
@@ -1838,9 +1873,15 @@ var CLF_DOM = (() => {
     finally { for (const type of editEvents) document.removeEventListener(type, interrupt, true); }
   }
 
-  const pickerButton = () => unique(all('button[aria-label^="Open mode picker"]'));
+  const HEADER_PICKER = 'button[data-test-id="bard-mode-menu-button"][aria-haspopup="menu"]';
+  const PICKER_BUTTON = 'button[aria-label^="Open mode picker"],' + HEADER_PICKER;
+  const pickerButton = () => unique(all(PICKER_BUTTON).filter(node => !node.closest(TURN)));
   const modelPickerCaption = picker => {
     if (!picker) return '';
+    if (picker.matches(HEADER_PICKER)) {
+      const label = /^Selected model: ([^\r\n]{1,96})$/.exec(picker.getAttribute('aria-label') || '')?.[1];
+      return label || compact(text(picker).replace(/arrow_drop_down|expand_more|keyboard_arrow_down/g, ''));
+    }
     const names = all('.picker-primary-text', picker).filter(shown);
     if (names.length > 1) return null;
     if (names.length === 1) return compact(text(names[0]));
@@ -1874,23 +1915,51 @@ var CLF_DOM = (() => {
   // Native mode IDs are opaque account choices, not a model/version allowlist.
   const nativeModeId = value => typeof value === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(value)
     ? /^[0-9a-f]{16}$/i.test(value) ? value.toLowerCase() : value : null;
-  const nativeModelRows = () => all('gem-menu-item[data-mode-id]').filter(node =>
-    node.matches('[role="menuitem"],[role="menuitemradio"]') && shown(node) && !node.closest(TURN));
+  function nativeModelRows() {
+    const picker = pickerButton();
+    if (picker?.matches(HEADER_PICKER)) {
+      if (!picker.id || picker.getAttribute('aria-expanded') !== 'true') return [];
+      // The newer header menu is portalled. Its aria-labelledby points back
+      // to this exact composer control; similarly named menus are foreign.
+      const menu = unique(all('[role="menu"][aria-labelledby]').filter(node =>
+        node.getAttribute('aria-labelledby') === picker.id && !node.closest(TURN)));
+      return menu ? all('[role="menuitemradio"][data-test-id^="bard-mode-option-"]', menu)
+        .filter(node => shown(node) && node.closest('[role="menu"]') === menu) : [];
+    }
+    return all('gem-menu-item[data-mode-id]').filter(node =>
+      node.matches('[role="menuitem"],[role="menuitemradio"]') && shown(node) && !node.closest(TURN));
+  }
+  const modelModeId = node => nativeModeId(node.getAttribute('data-mode-id') ??
+    /^bard-mode-option-([A-Za-z0-9._-]{1,80})$/.exec(node.getAttribute('data-test-id') || '')?.[1]);
+  function nativeModelCaptions(node) {
+    if (node.hasAttribute('data-mode-id')) {
+      return [compact(text(node.querySelector('.label'))), compact(text(node.querySelector('.sublabel')))].filter(Boolean);
+    }
+    const copy = node.cloneNode(true);
+    for (const icon of all('svg,mat-icon,gem-icon,[hidden],[aria-hidden="true"]', copy)) icon.remove();
+    const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+    const captions = new Set();
+    for (let part; (part = walker.nextNode());) {
+      const label = compact(part.textContent);
+      if (label && !/^(?:check_small|check|new)$/i.test(label)) captions.add(label);
+      if (captions.size > 8) return [];
+    }
+    return [...captions];
+  }
   const nativeModelSelected = node => {
     const explicit = ['aria-checked', 'aria-selected'].map(name => node.getAttribute(name)).filter(value => value !== null);
     return explicit.length ? explicit.every(value => value === 'true') :
       node.classList.contains('selected') && Boolean(node.querySelector('[aria-label="Selected"]'));
   };
   function nativeModelMenu() {
-    const rows = nativeModelRows().filter(node => enabled(node) && nativeModeId(node.getAttribute('data-mode-id')) &&
+    const rows = nativeModelRows().filter(node => enabled(node) && modelModeId(node) &&
       !node.querySelector('[data-mat-icon-name="lock"],[fonticon="lock"],[data-mat-icon-name="lock_outline"],[fonticon="lock_outline"]') &&
       !all('mat-icon,gem-icon', node).some(icon => /^(?:lock|lock_outline)$/.test(compact(text(icon))))).map(node => ({ node,
-        id: nativeModeId(node.getAttribute('data-mode-id')),
+        id: modelModeId(node),
         // Native rows can show a purpose and model name on separate lines. Keep
         // both verbatim: neither a name regex nor the current caption can decide
         // which line is the model (the Auto row has a description instead).
-        captions: [compact(text(node.querySelector('.label'))),
-          compact(text(node.querySelector('.sublabel')))].filter(Boolean),
+        captions: nativeModelCaptions(node),
         selected: nativeModelSelected(node) }));
     for (const row of rows) row.label = row.captions.join(' · ');
     if (!rows.length || rows.some(row => !row.label || row.label.length > 80) || new Set(rows.map(row => row.id)).size !== rows.length ||
@@ -1990,6 +2059,12 @@ var CLF_DOM = (() => {
     try {
       const rows = await waitFor(nativeModelMenu, surface.current, 5000);
       if (!rows || !surface.current() || !owns()) problem = 'model_unconfirmed';
+      else if (picker.matches(HEADER_PICKER)) {
+        // This menu enumerates the model choices in one view and contains
+        // no per-model effort controls. Reading it need not change models.
+        original = rows.find(row => row.selected);
+        models = rows.map(({ id, label }) => ({ id, label, efforts: [] }));
+      }
       else {
         original = rows.find(row => row.selected);
         originalThinkingOpen = nativeThinkingTrigger()?.getAttribute('aria-expanded') === 'true';
@@ -2076,7 +2151,7 @@ var CLF_DOM = (() => {
       // A missing/readiness-pending successor may wait within the same budget;
       // no control is clicked until its actual native selection is re-proved.
       if ((!choiceClicked && !closingConfirmedId) || pickerRebound || picker.isConnected) return false;
-      const candidates = all('button[aria-label^="Open mode picker"]').filter(shown);
+      const candidates = all(PICKER_BUTTON).filter(node => shown(node) && !node.closest(TURN));
       if (candidates.length > 1) return false;
       if (!next || !enabled(next) || !visibleModelSelection()?.model) return true;
       picker = next; pickerRebound = true;
@@ -2224,7 +2299,7 @@ var CLF_DOM = (() => {
   };
   const toolBlocks = turn => all('tool-call,[data-tool-call-id]', turn?.node || document);
   return {
-    provider: 'gemini', TURN_SELECTOR: TURN, AUTHORED_SELECTOR: 'message-content,.query-text',
+    provider: 'gemini', TURN_SELECTOR: TURN, AUTHORED_SELECTOR: 'message-content,.query-text,[data-testid="user-prompt-content"],[data-model-response-turn-id]',
     conversationFromPath, isAppHomePath, conversationId, conversationTitle, turnIdOf, messageIdOf, turns, presentationTurns: turns, messages, messagesIn, messageComplete, completedResponseReceipt, recoveryTerminalReceipt,
     nativeOutputs, nativeImageNode, exportNativeImage, nativeVideoNode, nativeVideoDescriptorCurrent, readNativeArtifacts, richMessageNodes, nativeArtifactNodes,
     sectionSignature: node => `${turnIdOf(node) || ''}:${text(node).length}`, composer, composerBox, composerWritable,
