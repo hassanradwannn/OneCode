@@ -806,7 +806,7 @@
       const reference = fiber.memoizedProps?.reference;
       if (!reference || !['file', 'codex_sandbox_image'].includes(reference.type)) continue;
       const path = reference.sandbox_path, messageId = reference.message_id, name = reference.file_name;
-      if (typeof path !== 'string' || !/^\/mnt\/data\/[^\s\\?#]{1,500}$/.test(path) || path.split('/').some(part => part === '.' || part === '..') ||
+      if (typeof path !== 'string' || !/^\/(?:mnt\/data|workspace\/scratch\/[A-Za-z0-9_-]{1,64}\/output)\/[^\s\\?#]{1,500}$/.test(path) ||
           typeof name !== 'string' || name !== path.split('/').at(-1) || !str(messageId)) return null;
       try { if (/[\\\u0000-\u001f\u007f]/.test(decodeURIComponent(path)) || decodeURIComponent(path).split('/').some(part => part === '.' || part === '..')) return null; }
       catch { return null; }
@@ -836,7 +836,7 @@
         exactFileButtons.set(button, { ...reference, action: 'preview' });
         if (button.hasAttribute('data-clf-native-file-lease')) leases.push(reference);
       }
-      if (!/\.(?:png|jpe?g|webp)$/i.test(reference.name)) continue;
+        if (!reference.assetId.startsWith('sandbox:/mnt/data/') || !/\.(?:png|jpe?g|webp)$/i.test(reference.name)) continue;
       const key = `${reference.messageId}\u0000${reference.assetId}`;
       files.set(key, { ...reference, providerRole: 'assistant', providerChannel: 'final',
         providerStatus: owners.get(reference.messageId).status === 'finished_successfully' ? 'finished_successfully' : 'in_progress',

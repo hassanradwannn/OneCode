@@ -57,8 +57,11 @@ export function authoredUrlSegments(value: string): AuthoredUrlSegment[] {
 
 /** Provider-local downloadable files are opened through that exact native chat. */
 export function safeProviderFileLink(value: string): boolean {
-  if (!/^sandbox:\/mnt\/data\/[^?#]{1,2048}$/.test(value) || /[\s\\]/.test(value)) return false;
-  try { const decoded = decodeURIComponent(value.slice('sandbox:/mnt/data/'.length));
+  if (value.length > 2100 || /[\s\\]/.test(value)) return false;
+  const path = /^sandbox:\/(?:mnt\/data|workspace\/scratch\/[A-Za-z0-9_-]{1,64}\/output)\/([^?#]{1,2048})$/.exec(value)?.[1];
+  if (!path) return false;
+  try {
+    const decoded = decodeURIComponent(path);
     return !/[\\\u0000-\u001f\u007f]/.test(decoded) && decoded.split('/').every(part => Boolean(part) && part !== '.' && part !== '..');
   } catch { return false; }
 }

@@ -16928,14 +16928,23 @@
         void (async () => {
           const held = epoch, chat = conversationId;
           const current = () => recorderHandle.healthy() && epoch === held && chat === conversationId && chat === message.conversationId && CLF_DOM.conversationId() === chat;
-          if (!current() || !/^sandbox:\/mnt\/data\/[^\s\\?#]{1,2048}$/.test(message.href || '')) return { ok: false, error: 'NATIVE_LINK_INVALID' };
+          const href = message.href;
+          if (!current() || typeof href !== 'string' || href.length > 2100 || /[\s\\]/.test(href))
+            return { ok: false, error: 'NATIVE_LINK_INVALID' };
+          const path = /^sandbox:\/(?:mnt\/data|workspace\/scratch\/[A-Za-z0-9_-]{1,64}\/output)\/([^?#]{1,2048})$/.exec(href)?.[1];
+          if (!path) return { ok: false, error: 'NATIVE_LINK_INVALID' };
+          try {
+            const decoded = decodeURIComponent(path);
+            if (/[\\\u0000-\u001f\u007f]/.test(decoded) || decoded.split('/').some(part => !part || part === '.' || part === '..'))
+              return { ok: false, error: 'NATIVE_LINK_INVALID' };
+          } catch { return { ok: false, error: 'NATIVE_LINK_INVALID' }; }
           await refreshFiber(null, true);
           if (!current()) return { ok: false, error: 'NATIVE_LINK_CHANGED' };
           const owners = [...fiberTurns.entries()].filter(([, turn]) => turn?.messages?.some(item =>
             item.role === 'assistant' && (item.rawMessageId || item.messageId) === message.messageId));
           if (owners.length !== 1) return { ok: false, error: 'NATIVE_LINK_MESSAGE_UNAVAILABLE' };
           const stamp = `${fiberScanToken}:${owners[0][0]}:${encodeURIComponent(message.messageId)}`;
-          const fileStamp = `${stamp}:${encodeURIComponent(message.href)}`;
+          const fileStamp = `${stamp}:${encodeURIComponent(href)}`;
           const controls = [...document.querySelectorAll('[data-clf-native-file-download]:is(button[aria-label="Download file"],[data-d-component="pressable"][role="link"]:not(a))')].filter(node =>
             node.getAttribute('data-clf-native-file-download') === fileStamp && node.isConnected && !node.disabled &&
             !node.closest('[hidden],[aria-hidden="true"],[aria-disabled="true"],[inert]'));
@@ -16944,7 +16953,8 @@
           const nodes = [...document.querySelectorAll('[data-clf-fiber-message]')].filter(node => node.getAttribute('data-clf-fiber-message') === stamp);
           if (!nodes.length && fileControls.length === 1 && current()) { fileControls[0].click(); return { ok: true }; }
           if (nodes.length !== 1) return { ok: false, error: 'NATIVE_LINK_MESSAGE_UNAVAILABLE' };
-          const links = [...nodes[0].querySelectorAll('a[href]')].filter(node => node.getAttribute('href') === message.href && node.isConnected);
+          const links = [...nodes[0].querySelectorAll('a[href]')].filter(node => node.getAttribute('href') === href && node.isConnected &&
+            !node.closest('[hidden],[aria-hidden="true"],[aria-disabled="true"],[inert]'));
           if (!links.length && fileControls.length === 1 && current()) { fileControls[0].click(); return { ok: true }; }
           if (links.length !== 1 || !current()) return { ok: false, error: 'NATIVE_LINK_UNAVAILABLE: show the file link in the provider chat first.' };
           links[0].click(); return { ok: true };

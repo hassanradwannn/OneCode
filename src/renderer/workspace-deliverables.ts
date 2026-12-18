@@ -30,7 +30,7 @@ export function restoreWorkspaceLinks(root: ParentNode, source: string): void {
 
 /** ChatGPT can render a sandbox link as a script-owned span with no destination. */
 export function restoreProviderFileLinks(root: ParentNode, source: string): void {
-  if (!source.includes('sandbox:/mnt/data/')) return;
+  if (!source.includes('sandbox:/')) return;
   const links = new Map<string, string>();
   marked.walkTokens(marked.lexer(source), token => {
     if (token.type === 'link' && safeProviderFileLink(token.href))
