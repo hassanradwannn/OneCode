@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.35] — 2026-12-19
+
+Fix ChatGPT model refresh, Gemini chat delivery and recording, and Claude effort selection for their updated browser layouts. See [1.7.35 notes](docs/release-notes/v1.7.35.md).
+
 ## [1.7.34] — 2026-12-18
 
 Restore clickable links in saved ChatGPT replies for reports and other generated files that use ChatGPT’s newer output paths. See [1.7.34 notes](docs/release-notes/v1.7.34.md).

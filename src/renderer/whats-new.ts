@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.35': {
+    lead: () => 'OneCode supports the updated ChatGPT, Gemini and Claude browser controls.',
+    highlights: [
+      { icon: 'i-retry', title: () => 'Refresh ChatGPT models', text: () => 'Read the current choices and the Older models menu.' },
+      { icon: 'i-chat', title: () => 'Use Gemini’s new composer', text: () => 'Send prompts and record replies in the updated browser layout.' },
+      { icon: 'i-settings', title: () => 'Confirm Claude effort', text: () => 'Use the compact picker to confirm the requested effort before sending.' }
+    ]
+  },
   '1.7.34': {
     lead: () => 'Generated ChatGPT files are clickable in the reply.',
     highlights: [
