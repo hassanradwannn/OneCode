@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.34': {
+    lead: () => 'Generated ChatGPT files are clickable in the reply.',
+    highlights: [
+      { icon: 'i-export', title: () => 'Download generated files from chat', text: () => 'Select the filename in a saved reply to access the original file.' }
+    ]
+  },
   '1.7.33': {
     lead: () => 'ChatGPT Compact & Resume reads the current reasoning setting in the replacement chat.',
     highlights: [

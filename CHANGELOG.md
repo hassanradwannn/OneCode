@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.34] — 2026-12-18
+
+Restore clickable links in saved ChatGPT replies for reports and other generated files that use ChatGPT’s newer output paths. See [1.7.34 notes](docs/release-notes/v1.7.34.md).
+
 ## [1.7.33] — 2026-12-17
 
 Fix intermittent ChatGPT Compact & Resume failures when an outdated picker value overrides the reasoning setting in the replacement chat. See [1.7.33 notes](docs/release-notes/v1.7.33.md).
