@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.7.36] — 2026-12-20
+
+Confirm Claude effort from the composer, load CUA Driver for Ollama follow-ups, and pace short text entry in Windows Notepad. See [1.7.36 notes](docs/release-notes/v1.7.36.md).
+
 ## [1.7.35] — 2026-12-19
 
 Fix ChatGPT model refresh, Gemini chat delivery and recording, and Claude effort selection for their updated browser layouts. See [1.7.35 notes](docs/release-notes/v1.7.35.md).

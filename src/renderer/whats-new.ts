@@ -16,12 +16,20 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.7.36': {
+    lead: () => 'Claude effort confirmation and local Ollama desktop tasks are more reliable.',
+    highlights: [
+      { icon: 'i-gear', title: () => 'Confirm Claude effort in the composer', text: () => 'OneCode checks the requested level even when the picker still shows an older checkmark.' },
+      { icon: 'i-chat', title: () => 'Use CUA Driver on Ollama follow-ups', text: () => 'OneCode loads the installed skill when requested and gives the model its exact Ollama ID.' },
+      { icon: 'i-file-text', title: () => 'Type short text reliably in Notepad', text: () => 'OneCode paces text input so Windows Notepad keeps every character.' }
+    ]
+  },
   '1.7.35': {
     lead: () => 'OneCode supports the updated ChatGPT, Gemini and Claude browser controls.',
     highlights: [
       { icon: 'i-retry', title: () => 'Refresh ChatGPT models', text: () => 'Read the current choices and the Older models menu.' },
       { icon: 'i-chat', title: () => 'Use Gemini’s new composer', text: () => 'Send prompts and record replies in the updated browser layout.' },
-      { icon: 'i-settings', title: () => 'Confirm Claude effort', text: () => 'Use the compact picker to confirm the requested effort before sending.' }
+      { icon: 'i-gear', title: () => 'Confirm Claude effort', text: () => 'Use the compact picker to confirm the requested effort before sending.' }
     ]
   },
   '1.7.34': {
@@ -41,7 +49,7 @@ const RELEASES: Readonly<Record<string, Release>> = {
     highlights: [
       { icon: 'i-chat', title: () => 'Keep one pending Steer', text: () => 'Desktop and Remote show one message while ChatGPT confirms delivery.' },
       { icon: 'i-retry', title: () => 'Clear stale Thinking', text: () => 'A verified newer reply ends an older Thinking indicator.' },
-      { icon: 'i-settings', title: () => 'Restore the Windows Tailscale tray app', text: () => 'Fix network opens the tray app after restarting the Tailscale service.' }
+      { icon: 'i-gear', title: () => 'Restore the Windows Tailscale tray app', text: () => 'Fix network opens the tray app after restarting the Tailscale service.' }
     ]
   },
   '1.7.31': {
