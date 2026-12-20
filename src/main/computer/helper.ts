@@ -261,15 +261,22 @@ public static class Clf {
   }
 
   /** Types literal text, layout-independently. */
-  public static void Type(string text) {
+  public static void Type(string text, long pacedWindow) {
     if (text.IndexOf('\r') >= 0 || text.IndexOf('\n') >= 0)
       throw new InvalidOperationException("MULTILINE_REQUIRES_PASTE: literal multiline text requires the clipboard paste action");
     List<INPUT> batch = new List<INPUT>();
-    foreach (char c in text) {
+    for (int index = 0; index < text.Length; index++) {
+      char c = text[index];
       batch.Add(Unicode(c, false));
       batch.Add(Unicode(c, true));
-      // SendInput caps out on very long batches; flush in chunks.
-      if (batch.Count >= 200) { SendText(batch); batch.Clear(); }
+      bool paired = Char.IsHighSurrogate(c) && index + 1 < text.Length && Char.IsLowSurrogate(text[index + 1]);
+      if (!paired && (pacedWindow != 0 || batch.Count >= 200)) {
+        if (pacedWindow != 0 && ForegroundId() != pacedWindow)
+          throw new InvalidOperationException("FOCUS_FAILED: the target window lost focus during typing");
+        SendText(batch);
+        batch.Clear();
+        if (pacedWindow != 0 && index + 1 < text.Length) System.Threading.Thread.Sleep(12);
+      }
     }
     if (batch.Count > 0) SendText(batch);
   }
@@ -1263,7 +1270,13 @@ function Handle-Request($request) {
             'double_click' { [Clf]::Click([int]$a.x, [int]$a.y, $a.button, 2); $routes += 'sendinput' }
             'scroll'       { [Clf]::Scroll([int]$a.x, [int]$a.y, [int]$a.scroll_x, [int]$a.scroll_y, [bool]$a.rawWheel); $routes += 'sendinput' }
             'drag'         { $duration = if ($null -ne $a.durationMs) { [int]$a.durationMs } else { 350 }; [Clf]::Drag([int[]]$a.xs, [int[]]$a.ys, $a.button, $duration); $routes += 'sendinput' }
-            'type'         { [Clf]::Type([string]$a.text); $routes += 'sendinput' }
+            'type' {
+              # Packaged Notepad can drop Unicode packets from a burst. Pace short
+              # literal strings without touching the clipboard or delaying bulk input.
+              $pacedWindow = if ($request.targetApp -eq 'Microsoft.WindowsNotepad_8wekyb3d8bbwe!App' -and ([string]$a.text).Length -le 256) { $actionTarget } else { 0 }
+              [Clf]::Type([string]$a.text, [int64]$pacedWindow)
+              $routes += 'sendinput'
+            }
             'keypress'     { [Clf]::Press([int[]]$a.resolvedKeys); $routes += 'sendinput' }
             'focus'        { Assert-Focused ([int64]$a.window); Assert-InputOwner ([int64]$a.window) $request.ownerWindow $request.targetApp $request.ownerApp; $routes += 'focus' }
             default        { throw "BAD_ACTION: Unknown action: $($a.type)" }

@@ -89,7 +89,10 @@ export function apiProvider(provider: ChatProvider): ApiProvider | null {
         if (current.port !== settings.port || current.contextTokens !== settings.contextTokens) throw new ApiError('MODEL_CATALOG_CHANGED');
         return client.complete(input);
       },
-      modelInstruction: model => 'Model identity: the exact detected local Ollama model is ' + model + '. Use only the OneCode tools declared for this request. Never claim Internet access or tool results that were not actually obtained.'
+      modelInstruction: model => 'Model identity: your exact Ollama model ID is ' + JSON.stringify(model) +
+        '. When asked for your model name, use that ID verbatim, including its tag. Use only the OneCode tools declared for this request. ' +
+        'If a desktop Skill describes a CLI you cannot call, use the available desktop tools for the same UI steps. ' +
+        'Never claim Internet access or tool results that were not actually obtained.'
     };
   }
   if (provider !== 'openrouter') return null;

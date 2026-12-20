@@ -214,7 +214,7 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
     compact ? (provider === 'claude' ? claudeOpeningInstructions() : provider === 'openrouter' || provider === 'ollama' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions(!scope.opening && config.mcp.useGeminiWebSkill === true, greeting)) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
     ...(compact ? [provider === 'openrouter' || provider === 'ollama' ? null : FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record && !greeting ? userStepInstructions(provider) : null] : []), related,
     provider !== 'chatgpt' ? scope.routingInstructions : null].filter(Boolean).join('\n\n');
-  const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills);
+  const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills, provider === 'ollama');
   fitSessionPrompt(text, core, null, budget, [], scope.workingDirectory, compact); // Only Core/task overflow is mandatory.
   const agents = await projectInstructions(scope);
   if ((await promptFolder(scope))?.real !== folder?.real) throw new Error('The selected project changed during Skill preparation');
@@ -224,10 +224,10 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
 /** Follow-ups retain live discovery guidance without repeating opening setup or a stale catalog. */
 export async function prepareSkillFollowup(text: string, authored: string, budget = limits, scope: PromptScope = {}): Promise<string> {
   const folder = await promptFolder(scope);
-  const skills = await selectedSkillInstructions(authored, { projectPath: folder?.real ?? null }, undefined, scope.autoSkills);
-  if ((await promptFolder(scope))?.real !== folder?.real) throw new Error('The selected project changed during Skill preparation');
   const session = scope.sessionId ? await getSession(scope.sessionId) : null;
   const provider = chatProviderForConversation(session?.conversationId, scope.chatProvider ?? getConfig().ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
+  const skills = await selectedSkillInstructions(authored, { projectPath: folder?.real ?? null }, undefined, scope.autoSkills, provider === 'ollama');
+  if ((await promptFolder(scope))?.real !== folder?.real) throw new Error('The selected project changed during Skill preparation');
   const related = effectiveCapabilities(getConfig()).read ? await relatedFolderContext(scope.sessionId ? session?.projectId : scope.projectId) : null;
   const compactSkill = provider === 'chatgpt' && getConfig().mcp.useChatgptWebSkill === true || provider === 'claude' || provider === 'openrouter' || provider === 'ollama';
   const discovery = [

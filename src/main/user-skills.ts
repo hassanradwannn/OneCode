@@ -22,7 +22,7 @@ import { rawPromises as fs } from './rawfs.js';
 import { isContained, SandboxError, type Resolved } from './sandbox.js';
 
 export const USER_SKILLS_ROOT = 'user-skills';
-export type UserSkillAreaName = 'claude' | 'codex' | 'agents' | 'admin';
+export type UserSkillAreaName = 'claude' | 'codex' | 'agents' | 'admin' | 'cua-driver';
 export interface UserSkillArea { name: UserSkillAreaName; base: string }
 
 function home(): string {
@@ -34,6 +34,7 @@ export function userSkillAreas(): UserSkillArea[] {
     { name: 'claude', base: path.resolve(process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(home(), '.claude')) },
     { name: 'codex', base: path.resolve(process.env.CODEX_HOME?.trim() || path.join(home(), '.codex')) },
     { name: 'agents', base: path.join(home(), '.agents') },
+    { name: 'cua-driver', base: path.join(home(), '.cua-driver', 'skills', 'cua-driver') },
     { name: 'admin', base: process.platform === 'win32' ? path.join(process.env.ProgramData || 'C:\\ProgramData', 'OpenAI', 'Codex') : '/etc/codex' }
   ];
 }
@@ -46,13 +47,13 @@ function claudeAccountFile(claudeBase: string): string {
 const same = (a: string, b: string): boolean => isContained(a, b) && isContained(b, a);
 
 /** `skills/…`, or a cached plugin package's `skills/…` (`plugins/cache/<m>/<p>/<v>/skills/…`). */
-function served(segments: readonly string[]): boolean {
-  return segments[0] === 'skills' ||
+function served(area: UserSkillAreaName, segments: readonly string[]): boolean {
+  return area === 'cua-driver' || segments[0] === 'skills' ||
     (segments[0] === 'plugins' && segments[1] === 'cache' && segments.length >= 6 && segments[5] === 'skills');
 }
 
 function discoverable(area: UserSkillAreaName, segments: readonly string[]): boolean {
-  if (served(segments)) return true;
+  if (served(area, segments)) return true;
   const joined = segments.join('/');
   // A cached plugin package folder (`plugins/cache/<m>/<p>/<v>`), checked before its skills/ is read.
   const pluginPackage = segments[0] === 'plugins' && segments[1] === 'cache' && segments.length === 5;
@@ -88,7 +89,13 @@ async function realOf(file: string, allowMissing: boolean): Promise<string> {
 async function realAreas(): Promise<Array<UserSkillArea & { real: string }>> {
   const out: Array<UserSkillArea & { real: string }> = [];
   for (const area of userSkillAreas()) {
-    try { out.push({ ...area, real: await fs.realpath(area.base) }); } catch { /* An area that does not exist has nothing to offer. */ }
+    try {
+      const real = await fs.realpath(area.base);
+      // The CUA installer's .agents link points here. The package itself must
+      // stay at this exact location and cannot make a different directory readable.
+      if (area.name === 'cua-driver' && !same(area.base, real)) continue;
+      out.push({ ...area, real });
+    } catch { /* An area that does not exist has nothing to offer. */ }
   }
   return out;
 }
@@ -100,7 +107,7 @@ function placeOf(areas: Array<UserSkillArea & { real: string }>, real: string, l
   for (const area of areas) {
     if (!isContained(area.real, real)) continue;
     const segments = segmentsOf(path.relative(area.real, real));
-    if (segments && (level === 'served' ? served(segments) : discoverable(area.name, segments))) return { area, segments };
+    if (segments && (level === 'served' ? served(area.name, segments) : discoverable(area.name, segments))) return { area, segments };
   }
   return null;
 }
@@ -151,7 +158,7 @@ export async function resolveUserSkillPath(requested: string): Promise<Resolved 
   const normalized = (process.platform === 'win32' ? requested.replace(/\\/g, '/') : requested).replace(/\/+$/, '');
   const [, , areaName, ...rest] = normalized.split('/');
   const area = userSkillAreas().find(candidate => candidate.name === areaName);
-  if (!area || rest.some(segment => !segment || segment === '.' || segment === '..') || !served(rest)) {
+  if (!area || rest.some(segment => !segment || segment === '.' || segment === '..') || !served(area.name, rest)) {
     throw new SandboxError(`Not found: ${requested}. /${USER_SKILLS_ROOT} holds only the Skill folders listed in the Skills catalog.`);
   }
   let real: string;

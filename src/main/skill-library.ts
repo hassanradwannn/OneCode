@@ -215,6 +215,7 @@ async function locations(scope: SkillLibraryScope): Promise<{ roots: Candidate[]
   }
   roots.push(
     { file: path.join(home, '.agents', 'skills'), scope: 'user', source: 'user-agents' },
+    { file: path.join(home, '.cua-driver', 'skills', 'cua-driver'), scope: 'user', source: 'cua-driver' },
     { file: path.join(codex, 'skills'), scope: 'user', source: 'codex-home' },
     // `skills/synced/<organization>_<account>` holds claude.ai Skills per signed-in account; only the
     // current account's folder is added below, so older sign-ins do not list their copies twice.
@@ -604,7 +605,7 @@ export function skillLibraryInstructions(library: SkillLibrary): string {
   // Claude's plugin and own (synced) Skills, and Codex's, are separate sources; repo, project and
   // managed Skills share one turn as the user's own.
   const family = (skill: LibrarySkill): string =>
-    ['user-agents', 'codex-home', 'codex-plugin', 'claude-home', 'claude-plugin'].includes(skill.source) ? skill.source : 'own';
+    ['user-agents', 'codex-home', 'codex-plugin', 'claude-home', 'claude-plugin', 'cua-driver'].includes(skill.source) ? skill.source : 'own';
   const queues = new Map<string, LibrarySkill[]>();
   for (const skill of implicit) queues.set(family(skill), [...queues.get(family(skill)) ?? [], skill]);
   const turns: LibrarySkill[] = [];

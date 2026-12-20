@@ -86,7 +86,7 @@ export function validGitHubSkillOrigin(value: unknown): value is GitHubSkillOrig
 }
 
 export type SkillScope = 'managed' | 'repo' | 'user' | 'system' | 'admin';
-export type SkillSource = 'managed' | 'repo-agents' | 'project-codex' | 'project-claude' | 'user-agents' | 'codex-home' | 'codex-plugin' | 'claude-home' | 'claude-plugin' | 'bundled' | 'admin';
+export type SkillSource = 'managed' | 'repo-agents' | 'project-codex' | 'project-claude' | 'user-agents' | 'codex-home' | 'codex-plugin' | 'claude-home' | 'claude-plugin' | 'bundled' | 'admin' | 'cua-driver';
 export type CodexPluginSource =
   | { source: 'remote'; id: string }
   | { source: 'local' }
