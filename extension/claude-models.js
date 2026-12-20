@@ -1,5 +1,5 @@
 /** Native account choices only. Visible labels are opaque UI identities, not
- * invented Anthropic execution slugs. Every change is confirmed by checked rows. */
+ * invented Anthropic execution slugs. Model changes require a checked radio. */
 var CLF_CLAUDE_MODELS = (() => {
   const OWN = '[data-clf-root],.clf-stream,.clf-stage,.clf-composer,.clf-boot,[data-clf-user-text]';
   const compact = value => String(value || '').replace(/\s+/g, ' ').trim();
@@ -246,8 +246,17 @@ var CLF_CLAUDE_MODELS = (() => {
       if (scope.sheet ? !await close() : !scope.inline && !await closeMenu(scope.panel, 'closingEffort', scope.trigger)) return null;
       return options;
     };
-    const effort = async wanted => {
+    const captionEffort = choice => {
+      if (!current()) return null;
+      const caption = compact(button()?.getAttribute('aria-label'));
+      const prefix = `Model: ${choice.label} `;
+      return caption.startsWith(prefix) ? effortId(caption.slice(prefix.length)) : null;
+    };
+    const effort = async (choice, wanted) => {
       if (!wanted) return true;
+      // The selected model was proved through its checked radio. Claude's
+      // composer also exposes the committed model and labelled effort together.
+      if (captionEffort(choice) === wanted) return true;
       const menu = await open(); if (!menu) return false;
       const scope = await reasoningScope(menu); if (!scope?.panel) return false;
       const options = await wait(() => reasoningOptions(scope.panel), current);
@@ -255,12 +264,12 @@ var CLF_CLAUDE_MODELS = (() => {
       if (matches?.length !== 1 || !current()) return false;
       if (!matches[0].selected) {
         matches[0].node.click();
-        if (!await wait(() => !shown(scope.panel) || reasoningOptions(scope.panel)?.some(row => row.effort === wanted && row.selected), current))
+        if (!await wait(() => captionEffort(choice) === wanted || !shown(scope.panel) ||
+            reasoningOptions(scope.panel)?.some(row => row.effort === wanted && row.selected), current))
           return false;
       }
       if (scope.sheet ? !await close() : !scope.inline && !await closeMenu(scope.panel, 'closingEffort', scope.trigger)) return false;
-      const observed = await efforts(wanted);
-      return Boolean(observed?.some(row => row.effort === wanted && row.selected));
+      return current();
     };
     async function inspect(requestedModel = null) {
       failureCode = null; closeDiagnostics.length = 0;
@@ -311,30 +320,35 @@ var CLF_CLAUDE_MODELS = (() => {
     }
     async function select(wantedModel, wantedEffort, failure = () => {}, wantedLabel = undefined) {
       const refuse = reason => { failure?.(reason); return false; };
-      let success = false, original = null, originalEffort = null;
+      let success = false, original = null, originalEffort = null, captionProved = false, choice = null;
       try {
         const choices = await catalog(); if (!choices) return refuse('picker-unavailable');
         const prior = choices.filter(row => row.selected);
         if (prior.length !== 1) return refuse('selection-unconfirmed');
         original = prior[0];
-        const priorPowers = wantedEffort ? await efforts() : null;
-        originalEffort = priorPowers?.find(row => row.selected)?.effort || null;
+        if (wantedEffort) originalEffort = captionEffort(original) || (await efforts())?.find(row => row.selected)?.effort || null;
         const exact = wantedModel ? choices.filter(row => row.id === wantedModel) : [];
         const labelIdentity = modelIdentity(wantedLabel || wantedModel);
         const byLabel = wantedModel && !exact.length && labelIdentity ? choices.filter(row => modelIdentity(row.label) === labelIdentity) : [];
         const matches = wantedModel ? exact.length ? exact : byLabel : choices.filter(row => row.selected);
         if (matches.length !== 1 || !await model(matches[0])) return refuse('model-unconfirmed');
-        if (!await effort(wantedEffort)) return refuse('effort-unconfirmed');
-        if (!await proveModel(matches[0])) return refuse('model-unconfirmed');
-        const powers = wantedEffort ? await efforts() : null;
-        if (wantedEffort && !powers?.some(row => row.effort === wantedEffort && row.selected)) return refuse('effort-unconfirmed');
-        latest = { model: matches[0].id, reasoningEffort: powers?.find(row => row.selected)?.effort || undefined, route: location.pathname, caption: button()?.getAttribute('aria-label') };
+        choice = matches[0];
+        if (!await effort(choice, wantedEffort)) return refuse('effort-unconfirmed');
+        captionProved = Boolean(wantedEffort && captionEffort(choice) === wantedEffort);
+        if (wantedEffort && !captionProved) {
+          if (!await proveModel(choice)) return refuse('model-unconfirmed');
+          if (!(await efforts(wantedEffort))?.some(row => row.effort === wantedEffort && row.selected)) return refuse('effort-unconfirmed');
+        }
         success = current();
       } finally {
-        if (!success && original && current()) { await model(original); await effort(originalEffort); }
+        if (!success && original && current() && await model(original) && await effort(original, originalEffort) &&
+            originalEffort && captionEffort(original) !== originalEffort) await efforts(originalEffort);
         if (!await close()) success = false;
       }
-      return success;
+      if (!success || !current()) return false;
+      if (captionProved && captionEffort(choice) !== wantedEffort) return refuse('effort-unconfirmed');
+      latest = { model: choice.id, reasoningEffort: wantedEffort || undefined, route: location.pathname, caption: button()?.getAttribute('aria-label') };
+      return true;
     }
     return { inspect, prepare, select, failureCode: () => failureCode, readable: () => Boolean(button()), currentSelection: () => latest?.route === location.pathname && latest.caption && button()?.getAttribute('aria-label') === latest.caption
       ? { model: latest.model, ...(latest.reasoningEffort ? { reasoningEffort: latest.reasoningEffort } : {}) } : null };
