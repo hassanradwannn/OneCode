@@ -41,7 +41,7 @@
   'use strict';
 
   /** Keep the descriptor reader and the recorder on the same capture contract. */
-  const VERSION = 55;
+  const VERSION = 56;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -3638,8 +3638,10 @@
     const thinking = pressed === 'true';
     const hintsThinking = owner.selectedSystemHints.includes('reason');
     if (thinking !== hintsThinking) return null;
-    const thinkAvailable = owner.thinkingDisabled !== true && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
-    return { node: button, thinking, thinkAvailable };
+    const buttonDisabled = Boolean(button.disabled || button.getAttribute('aria-disabled') === 'true');
+    const thinkAvailable = owner.thinkingDisabled !== true && !buttonDisabled;
+    const hydrating = owner.thinkingDisabled !== true && buttonDisabled;
+    return { node: button, thinking, thinkAvailable, hydrating };
   }
 
   /** Picker data is account-evaluated state, never a scraped English announcement.
@@ -3653,7 +3655,8 @@
     const reported = '[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]';
     const triggers = [...new Set([...(form?.querySelectorAll('button[aria-haspopup="menu"]') || []), ...document.querySelectorAll(reported)])]
       .filter(node => node.matches('button,[role="button"]') && !node.closest(`${OWN_SURFACES},[data-testid^="conversation-turn"],[data-message-author-role],.markdown,[contenteditable],[hidden],[aria-hidden="true"],[inert]`) && node.getClientRects().length > 0 &&
-        node.id !== 'composer-plus-btn' && node.getAttribute('data-testid') !== 'composer-plus-btn');
+        node.id !== 'composer-plus-btn' && node.getAttribute('data-testid') !== 'composer-plus-btn' &&
+        node.getAttribute('data-composer-navigation-target') !== 'add-context');
     const activePanel = node => node && node.getClientRects().length > 0 &&
       !node.closest(`${OWN_SURFACES},[data-testid^="conversation-turn"],[data-message-author-role],.markdown,[hidden],[aria-hidden="true"],[inert],:is([role="menu"],[role="listbox"],[role="dialog"])[data-state="closed"]`);
     const candidates = [];
@@ -3731,7 +3734,7 @@
       freeThink.node.removeAttribute('data-clf-selected-surface');
       return {
         picker: null,
-        freeThink: { thinking: freeThink.thinking, thinkAvailable: freeThink.thinkAvailable },
+        freeThink: { thinking: freeThink.thinking, thinkAvailable: freeThink.thinkAvailable, ...(freeThink.hydrating ? { hydrating: true } : {}) },
         selection: { model, reasoningEffort: null }
       };
     }

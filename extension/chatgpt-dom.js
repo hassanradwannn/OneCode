@@ -3326,7 +3326,7 @@ var CLF_DOM = (() => {
   }
   function validateFreeThinkPayload(value) {
     return value && typeof value === 'object' && typeof value.thinking === 'boolean' && typeof value.thinkAvailable === 'boolean'
-      ? { thinking: value.thinking, thinkAvailable: value.thinkAvailable } : null;
+      ? { thinking: value.thinking, thinkAvailable: value.thinkAvailable, ...(value.hydrating === true ? { hydrating: true } : {}) } : null;
   }
   function validateSelectionPayload(selection) {
     if (!selection || !validModelId(selection.model) || !validModelSurface(selection.modelSurface)) return null;
@@ -3369,7 +3369,8 @@ var CLF_DOM = (() => {
     const candidates = [...new Set([...(composer()?.closest('form')?.querySelectorAll('button[aria-haspopup="menu"]') || []),
       ...document.querySelectorAll(reported)])]
       .filter(node => node.matches('button,[role="button"]') && !node.closest(`${OWN_SURFACES},[data-testid^="conversation-turn"],[data-message-author-role],.markdown,[contenteditable],[hidden],[aria-hidden="true"],[inert]`) && node.getClientRects().length > 0 &&
-        node.id !== 'composer-plus-btn' && node.getAttribute('data-testid') !== 'composer-plus-btn');
+        node.id !== 'composer-plus-btn' && node.getAttribute('data-testid') !== 'composer-plus-btn' &&
+        node.getAttribute('data-composer-navigation-target') !== 'add-context');
     const observed = candidates.filter(node => node.getAttribute('data-clf-picker-route') === location.pathname);
     // Alternate native anchors are actionable only after MAIN identified their
     // model owner. A quoted attribute or an effort value alone cannot authorize it.
@@ -3773,6 +3774,31 @@ var CLF_DOM = (() => {
       ...(freeThink.thinkAvailable ? [{ id: FREE_THINK_MODEL, label: 'Think', efforts: [] }] : [])
     ];
   }
+  function waitForFreeThink(stillCurrent = () => true, needEnabled = false, timeout = 15000) {
+    return new Promise(resolve => {
+      let reading = false, dirty = false, done = false, scheduled = null;
+      const finish = value => { if (done) return; done = true; observer.disconnect(); clearTimeout(timer); if (scheduled !== null) clearTimeout(scheduled); resolve(value); };
+      const schedule = () => { if (done || scheduled !== null) return; scheduled = setTimeout(() => { scheduled = null; void check(); }, 0); };
+      const check = async () => {
+        if (done) return;
+        if (!stillCurrent()) return finish(null);
+        if (reading) { dirty = true; return; }
+        reading = true;
+        try {
+          const reply = await readPickerReply();
+          if (!stillCurrent()) return finish(null);
+          if (reply.picker) return finish({ kind: 'paid', reply });
+          if (reply.freeThink && freeThinkControl() && (!needEnabled || !reply.freeThink.hydrating))
+            return finish({ kind: 'free', reply });
+        } catch { finish(null); }
+        finally { reading = false; if (dirty && !done) { dirty = false; schedule(); } }
+      };
+      const observer = new MutationObserver(() => { if (reading) dirty = true; else schedule(); });
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+      const timer = setTimeout(() => finish(null), timeout);
+      void check();
+    });
+  }
   function waitForPickerOrFreeThink(stillCurrent = () => true, timeout = 15000) {
     const shown = node => node && !node.closest('[hidden],[aria-hidden="true"],[inert]') && node.getClientRects().length > 0;
     return new Promise(resolve => {
@@ -3787,9 +3813,12 @@ var CLF_DOM = (() => {
         try {
           const reply = await readPickerReply();
           if (!stillCurrent()) return finish(null);
+          if (reply.picker) return finish({ kind: 'paid', reply });
+          if (reply.freeThink && freeThinkControl() && !reply.freeThink.hydrating) return finish({ kind: 'free', reply });
+          const hasFreeToggleDom = Boolean(composer()?.closest('form')?.querySelector('[data-composer-model-picker] button[aria-pressed]'));
           const trigger = modelPickerTrigger();
-          if (reply.picker || (shown(trigger) && !trigger.disabled && trigger.getAttribute('aria-disabled') !== 'true')) return finish({ kind: 'paid', reply });
-          if (reply.freeThink && freeThinkControl()) return finish({ kind: 'free', reply });
+          if (!hasFreeToggleDom && shown(trigger) && !trigger.disabled && trigger.getAttribute('aria-disabled') !== 'true')
+            return finish({ kind: 'paid', reply });
         } catch { finish(null); }
         finally { reading = false; if (dirty && !done) { dirty = false; schedule(); } }
       };
@@ -3923,6 +3952,15 @@ var CLF_DOM = (() => {
     // its popup is not yet interactive. An exact available pair needs no menu
     // mutation. Caption-only passive selection is deliberately insufficient here.
     if (!await prepareChatModelSurface(stillCurrent, modelSurface) || !stillCurrent()) return refused('chat-surface-unconfirmed');
+    if (isFreeThinkModel(model)) {
+      // Explicit Free Think/No Think requests must wait for the native Free toggle
+      // to hydrate and never fall into Paid dropdown selection on a cold SSR button.
+      const hydrated = await waitForFreeThink(stillCurrent, model === FREE_THINK_MODEL);
+      if (!stillCurrent()) return refused('page-changed');
+      if (!hydrated) return refused('picker-unavailable');
+      if (hydrated.kind === 'paid' || !hydrated.reply.freeThink) return refused('model-unavailable');
+      return selectFreeThinkSettings(hydrated.reply.freeThink, model, effort, stillCurrent, refused, { exactEffort, onConfirmed });
+    }
     let initialReply = await readPickerReply();
     if (!stillCurrent()) return refused('page-changed');
     if (!initialReply.picker && !initialReply.freeThink && !modelPickerTrigger()) {
