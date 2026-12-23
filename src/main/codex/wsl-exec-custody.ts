@@ -30,6 +30,7 @@ export interface WslExecCustodyPublicRow {
   startedAt: number;
   detachedWsl: true;
   terminationState: WslCustodyState;
+  dismissable?: true;
 }
 
 export interface WslCommandResult { code: number | null; stdout: Buffer; stderr: Buffer; error?: Error }

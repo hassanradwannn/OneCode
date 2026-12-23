@@ -41,7 +41,7 @@
   'use strict';
 
   /** Keep the descriptor reader and the recorder on the same capture contract. */
-  const VERSION = 54;
+  const VERSION = 55;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -3613,12 +3613,43 @@
     } else root.removeAttribute('data-clf-temporary-page');
   }
 
+  /** Free ChatGPT composer inline Think toggle (no paid model dropdown).
+   * Requires both the native `[data-composer-model-picker]` toggle button and its
+   * ancestor Fiber's `showThinkingToggle` + `selectedSystemHints` agreement. */
+  function readFreeThinkSnapshot(form) {
+    if (!form) return null;
+    const buttons = [...form.querySelectorAll('[data-composer-model-picker] button[aria-pressed]')].filter(node =>
+      node.getClientRects().length > 0 &&
+      !node.closest(`${OWN_SURFACES},[data-testid^="conversation-turn"],[data-message-author-role],.markdown,[contenteditable],[hidden],[aria-hidden="true"],[inert]`));
+    if (buttons.length !== 1) return null;
+    const button = buttons[0];
+    const pressed = button.getAttribute('aria-pressed');
+    if (pressed !== 'true' && pressed !== 'false') return null;
+    let owner = null;
+    for (let fiber = fiberOf(button), up = 0; fiber && up < MAX_CLIMB; up++, fiber = fiber.return) {
+      const props = fiber.memoizedProps;
+      if (!props || typeof props !== 'object') continue;
+      // Paid picker owners must never be misread as the Free Think toggle.
+      if (props.composerIntelligencePickerState || props.dropdownContent?.props?.composerIntelligencePickerState || Array.isArray(props.powerSelections)) return null;
+      if (props.showThinkingToggle === true && props.useMergedPicker !== true && props.useModernChatPicker !== true &&
+          Array.isArray(props.selectedSystemHints)) { owner = props; break; }
+    }
+    if (!owner) return null;
+    const thinking = pressed === 'true';
+    const hintsThinking = owner.selectedSystemHints.includes('reason');
+    if (thinking !== hintsThinking) return null;
+    const thinkAvailable = owner.thinkingDisabled !== true && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
+    return { node: button, thinking, thinkAvailable };
+  }
+
   /** Picker data is account-evaluated state, never a scraped English announcement.
    * Copy only selection metadata; no conversation, account object or callbacks cross worlds. */
   function pickerSnapshot() {
     // The closed native trigger retains the same picker owner. Passive recording
     // must not depend on discovery opening its portal first.
-    const form = document.querySelector('#prompt-textarea, form[data-chatgpt-composer] [contenteditable="true"][role="textbox"]')?.closest('form');
+    const composerCandidates = [...document.querySelectorAll('#prompt-textarea, form[data-chatgpt-composer] [contenteditable="true"][role="textbox"], form [data-composer-markdown][contenteditable="true"][role="textbox"]')]
+      .filter(node => node.getClientRects().length > 0 && !node.closest(`${OWN_SURFACES},[data-testid^="conversation-turn"],[data-turn-key],[data-message-author-role],.markdown,[hidden],[aria-hidden="true"],[inert]`));
+    const form = (composerCandidates.length === 1 ? composerCandidates[0] : document.querySelector('#prompt-textarea, form[data-chatgpt-composer] [contenteditable="true"][role="textbox"]'))?.closest('form');
     const reported = '[data-codex-intelligence-trigger],[data-composer-navigation-target="reasoning"]';
     const triggers = [...new Set([...(form?.querySelectorAll('button[aria-haspopup="menu"]') || []), ...document.querySelectorAll(reported)])]
       .filter(node => node.matches('button,[role="button"]') && !node.closest(`${OWN_SURFACES},[data-testid^="conversation-turn"],[data-message-author-role],.markdown,[contenteditable],[hidden],[aria-hidden="true"],[inert]`) && node.getClientRects().length > 0 &&
@@ -3680,7 +3711,31 @@
       if (!value) node?.removeAttribute(attribute);
       else if (node.getAttribute(attribute) !== value) node.setAttribute(attribute, value);
     }
-    return { picker: state, selection: selected ? { model: selected.id, reasoningEffort: selected.effort,
+    // Paid accounts always take precedence. Only when no paid picker or selection
+    // exists on this composer do we inspect the Free inline Think toggle.
+    let freeThink = null;
+    if (!state && !provenTrigger && !selected) {
+      try { freeThink = readFreeThinkSnapshot(form); } catch { freeThink = null; }
+    }
+    for (const stale of document.querySelectorAll('[data-clf-free-think-route]')) {
+      if (stale === freeThink?.node) continue;
+      for (const attribute of ['data-clf-free-think-route', 'data-clf-selected-model', 'data-clf-selected-effort', 'data-clf-selected-route', 'data-clf-selected-surface'])
+        stale.removeAttribute(attribute);
+    }
+    if (freeThink) {
+      const model = freeThink.thinking ? 'chatgpt-free-think' : 'chatgpt-free-no-think';
+      if (freeThink.node.getAttribute('data-clf-free-think-route') !== location.pathname) freeThink.node.setAttribute('data-clf-free-think-route', location.pathname);
+      if (freeThink.node.getAttribute('data-clf-selected-model') !== model) freeThink.node.setAttribute('data-clf-selected-model', model);
+      if (freeThink.node.getAttribute('data-clf-selected-route') !== location.pathname) freeThink.node.setAttribute('data-clf-selected-route', location.pathname);
+      freeThink.node.removeAttribute('data-clf-selected-effort');
+      freeThink.node.removeAttribute('data-clf-selected-surface');
+      return {
+        picker: null,
+        freeThink: { thinking: freeThink.thinking, thinkAvailable: freeThink.thinkAvailable },
+        selection: { model, reasoningEffort: null }
+      };
+    }
+    return { picker: state, freeThink: null, selection: selected ? { model: selected.id, reasoningEffort: selected.effort,
       ...(nativeSurface ? { modelSurface: nativeSurface } : {}) } : null };
   }
   /** Shell execution ids are provider identities, not localized presentation. */
@@ -3984,7 +4039,7 @@
     if (data.source === 'clf-picker-ask') {
       let snapshot = null;
       try { snapshot = pickerSnapshot(); } catch { /* Unknown provider shape fails closed. */ }
-      post({ source: 'clf-picker-reply', nonce, v: 1, picker: snapshot?.picker ?? null, selection: snapshot?.selection ?? null }, location.origin);
+      post({ source: 'clf-picker-reply', nonce, v: 1, picker: snapshot?.picker ?? null, selection: snapshot?.selection ?? null, freeThink: snapshot?.freeThink ?? null }, location.origin);
       return;
     }
     try {

@@ -296,6 +296,7 @@ const api = {
   installUpdate: (version: string, mode: 'when-idle' | 'now' = 'when-idle') => call<'waiting' | 'restarting'>('update:install', { version, mode }),
   updateWork: (offset = 0) => call<import('../shared/update-work.js').UpdateWorkSnapshot>('update:work', { offset }),
   stopUpdateProcess: (processId: number, incarnation: number) => call<boolean>('update:stop-process', { processId, incarnation }),
+  dismissUpdateProcess: (processId: number, incarnation: number) => call<boolean>('update:dismiss-process', { processId, incarnation }),
   inspectTerminalOutput: (processId: number, incarnation: number) => call<{ text: string; retainedBytes: number; previewBytes: number } | null>('update:inspect-output', { processId, incarnation }),
   exportTerminalOutput: (processId: number, incarnation: number) => call<boolean>('update:export-output', { processId, incarnation }),
   discardTerminalOutput: (processId: number, incarnation: number) => call<boolean>('update:discard-output', { processId, incarnation }),
@@ -459,6 +460,8 @@ const api = {
   runningProcesses: (sessionId: string) => call<RunningExecProcess[]>('sessions:runningProcesses', { sessionId }),
   stopProcess: (sessionId: string, processId: number, incarnation: number) =>
     call<boolean>('sessions:stopProcess', { sessionId, processId, incarnation }),
+  dismissProcess: (sessionId: string, processId: number, incarnation: number) =>
+    call<boolean>('sessions:dismissProcess', { sessionId, processId, incarnation }),
   onBackgroundProcessesChanged: (listener: () => void): (() => void) => {
     const wrapped = (): void => listener();
     ipcRenderer.on('sessions:backgroundExecChanged', wrapped);

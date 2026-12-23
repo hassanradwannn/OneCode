@@ -42,7 +42,8 @@ export async function updateWorkDetails(quarantineOffset = 0): Promise<import('.
     const owner = session?.title || (principal?.startsWith('request:') ? 'Awaiting exact chat attribution' : 'Unattributed local command');
     const command = redact(process.command.replace(/\s+/g, ' ')).slice(0, 400);
     processes.push({ processId: process.processId, incarnation: process.incarnation, ...('pid' in process ? { pid: process.pid } : {}),
-      startedAt: process.startedAt, owner, command, detachedWsl: process.detachedWsl, terminationState: process.terminationState });
+      startedAt: process.startedAt, owner, command, detachedWsl: process.detachedWsl, terminationState: process.terminationState,
+      ...('dismissable' in process && process.dismissable ? { dismissable: process.dismissable } : {}) });
   }
   const inventory = ownership.terminalExecInventory();
   const quarantined = ownership.listQuarantinedExecResults();

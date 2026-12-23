@@ -1711,7 +1711,7 @@ export class UnifiedExecProcessManager {
       }));
     const activeIds = new Set(active.map(row => row.processId));
     const launching = [...this.liveOperations.values()]
-      .filter(operation => !activeIds.has(operation.processId) && this.reservedProcessIds.has(operation.processId))
+      .filter(operation => !activeIds.has(operation.processId) && !this.processes.has(operation.processId) && this.reservedProcessIds.has(operation.processId))
       .map(operation => ({ processId: operation.processId, incarnation: operation.incarnation, command: operation.command,
         cwd: operation.cwd, tty: false, startedAt: operation.startedAt,
         ...(wslRows.has(operation.processId) ? { detachedWsl: true as const,
@@ -1738,8 +1738,32 @@ export class UnifiedExecProcessManager {
   wslCustodyRows(principal?: string): WslExecCustodyPublicRow[] {
     return (this.wslCustody?.list() ?? [])
       .filter(row => principal === undefined || row.ownerPrincipal === principal)
-      .map(({ processId, incarnation, command, startedAt, state }) => ({ processId, incarnation, command,
-        startedAt, detachedWsl: true, terminationState: this.wslNeedsRevalidation.has(processId) ? 'termination-unknown' : state }));
+      .map(({ processId, incarnation, command, startedAt, state, leaderExited, identities }) => {
+        const terminationState = this.wslNeedsRevalidation.has(processId) ? 'termination-unknown' : state;
+        const dismissable = leaderExited && identities.length === 0 &&
+          !this.processes.has(processId) && !this.liveOperations.has(processId) &&
+          terminationState !== 'pending';
+        return { processId, incarnation, command, startedAt, detachedWsl: true, terminationState,
+          ...(dismissable ? { dismissable: true as const } : {}) };
+      });
+  }
+
+  /** Trusted local desktop action: dismiss a stale WSL custody row only when the Windows leader
+   * already exited, zero tagged WSL PIDs were observed, and the row is no longer actively launching. */
+  async dismissUnverifiedWslCustody(processId: number, expectedIncarnation: number): Promise<boolean> {
+    if (this.processes.has(processId) || this.liveOperations.has(processId) || !this.wslCustody) return false;
+    const record = this.wslCustody.get(processId, expectedIncarnation);
+    if (!record || !record.leaderExited || record.identities.length > 0) return false;
+    const terminationState = this.wslNeedsRevalidation.has(processId) ? 'termination-unknown' : record.state;
+    if (terminationState === 'pending') return false;
+    await this.wslCustody.remove(processId, expectedIncarnation);
+    this.wslNeedsRevalidation.delete(processId);
+    this.wslLeaderExitUnconfirmed.delete(processId);
+    if (this.unconfirmedTerminationIncarnations.get(processId) === expectedIncarnation)
+      this.unconfirmedTerminationIncarnations.delete(processId);
+    this.releaseOwnerIfUnretained(processId);
+    this.notifyProcessChange();
+    return true;
   }
 
   wslCustodyOwner(processId: number): string | null {

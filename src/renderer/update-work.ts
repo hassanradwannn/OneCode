@@ -9,7 +9,7 @@ let reading = false;
 let again = false;
 let timer: number | null = null;
 const stopping = new Set<string>();
-const rows = new Map<string, { host: HTMLElement; owner: HTMLElement; command: HTMLElement; detail: HTMLElement; stop: HTMLButtonElement }>();
+const rows = new Map<string, { host: HTMLElement; owner: HTMLElement; command: HTMLElement; detail: HTMLElement; stop: HTMLButtonElement; dismiss?: HTMLButtonElement }>();
 const key = (row: UpdateWorkProcess) => `${row.processId}:${row.incarnation}`;
 let list: HTMLElement, status: HTMLElement, other: HTMLElement, retained: HTMLElement, output: HTMLElement;
 let retainedSignature = '';
@@ -40,6 +40,22 @@ function paint(snapshot: UpdateWorkSnapshot): void {
     ui(view.stop, 'textContent', () => stopping.has(id) ? t('Stopping…') : t('Stop'));
     ui(view.stop, 'aria-label', () => t('Stop background process') + ` #${row.processId}: ${row.command}`);
     view.stop.disabled = stopping.has(id);
+    const canDismiss = row.detachedWsl === true && row.dismissable === true && typeof window.api.dismissUpdateProcess === 'function';
+    if (canDismiss) {
+      if (!view.dismiss) {
+        const dismiss = el('button', 'btn btn-quiet') as HTMLButtonElement;
+        dismiss.type = 'button';
+        dismiss.onclick = () => void dismissProcess(row);
+        view.host.append(dismiss);
+        view.dismiss = dismiss;
+      }
+      ui(view.dismiss, 'textContent', () => t('Dismiss'));
+      ui(view.dismiss, 'aria-label', () => t('Dismiss unverified WSL check') + ` #${row.processId}: ${row.command}`);
+      view.dismiss.disabled = stopping.has(id);
+    } else if (view.dismiss) {
+      view.dismiss.remove();
+      delete view.dismiss;
+    }
   }
   for (const [id, view] of rows) if (!present.has(id)) { view.host.remove(); rows.delete(id); stopping.delete(id); }
   ui(status, 'textContent', () => snapshot.inventory?.wslStorageError
@@ -139,13 +155,28 @@ async function stopProcess(row: UpdateWorkProcess): Promise<void> {
   if (stopping.has(id)) return;
   stopping.add(id); revision++;
   const view = rows.get(id);
-  if (view) { view.stop.disabled = true; view.stop.textContent = t('Stopping…'); }
+  if (view) { view.stop.disabled = true; if (view.dismiss) view.dismiss.disabled = true; view.stop.textContent = t('Stopping…'); }
+  let notStopped = false;
   try {
     const reply = await window.api.stopUpdateProcess(row.processId, row.incarnation);
     if (!reply.ok) throw new Error(reply.error);
-    if (!reply.data) toast(t('Background process is no longer running'));
+    if (!reply.data) notStopped = true;
   } catch (error) { toast(error instanceof Error ? error.message : String(error)); }
-  finally { stopping.delete(id); revision++; void refresh(); }
+  finally { stopping.delete(id); revision++; await refresh(); }
+  if (notStopped) toast(rows.has(id) ? t('Could not verify WSL process termination') : t('Background process is no longer running'));
+}
+
+async function dismissProcess(row: UpdateWorkProcess): Promise<void> {
+  const id = key(row);
+  if (stopping.has(id) || typeof window.api.dismissUpdateProcess !== 'function') return;
+  stopping.add(id); revision++;
+  const view = rows.get(id);
+  if (view) { view.stop.disabled = true; if (view.dismiss) view.dismiss.disabled = true; }
+  try {
+    const reply = await window.api.dismissUpdateProcess(row.processId, row.incarnation);
+    if (!reply.ok) throw new Error(reply.error);
+  } catch (error) { toast(error instanceof Error ? error.message : String(error)); }
+  finally { stopping.delete(id); revision++; await refresh(); }
 }
 
 export function showUpdateWork(): void {

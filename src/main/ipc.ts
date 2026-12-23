@@ -103,7 +103,7 @@ import { bridgePortSelection } from './bridge-ports.js';
 import { clearAllGoalSwitches, draftTaskPlan, listGoalModels, MODEL_PAGE_SIZE, retireGoalDrafts, goalBackendFor, goalSwitchFor, setGoalSwitchNow, setGoalReplyActiveNow, setGoalObjectiveNow } from './goal.js';
 import { forgetExposedSurface } from './mcp/server.js';
 import { runningToolActivity } from './mcp/call-context.js';
-import { onBackgroundExecChange, runningExecProcesses, stopExecProcess } from './codex/ownership.js';
+import { dismissWslCustodyProcess, onBackgroundExecChange, runningExecProcesses, stopExecProcess } from './codex/ownership.js';
 import { keychainNoticeReady } from './keychain-notice.js';
 import { runDiagnostics } from './diagnostics.js';
 import { readRecentLog, renderDiagnosticsReport, saveDiagnosticsReport, systemFacts, memoryFacts } from './diagnostics-report.js';
@@ -1758,6 +1758,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { unifiedExecManager } = await import('./codex/manager.js');
     return unifiedExecManager.terminateProcess(processId, incarnation);
   }, getWindow);
+  handle('update:dismiss-process', async payload => {
+    const { processId, incarnation } = z.object({ processId: z.number().int().min(1000).max(Number.MAX_SAFE_INTEGER),
+      incarnation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(payload);
+    const { dismissWslCustodyProcessFromTrustedDesktop } = await import('./codex/ownership.js');
+    return dismissWslCustodyProcessFromTrustedDesktop(processId, incarnation);
+  }, getWindow);
   handle('update:cancel-install', async () => cancelUpdateInstall(), getWindow);
   const retainedTerminal = z.object({ processId: z.number().int().min(1000).max(Number.MAX_SAFE_INTEGER), incarnation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
   handle('update:inspect-output', async payload => {
@@ -2073,6 +2079,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       incarnation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
     }).parse(payload);
     return stopExecProcess(sessionId, processId, incarnation);
+  });
+  handle('sessions:dismissProcess', async (payload) => {
+    const { sessionId, processId, incarnation } = z.object({
+      sessionId: z.string().min(8).max(64).regex(/^[0-9a-z-]+$/i),
+      processId: z.number().int().min(1_000).max(Number.MAX_SAFE_INTEGER),
+      incarnation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
+    }).parse(payload);
+    return dismissWslCustodyProcess(sessionId, processId, incarnation);
   });
   // The window armed its Keychain notice; the first Keychain read may start.
   handle('keychain:noticeReady', async () => keychainNoticeReady());

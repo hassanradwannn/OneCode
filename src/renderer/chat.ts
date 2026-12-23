@@ -5173,13 +5173,26 @@ function sortedBackgroundProcesses(): RunningExecProcess[] {
     : [];
 }
 
+function isUnverifiedWslRow(row: RunningExecProcess): boolean {
+  return row.detachedWsl === true && row.terminationState === 'termination-unknown';
+}
+
 function paintBackgroundProcessTimes(): void {
   const rows = sortedBackgroundProcesses();
   if (!selectedId || !rows.length) return;
   const first = rows[0]!;
   const host = $('backgroundExecStatus');
-  ui(host.querySelector<HTMLElement>('.background-exec-time')!, 'textContent', () => t('Running for {0}', [backgroundElapsed(first.startedAt)]));
+  ui(host.querySelector<HTMLElement>('.background-exec-time')!, 'textContent', () =>
+    isUnverifiedWslRow(first) ? t('WSL unavailable') : t('Running for {0}', [backgroundElapsed(first.startedAt)]));
+  const byKey = new Map(rows.map(row => [backgroundProcessKey(row), row]));
   $('backgroundExecList').querySelectorAll<HTMLElement>('.background-exec-process-time').forEach(time => {
+    const item = time.closest<HTMLElement>('.background-exec-process');
+    const key = item ? `${item.dataset.processId}:${item.dataset.incarnation}` : '';
+    const row = byKey.get(key);
+    if (row && isUnverifiedWslRow(row)) {
+      ui(time, 'textContent', () => t('WSL unavailable'));
+      return;
+    }
     const startedAt = Number(time.dataset.startedAt);
     if (Number.isFinite(startedAt)) ui(time, 'textContent', () => t('Running for {0}', [backgroundElapsed(startedAt)]));
   });
@@ -5188,10 +5201,14 @@ function paintBackgroundProcessTimes(): void {
 async function stopBackgroundProcess(row: RunningExecProcess, restoreFocus: boolean): Promise<void> {
   if (!selectedId || backgroundProcessStopping !== null) return;
   const session = selectedId;
+  const key = backgroundProcessKey(row);
   if (restoreFocus) backgroundProcessFocusAfterRefresh = { session, selection: selectionGeneration };
-  backgroundProcessStopping = backgroundProcessKey(row);
+  backgroundProcessStopping = key;
   paintBackgroundProcessStops();
-  const reply = await api.stopProcess(session, row.processId, row.incarnation);
+  const dismiss = row.detachedWsl === true && row.dismissable === true && typeof api.dismissProcess === 'function';
+  const reply = dismiss
+    ? await api.dismissProcess(session, row.processId, row.incarnation)
+    : await api.stopProcess(session, row.processId, row.incarnation);
   if (session !== selectedId) {
     if (backgroundProcessFocusAfterRefresh?.session === session) backgroundProcessFocusAfterRefresh = null;
     return;
@@ -5199,23 +5216,26 @@ async function stopBackgroundProcess(row: RunningExecProcess, restoreFocus: bool
   backgroundProcessStopping = null;
   paintBackgroundProcessStops();
   if (!reply.ok || !reply.data) {
-    toast(reply.ok ? t('Background process is no longer running') : reply.error);
-    refreshBackgroundProcesses();
+    const latest = await refreshBackgroundProcesses();
+    const stillPresent = latest.some(item => backgroundProcessKey(item) === key);
+    toast(!reply.ok ? reply.error : stillPresent ? t('Could not verify WSL process termination') : t('Background process is no longer running'));
     return;
   }
-  refreshBackgroundProcesses();
+  void refreshBackgroundProcesses();
 }
 
 function backgroundProcessStopLabel(row: RunningExecProcess): string {
   const command = backgroundCommand(row.command);
-  return t('Stop background process') + ': #' + row.processId + (command ? ' ' + command : '');
+  const dismiss = row.detachedWsl === true && row.dismissable === true && typeof api.dismissProcess === 'function';
+  return (dismiss ? t('Dismiss unverified WSL check') : t('Stop background process')) + ': #' + row.processId + (command ? ' ' + command : '');
 }
 
 function configureBackgroundProcessStop(stop: HTMLButtonElement, row: RunningExecProcess): void {
-  ui(stop, 'title', () => t('Stop background process'));
+  const dismiss = row.detachedWsl === true && row.dismissable === true && typeof api.dismissProcess === 'function';
+  ui(stop, 'title', () => dismiss ? t('Dismiss unverified WSL check') : t('Stop background process'));
   ui(stop, 'aria-label', () => backgroundProcessStopLabel(row));
   const label = stop.querySelector<HTMLElement>('span');
-  if (label) ui(label, 'textContent', () => t('Stop'));
+  if (label) ui(label, 'textContent', () => dismiss ? t('Dismiss') : t('Stop'));
   stop.disabled = backgroundProcessStopping !== null;
   stop.onclick = event => {
     event.stopPropagation();
@@ -5257,14 +5277,17 @@ function paintBackgroundProcesses(): void {
   if (!multiple) expandedBackgroundProcessSessions.delete(selectedId);
   const expanded = multiple && expandedBackgroundProcessSessions.has(selectedId);
   const command = backgroundCommand(first.command) || '#' + first.processId;
+  const allUnverifiedWsl = rows.every(isUnverifiedWslRow);
   ui(host.querySelector<HTMLElement>('.queue-label')!, 'textContent', () => rows.length === 1
-    ? t('Background process running · {0}', [command])
-    : t('{0} background processes running', [rows.length]));
+    ? (isUnverifiedWslRow(first) ? t('WSL check unverified · {0}', [command]) : t('Background process running · {0}', [command]))
+    : (allUnverifiedWsl ? t('{0} unverified WSL checks', [rows.length]) : t('{0} background processes running', [rows.length])));
   // Native title tooltips reset while hovered when their text changes. Keep this attribute
   // lifecycle-stable; the visible elapsed labels still tick once per second.
   host.title = rows.map(row => '#' + row.processId + ' ' + backgroundCommand(row.command)).join('\n');
   liveStatus.hidden = !multiple;
-  liveStatus.textContent = multiple ? t('{0} background processes running', [rows.length]) : '';
+  liveStatus.textContent = multiple
+    ? (allUnverifiedWsl ? t('{0} unverified WSL checks', [rows.length]) : t('{0} background processes running', [rows.length]))
+    : '';
   const stop = host.querySelector<HTMLButtonElement>('.background-exec-stop')!;
   stop.hidden = multiple;
   configureBackgroundProcessStop(stop, first);
@@ -5325,10 +5348,10 @@ function paintBackgroundProcesses(): void {
   }
   host.hidden = false;
   paintBackgroundProcessTimes();
-  syncBackgroundProcessClock(true);
+  syncBackgroundProcessClock(!allUnverifiedWsl);
 }
 
-function refreshBackgroundProcesses(): void {
+function refreshBackgroundProcesses(): Promise<RunningExecProcess[]> {
   const session = selectedId;
   const request = ++backgroundProcessesRequest;
   if (!session) {
@@ -5336,10 +5359,10 @@ function refreshBackgroundProcesses(): void {
     backgroundProcessesFor = null;
     backgroundProcessStopping = null;
     paintBackgroundProcesses();
-    return;
+    return Promise.resolve([]);
   }
-  void api.runningProcesses(session).then(reply => {
-    if (request !== backgroundProcessesRequest || session !== selectedId) return;
+  return api.runningProcesses(session).then(reply => {
+    if (request !== backgroundProcessesRequest || session !== selectedId) return sortedBackgroundProcesses();
     // Older preloads and isolated UI fixtures may not implement this new read yet. Treat a
     // successful-but-non-array payload as no projection instead of throwing from presentation.
     backgroundProcesses = reply.ok && Array.isArray(reply.data) ? reply.data : [];
@@ -5355,6 +5378,7 @@ function refreshBackgroundProcesses(): void {
         else if (rows.length === 1) $('backgroundExecStatus').querySelector<HTMLButtonElement>('.background-exec-stop')?.focus();
       }
     }
+    return sortedBackgroundProcesses();
   });
 }
 /**

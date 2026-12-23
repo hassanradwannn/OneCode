@@ -368,15 +368,15 @@ export function runningExecProcesses(sessionId: string): RunningExecProcess[] {
   const detached = unifiedExecManager.wslCustodyRows()
     .filter(row => owned.has(row.processId))
     .filter(row => !activeIds.has(row.processId))
-    .map(({ processId, incarnation, command, startedAt, detachedWsl, terminationState }) => ({ processId, incarnation,
-      command, startedAt, tty: false, detachedWsl, terminationState }));
+    .map(({ processId, incarnation, command, startedAt, detachedWsl, terminationState, dismissable }) => ({ processId, incarnation,
+      command, startedAt, tty: false, detachedWsl, terminationState, ...(dismissable ? { dismissable } : {}) }));
   return [...active, ...detached].sort((left, right) => left.processId - right.processId);
 }
 
 /** Trusted desktop inventory for durable WSL-only rows whose Windows leader has exited. */
 export function trustedWslExecProcesses(): RunningExecProcess[] {
-  return unifiedExecManager.wslCustodyRows().map(({ processId, incarnation, command, startedAt, detachedWsl, terminationState }) => ({
-    processId, incarnation, command, startedAt, tty: false, detachedWsl, terminationState
+  return unifiedExecManager.wslCustodyRows().map(({ processId, incarnation, command, startedAt, detachedWsl, terminationState, dismissable }) => ({
+    processId, incarnation, command, startedAt, tty: false, detachedWsl, terminationState, ...(dismissable ? { dismissable } : {})
   }));
 }
 
@@ -408,6 +408,17 @@ export async function stopExecProcess(sessionId: string, processId: number, inca
 /** Main-process action for the trusted local desktop inventory; never expose through model tools. */
 export async function stopExecProcessFromTrustedDesktop(processId: number, incarnation: number): Promise<boolean> {
   return unifiedExecManager.terminateProcess(processId, incarnation);
+}
+
+/** Trusted desktop action: dismiss an unverified WSL custody row belonging to this session. */
+export async function dismissWslCustodyProcess(sessionId: string, processId: number, incarnation: number): Promise<boolean> {
+  if (!processIdsOwnedBy(sessionId).has(processId)) return false;
+  return unifiedExecManager.dismissUnverifiedWslCustody(processId, incarnation);
+}
+
+/** Trusted desktop action: dismiss an unverified WSL custody row from the Background Work dialog. */
+export async function dismissWslCustodyProcessFromTrustedDesktop(processId: number, incarnation: number): Promise<boolean> {
+  return unifiedExecManager.dismissUnverifiedWslCustody(processId, incarnation);
 }
 
 export interface OwnedExecStopOutcome {

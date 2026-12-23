@@ -154,6 +154,12 @@ function paintComposerContext(): void {
       catalog.preferredModel ? '' : ordinaryDefaults.reasoningEffort);
     return;
   }
+  if (!composerContext && activeProvider === 'chatgpt' && !ordinaryDefaults.model && catalog.models.length &&
+      catalog.models.every(item => item.id === 'chatgpt-free-no-think' || item.id === 'chatgpt-free-think') &&
+      !observedModel((document.getElementById('composerModel') as HTMLSelectElement | null)?.value ?? '')) {
+    paintPair('composerModel', 'composerReasoning', '', '');
+    return;
+  }
   if (!composerContext || composerContext.edited) {
     if (activeProvider === 'ollama' && composerContext?.localModel)
       paintPair('composerModel', 'composerReasoning', composerContext.localModel, composerContext.localEffort ?? '');
@@ -420,6 +426,19 @@ function choicesSignature(choices: ReturnType<typeof composerModels>): string {
     $<HTMLSelectElement>('composerReasoning').value, automaticApplies()]);
 }
 
+/** Whether the currently selected model has a reasoning slider/switch to show above the list. */
+function hasActiveReasoningControl(): boolean {
+  if (automaticApplies()) return false;
+  const selected = $<HTMLSelectElement>('composerModel').value;
+  const effort = $<HTMLSelectElement>('composerReasoning').value;
+  const choice = observedModel(selected);
+  if (!choice) return false;
+  const control = nativeReasoningControl(choice, activeProvider);
+  if (!control) return false;
+  if (control.kind === 'toggle') return true;
+  return choice.efforts.length > 1 || (!!effort && !choice.efforts.includes(effort as ReasoningEffort));
+}
+
 function paintComposerChoices(): void {
   const models = document.getElementById('composerModelChoices');
   const modelOptions = document.getElementById('composerModelOptions');
@@ -429,7 +448,16 @@ function paintComposerChoices(): void {
   const effort = $<HTMLSelectElement>('composerReasoning');
   const choices = composerModels();
   const signature = choicesSignature(choices);
-  if (models.dataset.signature === signature) return;
+  const modelMenu = document.getElementById('modelMenu') as HTMLDetailsElement | null;
+  const toggle = document.getElementById('composerModelToggle') as HTMLButtonElement | null;
+  const syncDirectChoices = (): void => {
+    if (modelMenu?.open && choices.length && !hasActiveReasoningControl()) {
+      toggle?.setAttribute('aria-expanded', 'true');
+      models.hidden = false;
+      models.inert = false;
+    }
+  };
+  if (models.dataset.signature === signature) { syncDirectChoices(); return; }
   models.dataset.signature = signature;
   const supported = choices.find(choice => choice.id === selected.value)?.efforts ?? [];
   paintEffortShortcut(supported);
@@ -438,7 +466,6 @@ function paintComposerChoices(): void {
   powers.hidden = false;
   const title = document.getElementById('composerPowerTitle');
   const subtitle = document.getElementById('composerPowerModel');
-  const toggle = document.getElementById('composerModelToggle') as HTMLButtonElement | null;
   if (toggle) toggle.disabled = !choices.length;
   if (!choices.length) {
     if (toggle) toggle.setAttribute('aria-expanded', 'false');
@@ -461,6 +488,11 @@ function paintComposerChoices(): void {
     powers.append(use);
     return;
   }
+  const closeMenuAfterDirectChoice = (focused: boolean): void => {
+    if (!modelMenu?.open) return;
+    modelMenu.open = false;
+    if (focused) modelMenu.querySelector<HTMLElement>('summary')?.focus();
+  };
   if (activeProvider !== 'ollama') {
     // Automatic sits first in the list, as a deliberate choice that switches nothing.
     const button = el('button', 'model-choice') as HTMLButtonElement;
@@ -470,10 +502,9 @@ function paintComposerChoices(): void {
     button.append(el('span', '', currentModelLabel), icon('i-check'));
     button.addEventListener('click', event => {
       event.stopPropagation();
-      if (composerContext?.automatic) return;
       const focused = document.activeElement === button;
-      chooseAutomatic();
-      if (focused) models.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+      if (!composerContext?.automatic) chooseAutomatic();
+      closeMenuAfterDirectChoice(focused);
     });
     modelOptions.append(button);
   }
@@ -491,18 +522,22 @@ function paintComposerChoices(): void {
       // Repainting the choices detaches this button before the document listener.
       // Keep the model menu open without giving it a second selection authority.
       event.stopPropagation();
+      const focused = document.activeElement === button;
+      const directChoice = !nativeReasoningControl(native, activeProvider) && !needsReasoningInspection(native, activeProvider);
       if (selected.value === choice.id) {
         rememberComposerModel(choice.id); paintStatus();
         if (needsReasoningInspection(native, activeProvider)) void requestModelEfforts(activeProvider, choice.id);
+        else if (directChoice) closeMenuAfterDirectChoice(focused);
         return;
       }
-      const focused = document.activeElement === button;
       selected.value = choice.id;
       selected.dispatchEvent(new window.Event('change', { bubbles: true }));
-      if (focused) models.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+      if (directChoice) closeMenuAfterDirectChoice(focused);
+      else if (focused) models.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
     });
     modelOptions.append(button);
   }
+  syncDirectChoices();
   const current = supported.findIndex(power => power === effort.value);
   if (automaticApplies()) {
     powers.hidden = true;
@@ -521,7 +556,7 @@ function paintComposerChoices(): void {
     if (title) ui(title, 'textContent', () => t('Local models'));
     return;
   }
-  if (!control && choice && activeProvider === 'claude') {
+  if (!control && choice && (activeProvider === 'claude' || !effort.value)) {
     powers.hidden = true;
     if (title) ui(title, 'textContent', () => t('Model'));
     return;
@@ -913,7 +948,14 @@ export function initChatModels(onPaint?: () => void): void {
   });
   modelMenu?.addEventListener('toggle', () => {
     if (!modelMenu.open) closeModelChoices();
-    else if (chatModelsNeedRefresh(catalog)) void discoverModels();
+    else {
+      if (modelChoices && composerModels().length && !hasActiveReasoningControl()) {
+        modelToggle?.setAttribute('aria-expanded', 'true');
+        modelChoices.hidden = false;
+        modelChoices.inert = false;
+      }
+      if (chatModelsNeedRefresh(catalog)) void discoverModels();
+    }
   });
   for (const [modelId, effortId, allowEmpty] of pairs) {
     document.getElementById(modelId)?.addEventListener('change', () => {

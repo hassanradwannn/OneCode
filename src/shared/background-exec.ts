@@ -10,4 +10,6 @@ export interface RunningExecProcess {
   detachedWsl?: true;
   /** Custody state for tagged WSL processes; unknown means termination could not be verified. */
   terminationState?: 'pending' | 'tagged' | 'termination-unknown';
+  /** Trusted desktop hint: Windows leader exited and no tagged WSL PIDs were found, only WSL scan failed. */
+  dismissable?: true;
 }

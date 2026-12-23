@@ -3303,41 +3303,65 @@ var CLF_DOM = (() => {
   }
 
   const normalizeModelLabel = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}.]/gu, '');
+  const FREE_NO_THINK_MODEL = 'chatgpt-free-no-think';
+  const FREE_THINK_MODEL = 'chatgpt-free-think';
+  const isFreeThinkModel = value => value === FREE_NO_THINK_MODEL || value === FREE_THINK_MODEL;
   /** One bounded read through the existing MAIN-world helper; no provider API or setters. */
   const validModelId = value => typeof value === 'string' && /^[a-zA-Z0-9._-]{1,80}$/.test(value);
   const validModelEffort = value => ['none','minimal','low','medium','high','xhigh','max','ultra','pro'].includes(value);
   const validModelSurface = value => value === undefined || value === 'chat' || value === 'work';
-  function readPickerState(selectionOnly = false) {
+  function validatePickerPayload(state) {
+    const groupId = value => typeof value === 'string' && value.length <= 80 && /^[\p{L}\p{N}._ -]+$/u.test(value) && value.trim() === value && value.trim();
+    const valid = state && typeof state.version === 'string' && Number.isInteger(state.currentBucket) &&
+      validModelSurface(state.nativeSurface) &&
+      Array.isArray(state.versions) && state.versions.length > 0 && state.versions.length <= 20 &&
+      state.versions.every(v => groupId(v.id) && typeof v.label === 'string' && v.label.length > 0 && v.label.length <= 80) &&
+      Array.isArray(state.choices) && state.choices.length > 0 && state.choices.length <= 12 &&
+      state.choices.every(c => Number.isInteger(c.bucket) && validModelId(c.id) && typeof c.label === 'string' && c.label.length > 0 && c.label.length <= 80 &&
+        groupId(c.familyId) && typeof c.familyLabel === 'string' && c.familyLabel.length > 0 && c.familyLabel.length <= 80 &&
+        validModelEffort(c.effort) && typeof c.available === 'boolean') &&
+      new Set(state.versions.map(v => v.id)).size === state.versions.length && new Set(state.choices.map(c => c.bucket)).size === state.choices.length &&
+      state.versions.some(v => v.id === state.version) && state.choices.some(c => c.bucket === state.currentBucket);
+    return valid ? state : null;
+  }
+  function validateFreeThinkPayload(value) {
+    return value && typeof value === 'object' && typeof value.thinking === 'boolean' && typeof value.thinkAvailable === 'boolean'
+      ? { thinking: value.thinking, thinkAvailable: value.thinkAvailable } : null;
+  }
+  function validateSelectionPayload(selection) {
+    if (!selection || !validModelId(selection.model) || !validModelSurface(selection.modelSurface)) return null;
+    if (isFreeThinkModel(selection.model) && (selection.reasoningEffort === null || selection.reasoningEffort === undefined))
+      return { model: selection.model, reasoningEffort: null };
+    return validModelEffort(selection.reasoningEffort) ? selection : null;
+  }
+  function readPickerReply() {
     return new Promise(resolve => {
       const nonce = crypto.randomUUID();
       const finish = value => { clearTimeout(timer); window.removeEventListener('message', receive); resolve(value); };
       const receive = event => {
         const data = event.data;
         if (event.source !== window || event.origin !== location.origin || data?.source !== 'clf-picker-reply' || data.nonce !== nonce || data.v !== 1) return;
-        if (selectionOnly) {
-          const selection = data.selection;
-          finish(selection && validModelId(selection.model) && validModelEffort(selection.reasoningEffort) &&
-            validModelSurface(selection.modelSurface) ? selection : null);
-          return;
-        }
-        const state = data.picker;
-        const groupId = value => typeof value === 'string' && value.length <= 80 && /^[\p{L}\p{N}._ -]+$/u.test(value) && value.trim() === value && value.trim();
-        const valid = state && typeof state.version === 'string' && Number.isInteger(state.currentBucket) &&
-          validModelSurface(state.nativeSurface) &&
-          Array.isArray(state.versions) && state.versions.length > 0 && state.versions.length <= 20 &&
-          state.versions.every(v => groupId(v.id) && typeof v.label === 'string' && v.label.length > 0 && v.label.length <= 80) &&
-          Array.isArray(state.choices) && state.choices.length > 0 && state.choices.length <= 12 &&
-          state.choices.every(c => Number.isInteger(c.bucket) && validModelId(c.id) && typeof c.label === 'string' && c.label.length > 0 && c.label.length <= 80 &&
-            groupId(c.familyId) && typeof c.familyLabel === 'string' && c.familyLabel.length > 0 && c.familyLabel.length <= 80 &&
-            validModelEffort(c.effort) && typeof c.available === 'boolean') &&
-          new Set(state.versions.map(v => v.id)).size === state.versions.length && new Set(state.choices.map(c => c.bucket)).size === state.choices.length &&
-          state.versions.some(v => v.id === state.version) && state.choices.some(c => c.bucket === state.currentBucket);
-        finish(valid ? state : null);
+        finish({
+          picker: validatePickerPayload(data.picker),
+          freeThink: validateFreeThinkPayload(data.freeThink),
+          selection: validateSelectionPayload(data.selection)
+        });
       };
-      const timer = setTimeout(() => finish(null), 1500);
+      const timer = setTimeout(() => finish({ picker: null, freeThink: null, selection: null }), 1500);
       window.addEventListener('message', receive);
       window.postMessage({ source: 'clf-picker-ask', nonce, apps: connectorNames(), appIds: connectorApps() }, location.origin);
     });
+  }
+  async function readPickerState(selectionOnly = false) {
+    const reply = await readPickerReply();
+    return selectionOnly ? reply.selection : reply.picker;
+  }
+  /** Free ChatGPT composer Think toggle, proven by MAIN-world Fiber inspection. */
+  function freeThinkControl() {
+    const candidates = [...(composer()?.closest('form')?.querySelectorAll('[data-composer-model-picker] button[aria-pressed]') || [])]
+      .filter(node => !node.closest(`${OWN_SURFACES},[data-testid^="conversation-turn"],[data-message-author-role],.markdown,[contenteditable],[hidden],[aria-hidden="true"],[inert]`) &&
+        node.getClientRects().length > 0 && node.getAttribute('data-clf-free-think-route') === location.pathname);
+    return candidates.length === 1 ? candidates[0] : null;
   }
   /** UI only transports a requested selection. Provider state proves identity and availability. */
   function modelPickerTrigger() {
@@ -3607,10 +3631,11 @@ var CLF_DOM = (() => {
   // The current native picker or closed trigger carries the MAIN-world snapshot.
   // The route stamp prevents a retained composer from lending another chat proof.
   function visibleModelSelection() {
-    const node = activeModelPickerPanel() || modelPickerTrigger();
+    const node = activeModelPickerPanel() || modelPickerTrigger() || freeThinkControl();
     if (node?.getAttribute('data-clf-selected-route') !== location.pathname) return null;
     const model = node?.getAttribute('data-clf-selected-model'), reasoningEffort = node?.getAttribute('data-clf-selected-effort');
     const modelSurface = node?.getAttribute('data-clf-selected-surface');
+    if (isFreeThinkModel(model) && !reasoningEffort && node === freeThinkControl()) return { model };
     return validModelId(model) && validModelEffort(reasoningEffort)
       ? { model, reasoningEffort, ...(modelSurface === 'chat' || modelSurface === 'work' ? { modelSurface } : {}) } : null;
   }
@@ -3634,7 +3659,7 @@ var CLF_DOM = (() => {
         if (!current()) return null;
         if (!selection) reason = 'closed-selection-unreadable';
         else if (selection.model !== expected.model && selection.model !== expected.familyAlias) reason = 'closed-model-mismatch';
-        else if (selection.reasoningEffort !== expected.reasoningEffort) reason = 'closed-effort-mismatch';
+        else if ((selection.reasoningEffort ?? null) !== (expected.reasoningEffort ?? null)) reason = 'closed-effort-mismatch';
         else if (expected.modelSurface && selection.modelSurface !== expected.modelSurface &&
             !(allowUnifiedSurface && !selection.modelSurface)) reason = 'closed-surface-mismatch';
         else if (!closed()) reason = 'picker-not-closed';
@@ -3654,7 +3679,8 @@ var CLF_DOM = (() => {
    */
   async function modelPickerReadable() {
     if ([...document.querySelectorAll('[role="radio"][data-tpp-toggle-value]')].some(node => !node.closest(OWN_SURFACES) && node.getClientRects().length > 0)) return true;
-    return Boolean(await readPickerState());
+    const reply = await readPickerReply();
+    return Boolean(reply.picker || reply.freeThink);
   }
   /** Preserve the native Chat/Work choice. The caller owns one idle document;
    * a Work picker must prove its evaluated owner on that exact composer. */
@@ -3741,7 +3767,93 @@ var CLF_DOM = (() => {
       result.set(choice.familyId, entry);
     }
   }
+  function freeThinkChoices(freeThink) {
+    return [
+      { id: FREE_NO_THINK_MODEL, label: 'No Think', efforts: [] },
+      ...(freeThink.thinkAvailable ? [{ id: FREE_THINK_MODEL, label: 'Think', efforts: [] }] : [])
+    ];
+  }
+  function waitForPickerOrFreeThink(stillCurrent = () => true, timeout = 15000) {
+    const shown = node => node && !node.closest('[hidden],[aria-hidden="true"],[inert]') && node.getClientRects().length > 0;
+    return new Promise(resolve => {
+      let reading = false, dirty = false, done = false, scheduled = null;
+      const finish = value => { if (done) return; done = true; observer.disconnect(); clearTimeout(timer); if (scheduled !== null) clearTimeout(scheduled); resolve(value); };
+      const schedule = () => { if (done || scheduled !== null) return; scheduled = setTimeout(() => { scheduled = null; void check(); }, 0); };
+      const check = async () => {
+        if (done) return;
+        if (!stillCurrent()) return finish(null);
+        if (reading) { dirty = true; return; }
+        reading = true;
+        try {
+          const reply = await readPickerReply();
+          if (!stillCurrent()) return finish(null);
+          const trigger = modelPickerTrigger();
+          if (reply.picker || (shown(trigger) && !trigger.disabled && trigger.getAttribute('aria-disabled') !== 'true')) return finish({ kind: 'paid', reply });
+          if (reply.freeThink && freeThinkControl()) return finish({ kind: 'free', reply });
+        } catch { finish(null); }
+        finally { reading = false; if (dirty && !done) { dirty = false; schedule(); } }
+      };
+      const observer = new MutationObserver(() => { if (reading) dirty = true; else schedule(); });
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+      const timer = setTimeout(() => finish(null), timeout);
+      void check();
+    });
+  }
+  async function selectFreeThinkSettings(freeThink, model, effort, stillCurrent, refused, { exactEffort = false, onConfirmed } = {}) {
+    let wantedThinking = null;
+    if (model === FREE_THINK_MODEL) wantedThinking = true;
+    else if (model === FREE_NO_THINK_MODEL) wantedThinking = false;
+    else if (!model && effort) wantedThinking = effort !== 'none';
+    else return refused('model-unavailable');
+    if (wantedThinking && !freeThink.thinkAvailable) return refused('model-unavailable');
+    const wantedModel = wantedThinking ? FREE_THINK_MODEL : FREE_NO_THINK_MODEL;
+    if (freeThink.thinking === wantedThinking) {
+      if (exactEffort || onConfirmed) {
+        const live = await confirmModelSelection(stillCurrent, { model: wantedModel, reasoningEffort: null });
+        if (!live) return refused('selection-unconfirmed');
+        onConfirmed?.(live);
+      }
+      return stillCurrent();
+    }
+    const button = freeThinkControl();
+    if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true' || !stillCurrent()) return refused('picker-unavailable');
+    button.click();
+    const confirmed = await new Promise(resolve => {
+      let reading = false, dirty = false, done = false, scheduled = null;
+      const finish = value => { if (done) return; done = true; observer.disconnect(); clearTimeout(timer); if (scheduled !== null) clearTimeout(scheduled); resolve(value); };
+      const schedule = () => { if (done || scheduled !== null) return; scheduled = setTimeout(() => { scheduled = null; void check(); }, 0); };
+      const check = async () => {
+        if (done) return;
+        if (!stillCurrent()) return finish(null);
+        if (reading) { dirty = true; return; }
+        reading = true;
+        try {
+          const next = await readPickerReply();
+          const currentBtn = freeThinkControl();
+          if (stillCurrent() && next.freeThink?.thinking === wantedThinking && currentBtn?.getAttribute('aria-pressed') === String(wantedThinking))
+            return finish(next.selection ?? { model: wantedModel, reasoningEffort: null });
+        } catch { finish(null); }
+        finally { reading = false; if (dirty && !done) { dirty = false; schedule(); } }
+      };
+      const observer = new MutationObserver(() => { if (reading) dirty = true; else schedule(); });
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+      const timer = setTimeout(() => finish(null), 3000);
+      void check();
+    });
+    if (!confirmed || !stillCurrent()) return refused('selection-unconfirmed');
+    if (exactEffort || onConfirmed) {
+      const live = await confirmModelSelection(stillCurrent, { model: wantedModel, reasoningEffort: null });
+      if (!live) return refused('selection-changed-after-close');
+      onConfirmed?.(live);
+    }
+    return true;
+  }
   async function inspectModelSettings(stillCurrent = () => true, failure = () => {}) {
+    const initial = await waitForPickerOrFreeThink(stillCurrent);
+    if (!initial) { failure('picker_unavailable'); return null; }
+    if (initial.kind === 'free' && !initial.reply.picker && initial.reply.freeThink) {
+      return stillCurrent() ? freeThinkChoices(initial.reply.freeThink) : null;
+    }
     const ui = modelPickerAccess(stillCurrent), original = await ui.open();
     if (!original) { await ui.close(); failure('picker_unavailable'); return null; }
     const result = new Map();
@@ -3811,7 +3923,18 @@ var CLF_DOM = (() => {
     // its popup is not yet interactive. An exact available pair needs no menu
     // mutation. Caption-only passive selection is deliberately insufficient here.
     if (!await prepareChatModelSurface(stillCurrent, modelSurface) || !stillCurrent()) return refused('chat-surface-unconfirmed');
-    const observed = await readPickerState();
+    let initialReply = await readPickerReply();
+    if (!stillCurrent()) return refused('page-changed');
+    if (!initialReply.picker && !initialReply.freeThink && !modelPickerTrigger()) {
+      const hydrated = await waitForPickerOrFreeThink(stillCurrent);
+      if (!stillCurrent()) return refused('page-changed');
+      if (!hydrated) return refused('picker-unavailable');
+      initialReply = hydrated.reply;
+    }
+    if (!initialReply.picker && initialReply.freeThink) {
+      return selectFreeThinkSettings(initialReply.freeThink, model, effort, stillCurrent, refused, { exactEffort, onConfirmed });
+    }
+    const observed = initialReply.picker;
     const already = observed?.choices.find(choice => choice.bucket === observed.currentBucket);
     if (stillCurrent() && (!modelSurface || !observed?.nativeSurface || observed.nativeSurface === modelSurface) &&
         already?.available && (!model || already.id === model || already.familyId === model) && (!effort || already.effort === effort)) {

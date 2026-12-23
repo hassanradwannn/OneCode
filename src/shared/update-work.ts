@@ -7,6 +7,7 @@ export interface UpdateWorkProcess {
   command: string;
   detachedWsl?: true;
   terminationState?: 'pending' | 'tagged' | 'termination-unknown';
+  dismissable?: true;
 }
 
 /** Trusted desktop projection; never advertised through a model tool or Remote. */
