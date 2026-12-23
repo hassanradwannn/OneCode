@@ -37,6 +37,14 @@
   padding-inline-start: 1.6em;
 }
 
+.msg.rich li p:first-child {
+  margin-top: 0;
+}
+
+.msg.rich li p:last-child {
+  margin-bottom: 0;
+}
+
 .msg.rich blockquote {
   margin-inline-start: 0;
   padding-inline-start: 0.8em;

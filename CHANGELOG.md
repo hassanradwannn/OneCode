@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.2] — 2026-12-23
+
+Render ChatGPT bullet lists inline instead of promoting single-column list labels to Interactive content cards, and speed up new ChatGPT chats by reusing warm tabs via the updated New chat button and fast-offering newly registered tabs. See [1.8.2 notes](docs/release-notes/v1.8.2.md).
+
 ## [1.8.1] — 2026-12-23
 
 Fix Free ChatGPT Think and No Think selection on cold Home page opens so it waits for the native Think toggle to hydrate instead of timing out on an unproven menu button, and fix the 1.8.0 What’s New dismiss icon. See [1.8.1 notes](docs/release-notes/v1.8.1.md).

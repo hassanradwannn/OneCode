@@ -5510,13 +5510,13 @@ const HANDLERS = {
       const keepAwake = await inAppGroup(tab).catch(() => false);
       if (keepAwake) await noteKeepAwake(result.tab, result.documentId, true);
       result = { ...result, keepAwake };
-      // An elected Gemini opening can reach document registration while the
+      // An elected Gemini or ChatGPT opening can reach document registration while the
       // maintenance flight is still refreshing other tabs. Offer this one
       // marked document without waiting for another full browser scan.
-      if (providerForUrl(tab?.url) === 'gemini' && !tab.pendingUrl && !conversationForTab(tab)) {
+      if (['gemini', 'chatgpt'].includes(providerForUrl(tab?.url)) && !tab.pendingUrl && !conversationForTab(tab)) {
         const marker = new URL(tab.url).searchParams.get('cos-input');
         const elected = marker && inputOpenings[marker];
-        if (elected?.stage === 'ready' && elected.tab === result.tab && !elected.conversationId &&
+        if (elected?.stage === 'ready' && elected.tab === result.tab && !elected.conversationId && !elected.project &&
             !elected.helper && !elected.warmupRecovery && !elected.inputOwner)
           offerDesktopInput(result.tab, { type: 'clf-desktop-input', id: marker, conversationId: null });
       }
@@ -6610,7 +6610,7 @@ chrome.tabs.onUpdated.addListener((id, changeInfo, tab) => {
  * receive both its static manifest injection and this recovery injection.
  */
 const CHATGPT_TAB_URLS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
-const PAGE_RECORDER_VERSION = 183;
+const PAGE_RECORDER_VERSION = 184;
 
 let deferredRecoveryWork = null;
 

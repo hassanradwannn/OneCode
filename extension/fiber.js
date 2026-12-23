@@ -41,7 +41,7 @@
   'use strict';
 
   /** Keep the descriptor reader and the recorder on the same capture contract. */
-  const VERSION = 56;
+  const VERSION = 57;
   // The MAIN world survives an extension reload because the ChatGPT document survives it.
   // Recovery may therefore execute this file again in a page that still has an older helper
   // listener. Retire it across versions too: picker/plugin replies use their own v1
@@ -1164,10 +1164,36 @@
     const hasForeignControls = node => node.matches(interactive) && !svgImage(node) ||
       [...node.querySelectorAll(interactive)].some(control => !chrome(control) && !svgImage(control));
     const paintedSelector = '[style*="background-color"],[style*="flex-grow"],[style*="aspect-ratio"]';
-    const hasVisualLayout = node => {
+    const proseComponent = node => /^(?:label|text|list|list-item|heading|paragraph|badge|code|divider)$/i.test(
+      (node.getAttribute('data-d-component') || '').trim());
+    const singleColumnGrid = cols => {
+      const text = String(cols || '').trim();
+      if (!text || text === 'none') return true;
+      let depth = 0, flat = '';
+      for (const ch of text) {
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth = Math.max(0, depth - 1);
+        else if (depth === 0) flat += ch;
+      }
+      const tracks = flat.trim().split(/\s+/).filter(Boolean);
+      return tracks.length <= 1 && !/^repeat\s*\(\s*(?:auto-fill|auto-fit|[2-9]|\d{2,})\b/i.test(text);
+    };
+    const inlineVisualLayout = node => {
       const style = node.style;
       return !!(style.gridTemplateColumns || style.gridTemplateRows || style.aspectRatio ||
-        /^(?:inline-)?grid$/.test(style.display) || node.isConnected && /^(?:inline-)?grid$/.test(getComputedStyle(node).display));
+        /^(?:inline-)?grid$/.test(style.display));
+    };
+    const legacyVisualLayout = node => inlineVisualLayout(node) ||
+      Boolean(node.isConnected && /^(?:inline-)?grid$/.test(getComputedStyle(node).display));
+    // ChatGPT DIL styles ordinary list-item labels with `display: grid; grid-template-columns: minmax(0px, 1fr)`.
+    // Single-column CSS grid wrappers on prose components are text layout chrome, never interactive visuals.
+    const hasVisualLayout = node => {
+      if (inlineVisualLayout(node)) return true;
+      if (!node.isConnected) return false;
+      const computed = getComputedStyle(node);
+      if (!/^(?:inline-)?grid$/.test(computed.display)) return false;
+      if (proseComponent(node) && singleColumnGrid(computed.gridTemplateColumns)) return false;
+      return true;
     };
     const localCheckbox = 'button[type="button"][role="checkbox"][data-d-component="checkbox"]';
     const nativeProgress = /^(\d{1,2}) of (\d{1,2}) completed$/i;
@@ -1224,9 +1250,14 @@
     // Existing retained diagrams must not inherit another surface's immutable identity.
     const priorVisual = node => {
       if (!node || node.closest('[data-client-defined-widget="code_block"]') || chrome(node) || hasForeignControls(node)) return false;
-      return hasVisualLayout(node) || !!svgImage(node) || !!node.querySelector(controls + ',svg') ||
+      return legacyVisualLayout(node) || !!svgImage(node) || !!node.querySelector(controls + ',svg') ||
         node.querySelectorAll(paintedSelector).length >= 2;
     };
+    const proseVisual = node => legacyVisualLayout(node) && !hasVisualLayout(node) && proseComponent(node) &&
+      !svgImage(node) && !node.querySelector(controls) &&
+      ![...node.querySelectorAll('svg')].some(svg =>
+        svg.getAttribute('data-d-component') !== 'icon' && !svg.closest(references) && !chrome(svg) && !svg.closest('button')) &&
+      [...node.querySelectorAll(paintedSelector)].filter(child => !child.closest(references) && !chrome(child)).length < 2;
     const referenceVisual = node => !!node.closest(references) ||
       !hasVisualLayout(node) && !!node.querySelector(references) &&
       [...node.querySelectorAll(`svg,img,${paintedSelector},${controls}`)].every(child => !!child.closest(references) || chrome(child));
@@ -1384,9 +1415,9 @@
         const priorSelected = priorCandidates.filter(node => !priorCandidates.some(parent => parent !== node && parent.contains(node)));
         for (let at = 0; at < priorSelected.length; at++) {
           const node = priorSelected[at];
-          // Only positive reference evidence may retire an earlier false import.
+          // Only positive reference or single-column prose-label evidence may retire an earlier false import.
           // A visual temporarily losing its paint/controls is not a reference.
-          if (surface + at < 100 && !visual(node) && referenceVisual(node))
+          if (surface + at < 100 && !visual(node) && (referenceVisual(node) || proseVisual(node)))
             excluded.push(`dil:${surface + at}`);
         }
         const candidates = priorCandidates.filter(visual);

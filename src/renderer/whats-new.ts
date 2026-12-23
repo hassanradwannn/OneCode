@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.2': {
+    lead: () => 'Faster new ChatGPT chats and clean inline bullet lists.',
+    highlights: [
+      { icon: 'i-file-text', title: () => 'Render ChatGPT bullet lists inline', text: () => 'Ordinary bullet points no longer turn into separate Interactive content boxes.' },
+      { icon: 'i-chat', title: () => 'Start new ChatGPT chats faster', text: () => 'OneCode reuses open ChatGPT tabs via the updated New chat button and offers newly opened tabs right after load.' }
+    ]
+  },
   '1.8.1': {
     lead: () => 'Reliable Free ChatGPT Think and No Think selection on new chats.',
     highlights: [

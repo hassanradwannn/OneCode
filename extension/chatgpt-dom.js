@@ -4267,8 +4267,19 @@ var CLF_DOM = (() => {
   async function newChatControl(stillCurrent = () => true) {
     const shown = node => node && !node.closest(OWN_SURFACES) && !node.closest('[hidden],[aria-hidden="true"],[inert]') && node.getClientRects().length > 0;
     const link = (root = document) => [...root.querySelectorAll('a[data-testid="create-new-chat-button"][data-sidebar-item="true"][href="/"]')].find(shown) || null;
+    // Updated ChatGPT (including Free) renders New chat as a native <button aria-label="New chat">
+    // without the legacy anchor testid. Require an unambiguous enabled chrome button outside turns/forms/dialogs.
+    const nativeButton = (root = document) => {
+      const excluded = `${OWN_SURFACES},${TURN},[data-turn-key],[data-message-author-role],.markdown,form,[role="dialog"],[role="menu"],[role="listbox"]`;
+      const matches = [...root.querySelectorAll('button[aria-label], button[data-testid="create-new-chat-button"]')]
+        .filter(node => shown(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true' && !node.closest(excluded) &&
+          (node.getAttribute('data-testid') === 'create-new-chat-button' ||
+            /^New chat$/i.test((node.getAttribute('aria-label') || '').trim())));
+      return matches.length === 1 ? matches[0] : null;
+    };
+    const findControl = (root = document) => link(root) || nativeButton(root);
     if (!stillCurrent()) return null;
-    if (link()) return link();
+    if (findControl()) return findControl();
     // Compact ChatGPT unmounts navigation when its sidebar is closed. Reveal the
     // actual native control before concluding that this document cannot be reused.
     const toggles = [...document.querySelectorAll('button[data-testid="open-sidebar-button"][aria-expanded="false"][aria-controls]')].filter(shown);
@@ -4279,7 +4290,7 @@ var CLF_DOM = (() => {
       const finish = value => { if (done) return; done = true; observer.disconnect(); clearTimeout(timer); resolve(value); };
       const check = () => {
         if (!stillCurrent()) return finish(null);
-        const sidebar = document.getElementById(sidebarId), control = sidebar && link(sidebar);
+        const sidebar = document.getElementById(sidebarId), control = sidebar && findControl(sidebar);
         if (toggle.getAttribute('aria-expanded') === 'true' && control) finish(control);
       };
       const observer = new MutationObserver(check);
