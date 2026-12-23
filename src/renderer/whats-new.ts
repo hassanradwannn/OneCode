@@ -16,12 +16,19 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.1': {
+    lead: () => 'Reliable Free ChatGPT Think and No Think selection on new chats.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Toggle Think reliably on new Free chats', text: () => 'OneCode waits for the native Free Think toggle to finish hydrating on fresh ChatGPT Home tabs before sending.' },
+      { icon: 'i-x', title: () => 'Keep What’s New rendering cleanly', text: () => 'Fixed an invalid icon reference in the 1.8.0 release highlight card.' }
+    ]
+  },
   '1.8.0': {
     lead: () => 'Free ChatGPT Think and No Think support, plus cleaner background process status.',
     highlights: [
       { icon: 'i-chat', title: () => 'Choose Think or No Think on Free ChatGPT', text: () => 'Open the model picker for direct Automatic, No Think, and Think choices without stale paid models or refresh lag.' },
       { icon: 'i-gear', title: () => 'Keep paid ChatGPT pickers intact', text: () => 'Paid ChatGPT accounts continue using their full model and reasoning effort controls.' },
-      { icon: 'i-close', title: () => 'Dismiss unverified WSL checks', text: () => 'Completed Windows commands with an unreachable WSL check show their real status and can be dismissed from the dock.' }
+      { icon: 'i-x', title: () => 'Dismiss unverified WSL checks', text: () => 'Completed Windows commands with an unreachable WSL check show their real status and can be dismissed from the dock.' }
     ]
   },
   '1.7.36': {

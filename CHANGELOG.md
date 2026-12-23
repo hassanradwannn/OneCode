@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.1] — 2026-12-23
+
+Fix Free ChatGPT Think and No Think selection on cold Home page opens so it waits for the native Think toggle to hydrate instead of timing out on an unproven menu button, and fix the 1.8.0 What’s New dismiss icon. See [1.8.1 notes](docs/release-notes/v1.8.1.md).
+
 ## [1.8.0] — 2026-12-23
 
 Add Free ChatGPT Think and No Think model picker support while preserving paid account pickers, and fix stale unverified WSL background process rows in the composer dock. See [1.8.0 notes](docs/release-notes/v1.8.0.md).
