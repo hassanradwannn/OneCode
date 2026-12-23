@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.0] — 2026-12-23
+
+Add Free ChatGPT Think and No Think model picker support while preserving paid account pickers, and fix stale unverified WSL background process rows in the composer dock. See [1.8.0 notes](docs/release-notes/v1.8.0.md).
+
 ## [1.7.36] — 2026-12-20
 
 Confirm Claude effort from the composer, load CUA Driver for Ollama follow-ups, and pace short text entry in Windows Notepad. See [1.7.36 notes](docs/release-notes/v1.7.36.md).
