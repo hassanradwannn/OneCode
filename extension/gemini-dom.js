@@ -14,7 +14,8 @@ var CLF_DOM = (() => {
   const BOX = 'rich-textarea [contenteditable="true"][role="textbox"],form ' + MODERN_EDITOR;
   const MENTION = '[data-mention-id],[data-mention-name],.mention-chip,[contenteditable="false"][data-type="mention"]';
   const INLINE_MENTION = '.inline-chip[data-chip-raw-text]';
-  const MENTION_TOKENS = `strong,${INLINE_MENTION}`;
+  const LEXICAL_MENTION = 'span[data-at-mention-chip="true"][data-mention-tool-name][data-lexical-text="true"]';
+  const MENTION_TOKENS = `strong,${INLINE_MENTION},${LEXICAL_MENTION}`;
   const APPROVAL_CARD = 'remy-confirmation-card,remy-confirmation-card-v2';
   const CONTROL = /\n*\[\[GEMINI_LOCAL_SESSION\]\][\s\S]*?\[\[\/GEMINI_LOCAL_SESSION\]\]\s*$/;
   const WARMUP = '[[GEMINI_LOCAL_WARMUP]] Initialize this local workspace conversation. Reply READY only. Do not call tools.';
@@ -25,6 +26,10 @@ var CLF_DOM = (() => {
   const clean = value => String(value || '').replace(/\u00a0/g, ' ').trim();
   const text = node => clean(node?.innerText ?? node?.textContent ?? '');
   const inlineMentionText = node => {
+    if (node.matches?.(LEXICAL_MENTION)) {
+      const label = clean(node.textContent || '');
+      return label && label.length <= 160 ? `@${label}` : null;
+    }
     if (!node.matches?.(INLINE_MENTION)) return null;
     const pill = node.querySelector(':scope > span[contenteditable="false"] > .inline-chip-pill[data-at-mention-chip="true"][data-doc-chip-title]');
     const name = pill?.getAttribute('data-doc-chip-title');
@@ -705,6 +710,86 @@ var CLF_DOM = (() => {
   };
   const messageIdOf = turnIdOf;
   const composerSubmitReady = () => composerWritable() && !generating() && !composerAuthoredText() && !hasComposerAttachments();
+  const isLexicalEditor = box => box?.getAttribute?.('data-lexical-editor') === 'true';
+  function lexicalTextNodes(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    for (let node; (node = walker.nextNode());) nodes.push(node);
+    return nodes;
+  }
+  function selectLexicalRange(box, collapse = null, afterNode = null) {
+    box.focus();
+    const selection = document.getSelection(), range = document.createRange();
+    if (collapse === 'end') {
+      const nodes = lexicalTextNodes(afterNode || box);
+      if (nodes.length) {
+        const last = nodes[nodes.length - 1];
+        range.setStart(last, last.length);
+      } else {
+        range.selectNodeContents(afterNode || box);
+      }
+      range.collapse(false);
+    } else if (afterNode) {
+      range.selectNodeContents(box);
+      range.setStartAfter(afterNode);
+    } else {
+      const nodes = lexicalTextNodes(box);
+      if (nodes.length) {
+        range.setStart(nodes[0], 0);
+        range.setEnd(nodes[nodes.length - 1], nodes[nodes.length - 1].length);
+      } else {
+        range.selectNodeContents(box);
+      }
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    return range;
+  }
+  function dispatchLexicalText(box, inserted, applied, replaceAll = false) {
+    if (!inserted) {
+      box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'deleteContentBackward' }));
+      if (applied()) return true;
+      let reported = document.execCommand?.('delete', false);
+      if (!applied()) reported = document.execCommand?.('insertText', false, '') || reported;
+      return reported ?? null;
+    }
+    const normalized = inserted.replace(/\r\n?/g, '\n');
+    if (replaceAll && blockText(box)) {
+      box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'deleteContentBackward' }));
+    }
+    if (!normalized.includes('\n')) return document.execCommand?.('insertText', false, normalized) ?? null;
+    const before = blockText(box);
+    const transfer = typeof DataTransfer === 'function' ? new DataTransfer() : null;
+    if (transfer) {
+      transfer.setData('text/plain', normalized);
+      if (typeof ClipboardEvent === 'function') {
+        box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true, composed: true }));
+        if (applied()) return true;
+      }
+      if (blockText(box) === before) {
+        box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertFromPaste', dataTransfer: transfer }));
+        if (applied()) return true;
+      }
+    }
+    if (blockText(box) === before) {
+      const lines = normalized.split('\n');
+      if (replaceAll && before && !lines[0]) document.execCommand?.('delete', false);
+      let ok = true;
+      for (let i = 0; i < lines.length; i++) {
+        if (i > 0) {
+          const broke = document.execCommand?.('insertLineBreak', false) || document.execCommand?.('insertParagraph', false);
+          if (!broke) ok = false;
+        }
+        if (lines[i]) {
+          const wrote = document.execCommand?.('insertText', false, lines[i]);
+          if (!wrote) ok = false;
+        }
+      }
+      return ok;
+    }
+    return false;
+  }
   function insertPrompt(value, mode = false, failure = null, observeEdit = null) {
     return safe(() => {
       const box = composer();
@@ -714,31 +799,42 @@ var CLF_DOM = (() => {
       if (compact(existing) === compact(value) && mode !== 'append') return true;
       const next = mode === 'append' ? existing + String(value) : String(value);
       const mention = provenMention(box);
+      const lexical = isLexicalEditor(box);
       box.focus();
-      const selection = document.getSelection(), range = document.createRange();
+      const selection = document.getSelection();
+      let range = document.createRange();
       const inlineChipOnly = mention && next && !existing && inlineMentionText(mention.node) &&
         mention.node.parentElement?.tagName === 'P' && mention.node.parentElement === box.lastChild;
-      if (inlineChipOnly) {
+      if (lexical) {
+        if (inlineChipOnly) range = selectLexicalRange(box, 'end', mention.node.parentElement);
+        else range = selectLexicalRange(box, null, mention && next ? mention.node : null);
+      } else if (inlineChipOnly) {
         // Quill's inline chip is a non-editable embed in a paragraph. Selecting
         // from the chip to the outer DIV also selects the paragraph boundary.
         // A real trailing caret keeps the native embed outside the text edit.
         range.selectNodeContents(mention.node.parentElement);
         range.collapse(false);
+        selection.removeAllRanges(); selection.addRange(range);
       } else {
         range.selectNodeContents(box);
         if (mention && next) range.setStartAfter(mention.node);
+        selection.removeAllRanges(); selection.addRange(range);
       }
-      selection.removeAllRanges(); selection.addRange(range);
       // One editor-native edit lets Gemini's rich editor update its internal document.
-      const inserted = mention && next ? ' ' + next : next;
+      const lexicalTrailingSpace = lexical && inlineChipOnly && /\s$/.test(mention.node.parentElement?.textContent || '');
+      const inserted = mention && next ? (lexicalTrailingSpace ? next : ' ' + next) : next;
       const expectedVisible = (mention && next ? `@${mention.name} ` : '') + next;
       const applied = () => compact(blockText(box)) === compact(expectedVisible);
-      const reported = document.execCommand?.('insertText', false, inserted);
+      // Lexical strips newlines on execCommand('insertText'); use native plain-text paste
+      // (with insertFromPaste / line-by-line fallbacks) when editing Gemini's Lexical composer.
+      const reported = lexical
+        ? dispatchLexicalText(box, inserted, applied, !(mention && next))
+        : document.execCommand?.('insertText', false, inserted);
       observeEdit?.({ reported: reported ?? null, applied: applied() });
       // Gemini can handle beforeinput and mutate Quill, then return false from
       // execCommand. Replacing that successful edit would destroy its native
       // menu/internal selection. The rendered result is the deciding evidence.
-      if (!reported && !applied()) {
+      if (!reported && !applied() && !lexical) {
         if (mention && next) { range.deleteContents(); range.insertNode(document.createTextNode(inserted)); }
         else box.textContent = next;
         box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: inserted }));
@@ -806,14 +902,20 @@ var CLF_DOM = (() => {
   function appendSessionFrame(box, binding) {
     const frame = sessionFrame(binding);
     const expected = compact(blockText(box) + frame);
-    box.focus();
-    const selection = document.getSelection(), range = document.createRange();
-    range.selectNodeContents(box); range.collapse(false); selection.removeAllRanges(); selection.addRange(range);
-    if (!document.execCommand?.('insertText', false, frame) && compact(blockText(box)) !== expected) {
-      box.append(document.createTextNode(frame));
-      box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: frame }));
+    const applied = () => compact(blockText(box)) === expected;
+    if (isLexicalEditor(box)) {
+      selectLexicalRange(box, 'end');
+      dispatchLexicalText(box, frame, applied, false);
+    } else {
+      box.focus();
+      const selection = document.getSelection(), range = document.createRange();
+      range.selectNodeContents(box); range.collapse(false); selection.removeAllRanges(); selection.addRange(range);
+      if (!document.execCommand?.('insertText', false, frame) && !applied()) {
+        box.append(document.createTextNode(frame));
+        box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: frame }));
+      }
     }
-    return compact(blockText(box)) === expected;
+    return applied();
   }
   const waitFor = (test, current, timeout = 8000, observeEvidence = null) => new Promise(resolve => {
     let done = false;
@@ -827,8 +929,10 @@ var CLF_DOM = (() => {
   });
   const emptyComposerSettled = box => {
     const paragraph = box.firstElementChild;
-    return box.children.length === 1 && paragraph?.nodeName === 'P' && paragraph.childNodes.length === 1 &&
-      paragraph.firstChild?.nodeName === 'BR' && !blockText(box) && document.activeElement === box && !enabled(sendButton());
+    const emptyParagraph = paragraph?.nodeName === 'P' &&
+      ((paragraph.childNodes.length === 1 && paragraph.firstChild?.nodeName === 'BR') ||
+        (isLexicalEditor(box) && paragraph.childNodes.length === 0));
+    return box.children.length === 1 && emptyParagraph && !blockText(box) && document.activeElement === box && !enabled(sendButton());
   };
   function establishEmptyCaret(box) {
     const caret = document.createRange(), selection = document.getSelection();
@@ -889,11 +993,26 @@ var CLF_DOM = (() => {
       return owns() && current();
     };
     try {
-    // Gemini opens its menu only from a settled empty Quill document. Both
-    // nonempty -> '@' and immediate clear -> '@' fail in the native sequence
-    // probes. Wait for its rendered empty paragraph and empty Send UI, not time.
+    // Gemini opens its menu only from a settled empty document. On Lexical,
+    // selection sync can commit asynchronously after selectionchange before
+    // beforeinput(deleteContentBackward) clears the text nodes.
     let clearEdit = null;
-    if (!ownEdit(() => insertPrompt('', true, null, result => { clearEdit = result; }))) return refused('connector-editor-clear-refused');
+    if (isLexicalEditor(box) && blockText(box)) {
+      ownEdit(() => selectLexicalRange(box));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      if (!selectionCurrent()) return refused(revokedReason());
+      ownEdit(() => {
+        box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'deleteContentBackward' }));
+      });
+      await new Promise(resolve => setTimeout(resolve, 40));
+      if (blockText(box) && !ownEdit(() => insertPrompt('', true, null, result => { clearEdit = result; }))) {
+        return refused('connector-editor-clear-refused');
+      }
+    } else if (!ownEdit(() => insertPrompt('', true, null, result => { clearEdit = result; }))) {
+      return refused('connector-editor-clear-refused');
+    }
+    nativeMentions.delete(box);
+    if (document.activeElement !== box) ownEdit(() => box.focus());
     snapshot(true);
     const emptyReady = await waitFor(() => emptyComposerSettled(box), selectionCurrent);
     if (!emptyReady) {
@@ -923,28 +1042,52 @@ var CLF_DOM = (() => {
     // prove the native paragraph caret instead of waiting for that stale range.
     if (!ownEdit(() => establishEmptyCaret(box)) || !selectionCurrent())
       return refused(selectionCurrent() ? 'connector-empty-caret-unconfirmed' : revokedReason());
+    if (isLexicalEditor(box)) document.dispatchEvent(new Event('selectionchange'));
     // Chromium may reject execCommand for this editor. Use the same verified
     // input-event fallback as task insertion, then require Gemini's real menu.
+    const beforeMenuItems = new Set(all('[role="option"],[role="menuitem"],mat-option,button.at-mentions-v2-item').filter(shown));
     let selectorEdit = null;
     if (!ownEdit(() => insertPrompt('@', true, null, result => { selectorEdit = result; }))) return refused('connector-selector-insert-refused');
+    let selectorQuery = '@';
     snapshot(true);
     if (compact(blockText(box)) !== '@') return refused('connector-selector-text-unconfirmed');
-    // The native @ popup can mount its shell before its account connectors
-    // hydrate. Keep this one selector/draft lease while the exact entry loads;
-    // a generic menu action or a different connector cannot stand in for it.
-    const choices = await waitFor(() => {
+    const matchesMenuLabel = label => sameName(label) || (Boolean(label) && label.startsWith(`${requestedName}, `));
+    const findMenuMatch = () => {
       const native = all('button.at-mentions-v2-item[role="menuitem"][aria-label]')
-        .filter(node => shown(node) && sameName(node.getAttribute('aria-label')));
+        .filter(node => shown(node) && matchesMenuLabel(node.getAttribute('aria-label') || ''));
       const candidates = native.length ? native : all('[role="option"],[role="menuitem"],mat-option').filter(node => shown(node) &&
-        (sameName(node.getAttribute('aria-label') || '') || sameName(compact(text(node)).replace(/^@/, ''))));
+        (matchesMenuLabel(node.getAttribute('aria-label') || '') || sameName(compact(text(node)).replace(/^@/, ''))));
       // A provider dropdown may use buttons rather than ARIA options; only outside transcript/editor.
       if (!candidates.length) candidates.push(...all('[role="listbox"] button,.cdk-overlay-pane button').filter(node =>
         shown(node) && !node.closest(`${TURN},${BOX}`) && sameName(compact(text(node)).replace(/^@/, ''))));
       return candidates.length === 1 ? candidates[0] : null;
-    }, selectionCurrent, menuTimeoutMs);
+    };
+    const anyMenuVisible = () => all('[role="option"],[role="menuitem"],mat-option,button.at-mentions-v2-item')
+      .some(node => shown(node) && !beforeMenuItems.has(node) && !node.closest(`${TURN},${BOX}`));
+    // Gemini Neon's Lexical @ popup only shows the top ~11 built-in items until
+    // the user filters by typing the connector name after '@'. Wait for either
+    // an immediate match or the new popup shell, then filter once if needed.
+    let choices = isLexicalEditor(box)
+      ? await waitFor(() => findMenuMatch() || (anyMenuVisible() ? true : null), selectionCurrent, Math.min(2000, menuTimeoutMs))
+      : await waitFor(findMenuMatch, selectionCurrent, menuTimeoutMs);
+    if (choices === true) choices = findMenuMatch();
+    if (!choices && isLexicalEditor(box) && selectionCurrent()) {
+      await waitFor(anyMenuVisible, selectionCurrent, Math.min(2000, menuTimeoutMs));
+      choices = findMenuMatch();
+      if (!choices && selectionCurrent() && compact(blockText(box)) === '@') {
+        ownEdit(() => {
+          selectLexicalRange(box, 'end');
+          document.execCommand?.('insertText', false, requestedName);
+        });
+        selectorQuery = `@${requestedName}`;
+        snapshot(true);
+        choices = await waitFor(findMenuMatch, selectionCurrent, menuTimeoutMs);
+      }
+    }
     if (!choices) {
       if (!selectionCurrent()) return refused(revokedReason());
-      const items = all('.at-mentions-v2-item'), exact = items.filter(node => node.getAttribute('aria-label') === name);
+      const items = all('.at-mentions-v2-item,[role="menuitem"],[role="option"]');
+      const exact = items.filter(node => matchesMenuLabel(node.getAttribute('aria-label') || ''));
       const caret = document.getSelection();
       console.info('[OneCode selector] ' + JSON.stringify({
         connector: name, items: items.length, exact: exact.length, shown: exact.filter(shown).length,
@@ -953,14 +1096,15 @@ var CLF_DOM = (() => {
           ariaHidden: Boolean(node.closest('[aria-hidden="true"]')), inert: Boolean(node.closest('[inert]')),
           rects: node.getClientRects().length, display: getComputedStyle(node).display, visibility: getComputedStyle(node).visibility
         })),
-        editorOnlyAt: blockText(box) === '@', anchorNode: caret?.anchorNode?.nodeName || null, anchorOffset: caret?.anchorOffset ?? null,
+        editorOnlyAt: blockText(box) === '@', editorQueryMatch: compact(blockText(box)) === compact(selectorQuery), anchorNode: caret?.anchorNode?.nodeName || null, anchorOffset: caret?.anchorOffset ?? null,
         focusNode: caret?.focusNode?.nodeName || null, focusOffset: caret?.focusOffset ?? null, collapsed: caret?.isCollapsed ?? null,
         hasFocus: document.hasFocus(), editorFocused: document.activeElement === box, edit: selectorEdit
       }));
       return refused('connector-menu-unavailable');
     }
-    if (!selectionCurrent() || compact(blockText(box)) !== '@' || !enabled(choices)) return refused(revokedReason());
-    name = choices.getAttribute('aria-label') || compact(text(choices)).replace(/^@/, '');
+    if (!selectionCurrent() || compact(blockText(box)) !== compact(selectorQuery) || !enabled(choices)) return refused(revokedReason());
+    const rawAria = choices.getAttribute('aria-label') || '';
+    name = rawAria.startsWith(`${requestedName}, `) ? requestedName : (rawAria || compact(text(choices)).replace(/^@/, ''));
     all(MENTION_TOKENS, box).forEach(node => beforeTokens.add(node));
     awaitingToken = true;
     choices.scrollIntoView?.({ block: 'nearest' }); ownEdit(() => choices.click());

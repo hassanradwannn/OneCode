@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.3': {
+    lead: () => 'Reliable Gemini Neon drafting, connector selection, and sending.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Send prompts reliably on Gemini Neon', text: () => 'Multi-line OneCode context frames and session headers paste cleanly into Gemini’s Lexical editor without losing line breaks.' },
+      { icon: 'i-gear', title: () => 'Select Core connectors in Gemini’s @ menu', text: () => 'OneCode filters Gemini Neon’s truncated @ popup, recognizes Lexical mention chips, and handles comma-described skill labels.' }
+    ]
+  },
   '1.8.2': {
     lead: () => 'Faster new ChatGPT chats and clean inline bullet lists.',
     highlights: [

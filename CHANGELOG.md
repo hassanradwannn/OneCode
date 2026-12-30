@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.3] — 2026-12-31
+
+Fix Gemini Neon Lexical editor multi-line drafting, clearing, truncated `@` connector menu filtering, comma-described skill matching, and Lexical mention chip recognition while keeping legacy Quill support intact. See [1.8.3 notes](docs/release-notes/v1.8.3.md).
+
 ## [1.8.2] — 2026-12-23
 
 Render ChatGPT bullet lists inline instead of promoting single-column list labels to Interactive content cards, and speed up new ChatGPT chats by reusing warm tabs via the updated New chat button and fast-offering newly registered tabs. See [1.8.2 notes](docs/release-notes/v1.8.2.md).
