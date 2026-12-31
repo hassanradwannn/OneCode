@@ -370,6 +370,7 @@ const api = {
   },
   workbenchBrowserState: (sessionId: string) => call<WorkbenchBrowserState>('workbenchBrowser:state', { sessionId }),
   workbenchBrowserContext: (sessionId: string, tabId: number) => call<WorkbenchBrowserContext>('workbenchBrowser:context', { sessionId, tabId }),
+  workbenchBrowserOpenFile: (sessionId: string) => call<WorkbenchBrowserState>('workbenchBrowser:openFile', { sessionId }),
   workbenchBrowserEnsure: (sessionId: string, url?: string) => call<WorkbenchBrowserState>('workbenchBrowser:ensure', { sessionId, ...(url ? { url } : {}) }),
   workbenchBrowserNew: (sessionId: string, url?: string) => call<WorkbenchBrowserState>('workbenchBrowser:new', { sessionId, ...(url ? { url } : {}) }),
   workbenchBrowserSelect: (sessionId: string, tabId: number) => call<WorkbenchBrowserState>('workbenchBrowser:select', { sessionId, tabId }),

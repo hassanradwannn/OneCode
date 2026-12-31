@@ -56,12 +56,17 @@ export function workbenchLoopbackPort(value: string): number | null {
   } catch { return null; }
 }
 
-/** The human address bar accepts hostnames without a scheme. Tool URLs remain explicit. */
+export function workbenchSearchUrl(query: string): string {
+  return `https://www.google.com/search?q=${encodeURIComponent(query.trim())}`;
+}
+
+/** The human address bar uses hostnames and ordinary search queries. */
 export function workbenchAddress(value: string): string {
   const address = value.trim();
   if (/^(?:localhost\.?|127\.(?:\d{1,3}\.){2}\d{1,3}|\[::1\])(?=[:/?#]|$)/i.test(address)) return 'http://' + address;
-  if (/^(?:[\p{L}\d-]+\.)+[\p{L}\d-]+(?=[:/?#]|$)/iu.test(address)) return 'https://' + address;
-  return address;
+  if (!/\s/.test(address) && /^(?:[\p{L}\d-]+\.)+[\p{L}\d-]+(?=[:/?#]|$)/iu.test(address)) return 'https://' + address;
+  if (!address || /^(?:(?:https?|file|javascript|data|blob|chrome|about|mailto):|[a-z]:[\\/]|[./\\])/i.test(address)) return address;
+  return workbenchSearchUrl(address);
 }
 
 /**

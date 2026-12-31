@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { workbenchContextText, type WorkbenchBrowserContext, type WorkbenchBrowserPreview } from '../shared/workbench-browser.js';
+import { workbenchAddress, workbenchContextText, type WorkbenchBrowserContext, type WorkbenchBrowserPreview } from '../shared/workbench-browser.js';
 import { request } from './api.js';
 
 export function RemoteWorkbench({ sessionId, initialUrl, close, addContext }: {
@@ -43,17 +43,17 @@ export function RemoteWorkbench({ sessionId, initialUrl, close, addContext }: {
     setBusy(true); setError('');
     try {
       const result = await request<WorkbenchBrowserContext>(route, body, signal);
-      if (includeContext && !signal.aborted) { addContext(workbenchContextText(result)); close(); }
+      if (includeContext && !signal.aborted) { addContext(`${workbenchContextText(result)}\n\nPage feedback:\n`); close(); }
     } catch (cause) { if (!signal.aborted) setError((cause as Error).message); }
     finally { if (!signal.aborted) setBusy(false); }
   }
-  const navigate = (event: FormEvent) => { event.preventDefault(); if (address.trim()) void post({ action: 'open', url: address.trim() }); };
+  const navigate = (event: FormEvent) => { event.preventDefault(); if (address.trim()) void post({ action: 'open', url: workbenchAddress(address) }); };
 
   return createPortal(<aside className="remote-deliverable remote-workbench" role="dialog" aria-label="Workbench browser"
     onKeyDown={event => { if (event.key === 'Escape') close(); }}>
     <header><strong>Workbench browser</strong><button type="button" onClick={close}>Close browser</button></header>
     <form onSubmit={navigate}>
-      <input type="text" aria-label="Address" inputMode="url" spellCheck={false} value={address} placeholder="Enter a URL"
+      <input type="text" aria-label="Search or enter address" spellCheck={false} value={address} placeholder="Search or enter address"
         onChange={event => setAddress(event.target.value)} onFocus={() => { addressEditing.current = true; }} onBlur={() => { addressEditing.current = false; }} />
       <button type="submit" disabled={busy || !address.trim()}>Open</button>
     </form>
@@ -61,8 +61,8 @@ export function RemoteWorkbench({ sessionId, initialUrl, close, addContext }: {
       onChange={event => { void post({ action: 'select', tabId: Number(event.target.value) }); }}>
       {preview.tabs.map(tab => <option key={tab.id} value={tab.id}>{tab.title}</option>)}
     </select>}
-    {active && <button type="button" disabled={busy || active.loading || !!active.previewConflict || !/^https?:/.test(active.url)}
-      onClick={() => { void post({ action: 'context', tabId: active.id }, true); }}>Add page to context</button>}
+    {active && <button type="button" disabled={busy || active.loading || !!active.previewConflict || !/^(?:https?|file):/.test(active.url)}
+      onClick={() => { void post({ action: 'context', tabId: active.id }, true); }}>Comment on page</button>}
     {error && <p role="status">{error}</p>}
     {preview?.image ? <img src={preview.image.src} alt={active?.title ?? 'Workbench page'} /> :
       <p role="status">{active?.loading ? 'Loading page…' : active?.previewConflict ? 'Another chat owns this preview port.' : active ? 'Waiting for a page preview…' : 'Open a page to view it here.'}</p>}

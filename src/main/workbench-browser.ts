@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { app, screen, session, BrowserWindow, WebContentsView, type Rectangle, type Session } from 'electron';
+import { realpath, stat } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { app, screen, session, nativeImage, BrowserWindow, WebContentsView, type NativeImage, type Rectangle, type Session } from 'electron';
 import { BROWSER_LIMITS, type BrowserCommand, type BrowserResult } from '../shared/browser-control.js';
 import { localWorkbenchUrl, workbenchAddress, workbenchBrowserContentBounds, workbenchLoopbackPort, type WorkbenchBrowserBounds, type WorkbenchBrowserContext, type WorkbenchBrowserPreview, type WorkbenchBrowserState, type WorkbenchBrowserTab } from '../shared/workbench-browser.js';
 import { browserControl, type InternalBrowserClient } from './browser-control.js';
@@ -26,6 +28,8 @@ interface BrowserTab {
   view: WebContentsView;
   parent: BrowserWindow | null;
   viewport: Rectangle;
+  file?: { path: string; url: string };
+  previewCapture?: Promise<NativeImage | null>;
   pageId: string;
   frameId: string | null;
   contextId: number | null;
@@ -46,6 +50,12 @@ function safeUrl(value: string): string {
     throw new Error('BROWSER_URL_UNSUPPORTED: use an HTTP(S) page without embedded credentials.');
   }
   return url.href;
+}
+
+async function allowedFile(file: string): Promise<NonNullable<BrowserTab['file']>> {
+  const path = await realpath(file);
+  if (!(await stat(path)).isFile()) throw new Error('Choose a regular file to open in Workbench.');
+  return { path, url: pathToFileURL(path).href };
 }
 
 function ownerSession(command: BrowserCommand): string | null {
@@ -129,6 +139,13 @@ export class WorkbenchBrowserController {
     isolated.setPermissionCheckHandler(() => false);
     isolated.on('will-download', event => event.preventDefault());
     isolated.webRequest.onBeforeRequest((details, done) => {
+      if (details.url.startsWith('file:')) {
+        const tab = details.webContentsId === undefined ? undefined : this.tabs.get(details.webContentsId);
+        const file = tab?.file;
+        if (!tab || !file || tab.sessionId !== sessionId || details.url !== file.url) { done({ cancel: true }); return; }
+        void realpath(file.path).then(path => done({ cancel: path !== file.path || this.tabs.get(tab.id) !== tab }), () => done({ cancel: true }));
+        return;
+      }
       done({ cancel: this.foreignPreviewPort(sessionId, details.url) !== null });
     });
     this.partitions.set(sessionId, isolated);
@@ -156,8 +173,9 @@ export class WorkbenchBrowserController {
 
   private publicTab(tab: BrowserTab): WorkbenchBrowserTab {
     const contents = tab.view.webContents;
-    return { id: tab.id, sessionId: tab.sessionId, title: contents.getTitle() || contents.getURL() || 'New tab',
-      url: contents.getURL() || 'about:blank', loading: contents.isLoading(), canGoBack: contents.navigationHistory.canGoBack(),
+    const url = contents.getURL();
+    return { id: tab.id, sessionId: tab.sessionId, title: contents.getTitle() || url || 'New tab',
+      url: url || 'about:blank', loading: contents.isLoading(), canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(), modelControlled: tab.attached,
       ...(this.previewConflict(tab) ? { previewConflict: true } : {}) };
   }
@@ -183,6 +201,23 @@ export class WorkbenchBrowserController {
     await this.restorePromise;
     this.restoreSessionTabs(sessionId);
     this.createTab(sessionId, url, true);
+    return this.state(sessionId);
+  }
+
+  async openAddress(sessionId: string, value?: string): Promise<WorkbenchBrowserState> {
+    await this.restorePromise;
+    this.restoreSessionTabs(sessionId);
+    const active = this.active.get(sessionId);
+    if (value && active !== undefined) return this.navigate(sessionId, active, value);
+    if (active === undefined) this.createTab(sessionId, value ?? 'about:blank', true);
+    return this.state(sessionId);
+  }
+
+  async openFile(sessionId: string, path: string): Promise<WorkbenchBrowserState> {
+    await this.restorePromise;
+    const file = await allowedFile(path);
+    this.restoreSessionTabs(sessionId);
+    this.createTab(sessionId, file.url, true, false, file);
     return this.state(sessionId);
   }
 
@@ -314,19 +349,30 @@ export class WorkbenchBrowserController {
     return this.parkingWindow;
   }
 
-  private createTab(sessionId: string, requested: string, activate: boolean, managed = false): BrowserTab {
+  private createTab(sessionId: string, requested: string, activate: boolean, managed = false, file?: BrowserTab['file']): BrowserTab {
     if (!SESSION_ID.test(sessionId)) throw new Error('Invalid session id');
     if (this.tabs.size >= MAX_TABS) throw new Error('Workbench browser tab limit reached');
-    const url = safeUrl(requested);
+    const url = file?.url ?? safeUrl(requested);
     this.requireOwnPreview(sessionId, url);
-    const view = new WebContentsView({ webPreferences: { session: this.partition(sessionId), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
-    view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    const tab: BrowserTab = { id: view.webContents.id, sessionId, requestedUrl: url, managed, view, parent: null, viewport: BACKGROUND_VIEWPORT, pageId: randomUUID(), frameId: null, contextId: null, attached: false,
+    const view = new WebContentsView({ webPreferences: { session: this.partition(sessionId), contextIsolation: true,
+      nodeIntegration: false, sandbox: true, plugins: true, backgroundThrottling: false } });
+    const tab: BrowserTab = { id: view.webContents.id, sessionId, requestedUrl: url, managed, view, parent: null, file, viewport: BACKGROUND_VIEWPORT, pageId: randomUUID(), frameId: null, contextId: null, attached: false,
       seq: 0, console: [], network: new Map(), screenshot: null, dialog: null };
     this.tabs.set(tab.id, tab); if (activate || !this.active.has(sessionId)) this.active.set(sessionId, tab.id);
+    view.webContents.setWindowOpenHandler(details => {
+      if (!this.disposing && this.active.get(sessionId) === tab.id &&
+          ['foreground-tab', 'background-tab'].includes(details.disposition) && /^https?:/i.test(details.url)) {
+        const activateTab = details.disposition === 'foreground-tab';
+        try {
+          const opened = this.createTab(sessionId, details.url, activateTab, tab.managed);
+          if (activateTab) this.reveal(opened, details.url);
+        } catch { /* URL, workspace ownership or tab limit refused this new tab. */ }
+      }
+      return { action: 'deny' };
+    });
     const checkNavigation = (event: { preventDefault(): void }, next: string) => {
       try {
-        const target = safeUrl(next);
+        const target = tab.file?.url === next ? next : safeUrl(next);
         this.requireOwnPreview(sessionId, target);
         tab.requestedUrl = target;
       } catch { event.preventDefault(); }
@@ -410,7 +456,7 @@ export class WorkbenchBrowserController {
   async context(sessionId: string, tabId: number): Promise<WorkbenchBrowserContext> {
     const tab = this.requireTab(sessionId, tabId), pageId = tab.pageId;
     const url = tab.view.webContents.getURL();
-    if (tab.view.webContents.isLoading() || !/^https?:/.test(url)) throw new Error('Wait for the page to finish loading.');
+    if (tab.view.webContents.isLoading() || (!/^https?:/.test(url) && tab.file?.url !== url.split('#', 1)[0])) throw new Error('Wait for the page to finish loading.');
     this.requireOwnPreview(sessionId, url);
     const pageText = await tab.view.webContents.executeJavaScriptInIsolatedWorld(1003, [{
       code: `(() => {
@@ -431,12 +477,40 @@ export class WorkbenchBrowserController {
     const tab = state.activeId === null ? undefined : this.tabs.get(state.activeId);
     if (!tab || this.previewConflict(tab) || tab.view.webContents.isLoading()) return { ...state, image: null };
     const pageId = tab.pageId;
-    const image = await tab.view.webContents.capturePage(undefined, { stayHidden: true }).catch(() => null);
+    const image = await this.capturePreview(tab);
     if (!image || image.isEmpty() || !this.tabs.has(tab.id) || this.active.get(sessionId) !== tab.id || tab.pageId !== pageId) {
       return { ...this.state(sessionId), image: null };
     }
     const sized = image.getSize().width > 1000 ? image.resize({ width: 1000 }) : image;
     return { ...state, image: { tabId: tab.id, src: `data:image/jpeg;base64,${sized.toJPEG(72).toString('base64')}` } };
+  }
+
+  private async capturePreview(tab: BrowserTab): Promise<NativeImage | null> {
+    const contents = tab.view.webContents;
+    const image = await contents.capturePage(undefined, { stayHidden: true }).catch(() => null);
+    if (image && !image.isEmpty()) return image;
+    if (contents.isDestroyed()) return null;
+    if (tab.previewCapture) return tab.previewCapture;
+    // Chromium can defer the PDF viewer's first background frame until the surface
+    // receives a compositor capture request. Borrow CDP for that capture only.
+    const capture = (async () => {
+      const debuggerClient = contents.debugger;
+      if (debuggerClient.isAttached() && !tab.attached) return null;
+      const temporary = !debuggerClient.isAttached();
+      try {
+        if (temporary) debuggerClient.attach('1.3');
+        const result = await debuggerClient.sendCommand('Page.captureScreenshot', { format: 'jpeg', quality: 72, fromSurface: true });
+        return result.data ? nativeImage.createFromBuffer(Buffer.from(result.data, 'base64')) : null;
+      } catch { return null; }
+      finally {
+        if (temporary && !contents.isDestroyed() && debuggerClient.isAttached()) {
+          try { debuggerClient.detach(); } catch { /* The tab closed or discarded its debugging context. */ }
+        }
+      }
+    })();
+    tab.previewCapture = capture;
+    try { return await capture; }
+    finally { tab.previewCapture = undefined; }
   }
 
   private invalidate(tab: BrowserTab): void { tab.pageId = randomUUID(); tab.contextId = null; tab.frameId = null; tab.screenshot = null; tab.dialog = null; }
@@ -486,6 +560,10 @@ export class WorkbenchBrowserController {
 
   private async attach(tab: BrowserTab, command: BrowserCommand, allowed: () => Promise<boolean>): Promise<void> {
     await this.authorize(command, allowed);
+    while (tab.previewCapture) {
+      await tab.previewCapture;
+      await this.authorize(command, allowed);
+    }
     this.requireOwnPreview(tab.sessionId, tab.requestedUrl);
     tab.managed = true;
     if (!tab.attached) {
@@ -653,14 +731,16 @@ export class WorkbenchBrowserController {
       if (tool === 'browser_tabs') {
         if (args.action === 'list') return this.listTabs(command);
         const sessionId = ownerSession(command); if (!sessionId) throw new Error('BROWSER_IDENTITY_REQUIRED');
-        if (args.action === 'new') {
+        if (args.action === 'new' || args.action === 'open_file') {
           await this.restorePromise;
+          const file = args.action === 'open_file' && typeof args.filePath === 'string' ? await allowedFile(args.filePath) : undefined;
           await this.authorize(command, allowed);
           this.restoreSessionTabs(sessionId);
-          const url = safeUrl(String(args.url ?? 'about:blank'));
+          if (args.action === 'open_file' && !file) throw new Error('BROWSER_FILE_UNAVAILABLE');
+          const url = file?.url ?? safeUrl(String(args.url ?? 'about:blank'));
           this.requireOwnPreview(sessionId, url);
           const existing = localWorkbenchUrl(url) ? this.findLocalTab(sessionId, url) : undefined;
-          const tab = existing ?? this.createTab(sessionId, url, true, true);
+          const tab = existing ?? this.createTab(sessionId, url, true, true, file);
           tab.managed = true;
           this.persistMetadata();
           this.reveal(tab, url, true);

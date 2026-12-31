@@ -1,4 +1,4 @@
-import type { UserRequest, UserRequestAnswer } from '../shared/user-requests.js';
+import { ELEVATION_STATUS_TEXT, type UserRequest, type UserRequestAnswer } from '../shared/user-requests.js';
 import { el } from './dom.js';
 import { t } from './i18n.js';
 
@@ -13,7 +13,12 @@ export function renderUserRequests(host: HTMLElement, sessionId: string | null, 
   if (!sessionId || !waiting.length) return;
   for (const step of waiting) {
     const card = el('section', 'user-request');
-    card.append(el('strong', '', () => t('Step for you')), el('p', '', step.purpose));
+    card.append(el('strong', '', () => t(step.elevation ? 'Windows administrator approval' : 'Step for you')), el('p', '', step.purpose));
+    const elevation = step.elevation;
+    if (elevation) {
+      const status = el('p', '', () => t(ELEVATION_STATUS_TEXT[elevation.state]));
+      status.setAttribute('role', 'status'); card.append(status);
+    }
     if (step.command) {
       const command = step.command;
       card.append(el('pre', '', command));

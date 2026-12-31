@@ -29,7 +29,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isNativeModelId, isProModel } from '../../shared/chat-models.js';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
-import { userRequestSchema, userRequestsFileSchema, type UserRequest, type UserRequestAnswer } from '../../shared/user-requests.js';
+import { userRequestSchema, userRequestsFileSchema, type ElevationState, type UserRequest, type UserRequestAnswer } from '../../shared/user-requests.js';
 import type {
   AssetRef,
   Handoff,
@@ -3423,20 +3423,36 @@ export async function readSessionUserRequests(id: string): Promise<UserRequest[]
 }
 
 export async function fileUserRequest(id: string, conversationId: string,
-  request: Omit<UserRequest, 'id' | 'state' | 'createdAt' | 'answeredAt'>): Promise<UserRequest | null> {
+  request: Omit<UserRequest, 'id' | 'state' | 'createdAt' | 'answeredAt'>, onCreated?: () => void): Promise<UserRequest | null> {
   const entry = await ensureOpen(id);
   return enqueueSessionOperation(entry, 'file step for user', async () => {
     if (entry.summary.conversationId !== conversationId) return null;
+    if (request.elevation && (entry.summary.activeTurnId !== request.elevation.turnId || request.elevation.conversationId !== conversationId)) return null;
     const rows = await readUserRequestFile(id);
     const waiting = rows.filter(row => row.state === 'open');
-    const duplicate = waiting.find(row => row.command === request.command && row.folder === request.folder &&
+    const duplicate = (request.elevation ? rows : waiting).find(row => row.command === request.command && row.folder === request.folder &&
+      row.elevation?.turnId === request.elevation?.turnId && row.elevation?.conversationId === request.elevation?.conversationId &&
       (row.command || row.purpose === request.purpose));
     if (duplicate) return duplicate;
+    if (request.elevation && rows.some(row => row.elevation?.turnId === request.elevation?.turnId &&
+      row.elevation?.conversationId === conversationId && ['requested', 'declined', 'unconfirmed'].includes(row.elevation.state))) return null;
     if (waiting.length >= 20) return null;
     const step = userRequestSchema.parse({ ...request, id: randomUUID(), state: 'open', createdAt: Date.now() });
     const retained = rows.filter(row => row.state !== 'open').slice(-(59 - waiting.length));
     await writeUserRequestFile(id, [...retained, ...waiting, step].sort((a, b) => a.createdAt - b.createdAt));
+    onCreated?.();
     return step;
+  });
+}
+
+export async function settleUserElevation(sessionId: string, requestId: string, state: Exclude<ElevationState, 'requested'>): Promise<void> {
+  const entry = await ensureOpen(sessionId);
+  await enqueueSessionOperation(entry, 'settle Windows approval request', async () => {
+    const rows = await readUserRequestFile(sessionId);
+    const request = rows.find(row => row.id === requestId);
+    if (request?.elevation?.state !== 'requested') return;
+    const settled = { ...request, elevation: { ...request.elevation, state } };
+    await writeUserRequestFile(sessionId, rows.map(row => row === request ? settled : row));
   });
 }
 

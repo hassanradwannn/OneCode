@@ -23,6 +23,7 @@ import { deliveryNoticeExpiresAt, inputDeliveryInProgress, pendingMessages, pend
 import { settleRemotePoll } from './poll.js';
 import { installRemoteViewport, useComposerHeight } from './composer-layout.js';
 import { RemoteWorkbench } from './workbench-browser.js';
+import { ELEVATION_STATUS_TEXT } from '../shared/user-requests.js';
 
 type RemoteAppearance = { theme: 'system' | 'dark' | 'light'; textSize: 'default' | 'large' | 'extra' };
 function loadAppearance(): RemoteAppearance {
@@ -573,7 +574,8 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           <ul>{currentDetail.recoveryEpisode.items.map((item, index) => <li key={`${item.time}-${index}`}>{new Date(item.time).toLocaleTimeString()} · {item.text}</li>)}</ul>
         </details>}
         {selected && currentDetail?.userRequests?.filter(step => step.state === 'open').map(step => <section className="remote-user-step" key={step.id}>
-          <strong>Step for you</strong><p>{step.purpose}</p>
+          <strong>{step.elevation ? 'Windows administrator approval' : 'Step for you'}</strong><p>{step.purpose}</p>
+          {step.elevation && <p role="status">{ELEVATION_STATUS_TEXT[step.elevation.state]}</p>}
           {step.command && <><pre>{step.command}</pre><button type="button" onClick={() => { void navigator.clipboard.writeText(step.command!).catch(error => setError((error as Error).message)); }}>Copy command</button></>}
           {step.folder && <p>Folder · {step.folder}</p>}{step.constraints && <p>{step.constraints}</p>}
           {!!step.expected?.length && <ul>{step.expected.map((text, at) => <li key={at}>{text}</li>)}</ul>}

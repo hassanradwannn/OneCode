@@ -9,16 +9,18 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
   const forward = el('button', 'btn btn-icon') as HTMLButtonElement; forward.type = 'button'; forward.append(icon('i-arrow-right')); ui(forward, 'title', () => t('Forward'));
   const reload = el('button', 'btn btn-icon') as HTMLButtonElement; reload.type = 'button'; reload.append(icon('i-retry')); ui(reload, 'title', () => t('Reload'));
   const address = document.createElement('input'); address.className = 'workbench-browser-address'; address.type = 'text'; address.spellcheck = false;
-  address.autocomplete = 'off'; address.setAttribute('aria-label', t('Address'));
+  address.autocomplete = 'off'; ui(address, 'aria-label', () => t('Search or enter address')); ui(address, 'placeholder', () => t('Search or enter address'));
   const agent = el('span', 'workbench-browser-agent'); agent.hidden = true; agent.append(icon('i-bolt'), el('span', '', () => t('Agent control')));
   const tabStrip = el('div', 'workbench-browser-tabs');
   tabStrip.setAttribute('role', 'tablist'); ui(tabStrip, 'aria-label', () => t('Browser tabs'));
   const add = el('button', 'btn btn-icon') as HTMLButtonElement; add.type = 'button'; add.append(icon('i-plus')); ui(add, 'title', () => t('New tab'));
   const close = el('button', 'btn btn-icon') as HTMLButtonElement; close.type = 'button'; close.append(icon('i-x')); ui(close, 'title', () => t('Close tab'));
+  const file = el('button', 'btn btn-icon') as HTMLButtonElement; file.type = 'button'; file.append(icon('i-folder'));
+  ui(file, 'title', () => t('Open file')); ui(file, 'aria-label', () => t('Open file'));
   const context = el('button', 'btn btn-icon') as HTMLButtonElement;
-  context.type = 'button'; context.append(icon('i-link')); ui(context, 'title', () => t('Add page to context'));
-  ui(context, 'aria-label', () => t('Add page to context')); context.hidden = !options.addContext;
-  toolbar.append(back, forward, reload, address, agent, context, add, close);
+  context.type = 'button'; context.append(icon('i-link')); ui(context, 'title', () => t('Comment on page'));
+  ui(context, 'aria-label', () => t('Comment on page')); context.hidden = !options.addContext;
+  toolbar.append(back, forward, reload, address, agent, file, context, add, close);
   const viewport = el('div', 'workbench-browser-viewport');
   viewport.setAttribute('role', 'region'); viewport.setAttribute('aria-label', t('Browser page'));
   const empty = el('div', 'workbench-browser-empty', () => t('Open a tab to browse a page here.')); viewport.append(empty);
@@ -86,7 +88,7 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
     agent.hidden = !active?.modelControlled; agent.title = active?.modelControlled ? t('The coding agent can interact with this exact tab.') : '';
     empty.hidden = !!active; conflict.hidden = !active?.previewConflict;
     address.disabled = !active;
-    context.disabled = !active || active.loading || !/^https?:/.test(active.url) || active.previewConflict === true;
+    context.disabled = !active || active.loading || !/^(?:https?|file):/.test(active.url) || active.previewConflict === true;
     if (previous?.id !== active?.id || document.activeElement !== address) address.value = active?.url ?? '';
     if (!active || active.previewConflict) { if (sessionId) hideNative(sessionId); }
     else schedulePresentation();
@@ -145,13 +147,14 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
     void select(ids[next]!);
   });
   add.addEventListener('click', () => void newTab());
+  file.addEventListener('click', () => { if (sessionId) hideNative(sessionId); void apply(id => window.api.workbenchBrowserOpenFile(id)); });
   context.addEventListener('click', async () => {
     const id = sessionId, tab = current(), owner = generation;
     if (!id || !tab || context.disabled) return;
     const reply = await window.api.workbenchBrowserContext(id, tab.id).catch(() => null);
     if (owner !== generation || id !== sessionId || tab.id !== current()?.id) return;
     if (!reply?.ok) { toast(t(reply?.error ?? 'Could not read the page.')); return; }
-    options.addContext?.(workbenchContextText(reply.data));
+    options.addContext?.(`${workbenchContextText(reply.data)}\n\n${t('Page feedback:')}\n`);
   });
   close.addEventListener('click', () => {
     const tab = current();

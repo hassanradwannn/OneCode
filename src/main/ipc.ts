@@ -1480,6 +1480,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     const { sessionId, tabId } = z.object({ sessionId: artifactSessionId, tabId: z.number().int().positive() }).strict().parse(payload);
     await browserSession(sessionId); return workbenchBrowser.context(sessionId, tabId);
   });
+  handle('workbenchBrowser:openFile', async payload => {
+    const { sessionId } = z.object({ sessionId: artifactSessionId }).strict().parse(payload);
+    await browserSession(sessionId);
+    const window = getWindow();
+    if (!window || window.isDestroyed()) throw new Error('Open the OneCode window first.');
+    const choice = await dialog.showOpenDialog(window, { title: 'Open file in Workbench', properties: ['openFile'] });
+    const file = choice.filePaths[0];
+    return choice.canceled || !file ? workbenchBrowser.state(sessionId) : workbenchBrowser.openFile(sessionId, file);
+  });
   handle('workbenchBrowser:ensure', async payload => {
     const { sessionId, url } = z.object({ sessionId: artifactSessionId, url: z.string().max(8192).optional() }).strict().parse(payload);
     await browserSession(sessionId); return workbenchBrowser.ensure(sessionId, url);

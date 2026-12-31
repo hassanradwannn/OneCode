@@ -187,7 +187,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         z.object({ action: z.literal('context'), tabId: z.number().int().positive() }).strict()
       ]).parse(await body(req));
       await checkRoute(); if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
-      const result = input.action === 'open' ? await workbench.ensure(sessionId, input.url)
+      const result = input.action === 'open' ? await workbench.openAddress(sessionId, input.url)
         : input.action === 'select' ? workbench.select(sessionId, input.tabId) : await workbench.context(sessionId, input.tabId);
       if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
       json(res, 200, result); return;
