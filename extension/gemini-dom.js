@@ -725,6 +725,8 @@ var CLF_DOM = (() => {
       if (nodes.length) {
         const last = nodes[nodes.length - 1];
         range.setStart(last, last.length);
+      } else if (box.firstElementChild?.nodeName === 'P' && !afterNode) {
+        range.setStart(box.firstElementChild, 0);
       } else {
         range.selectNodeContents(afterNode || box);
       }
@@ -737,16 +739,25 @@ var CLF_DOM = (() => {
       if (nodes.length) {
         range.setStart(nodes[0], 0);
         range.setEnd(nodes[nodes.length - 1], nodes[nodes.length - 1].length);
+      } else if (box.firstElementChild?.nodeName === 'P') {
+        range.setStart(box.firstElementChild, 0);
+        range.collapse(true);
       } else {
         range.selectNodeContents(box);
       }
     }
-    selection.removeAllRanges();
-    selection.addRange(range);
-    document.dispatchEvent(new Event('selectionchange'));
+    const existing = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const sameRange = Boolean(existing &&
+      existing.startContainer === range.startContainer && existing.startOffset === range.startOffset &&
+      existing.endContainer === range.endContainer && existing.endOffset === range.endOffset);
+    if (!sameRange) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    }
     return range;
   }
-  function dispatchLexicalText(box, inserted, applied, replaceAll = false) {
+  function dispatchLexicalText(box, inserted, applied, replaceAll = false, preferExecCommand = false) {
     if (!inserted) {
       box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'deleteContentBackward' }));
       if (applied()) return true;
@@ -758,7 +769,12 @@ var CLF_DOM = (() => {
     if (replaceAll && blockText(box)) {
       box.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'deleteContentBackward' }));
     }
-    if (!normalized.includes('\n')) return document.execCommand?.('insertText', false, normalized) ?? null;
+    if (preferExecCommand && !normalized.includes('\n')) {
+      const reported = document.execCommand?.('insertText', false, normalized) ?? null;
+      // Lexical flushes execCommand('insertText') on a microtask. Never fire a
+      // second paste when execCommand already reported true (which yields '@@').
+      if (applied() || reported === true) return reported ?? true;
+    }
     const before = blockText(box);
     const transfer = typeof DataTransfer === 'function' ? new DataTransfer() : null;
     if (transfer) {
@@ -773,6 +789,7 @@ var CLF_DOM = (() => {
       }
     }
     if (blockText(box) === before) {
+      if (!normalized.includes('\n')) return document.execCommand?.('insertText', false, normalized) ?? null;
       const lines = normalized.split('\n');
       if (replaceAll && before && !lines[0]) document.execCommand?.('delete', false);
       let ok = true;
@@ -826,9 +843,10 @@ var CLF_DOM = (() => {
       const expectedVisible = (mention && next ? `@${mention.name} ` : '') + next;
       const applied = () => compact(blockText(box)) === compact(expectedVisible);
       // Lexical strips newlines on execCommand('insertText'); use native plain-text paste
-      // (with insertFromPaste / line-by-line fallbacks) when editing Gemini's Lexical composer.
+      // (with insertFromPaste / line-by-line fallbacks) when editing Gemini's Lexical composer,
+      // while keeping execCommand('insertText') for the native '@' mention trigger.
       const reported = lexical
-        ? dispatchLexicalText(box, inserted, applied, !(mention && next))
+        ? dispatchLexicalText(box, inserted, applied, !(mention && next), inserted === '@')
         : document.execCommand?.('insertText', false, inserted);
       observeEdit?.({ reported: reported ?? null, applied: applied() });
       // Gemini can handle beforeinput and mutate Quill, then return false from
@@ -973,7 +991,7 @@ var CLF_DOM = (() => {
       edit.revoked ? 'connector-user-edit' : !transitionOwns(box, original) ? 'connector-draft-changed' :
       !current() ? 'connector-lifetime-revoked' : 'connector-preparation-revoked';
     const beforeClear = blockText(box);
-    let clearing = true, awaitingToken = false, selected = false, handedOff = false;
+    let clearing = true, awaitingSelector = null, awaitingToken = false, selected = false, handedOff = false;
     const beforeTokens = new Set();
     const selectionCurrent = () => {
       if (!edit.revoked && composer() === box && location.href === route) {
@@ -981,6 +999,7 @@ var CLF_DOM = (() => {
         // Quill can briefly paint the previous draft before its own clear
         // commits. Wait for the empty editor without leasing any other text.
         if (clearing && (!raw || raw === beforeClear)) snapshot(true);
+        if (awaitingSelector && (!raw || compact(raw) === '@' || compact(raw) === compact(awaitingSelector))) snapshot(true);
         if (awaitingToken) {
           // The native token is proof only after our exact menu click while
           // the selector contains this token alone.
@@ -1042,12 +1061,25 @@ var CLF_DOM = (() => {
     // prove the native paragraph caret instead of waiting for that stale range.
     if (!ownEdit(() => establishEmptyCaret(box)) || !selectionCurrent())
       return refused(selectionCurrent() ? 'connector-empty-caret-unconfirmed' : revokedReason());
-    if (isLexicalEditor(box)) document.dispatchEvent(new Event('selectionchange'));
+    if (isLexicalEditor(box)) {
+      document.dispatchEvent(new Event('selectionchange'));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      if (!selectionCurrent()) return refused(revokedReason());
+    }
     // Chromium may reject execCommand for this editor. Use the same verified
     // input-event fallback as task insertion, then require Gemini's real menu.
     const beforeMenuItems = new Set(all('[role="option"],[role="menuitem"],mat-option,button.at-mentions-v2-item').filter(shown));
     let selectorEdit = null;
-    if (!ownEdit(() => insertPrompt('@', true, null, result => { selectorEdit = result; }))) return refused('connector-selector-insert-refused');
+    awaitingSelector = '@';
+    const selectorInserted = ownEdit(() => insertPrompt('@', true, null, result => { selectorEdit = result; }));
+    if (!selectorInserted && !(isLexicalEditor(box) && selectorEdit?.reported === true)) {
+      awaitingSelector = null;
+      return refused('connector-selector-insert-refused');
+    }
+    if (isLexicalEditor(box) && compact(blockText(box)) !== '@') {
+      await waitFor(() => compact(blockText(box)) === '@', selectionCurrent, 1000);
+    }
+    awaitingSelector = null;
     let selectorQuery = '@';
     snapshot(true);
     if (compact(blockText(box)) !== '@') return refused('connector-selector-text-unconfirmed');
@@ -1075,11 +1107,24 @@ var CLF_DOM = (() => {
       await waitFor(anyMenuVisible, selectionCurrent, Math.min(2000, menuTimeoutMs));
       choices = findMenuMatch();
       if (!choices && selectionCurrent() && compact(blockText(box)) === '@') {
-        ownEdit(() => {
-          selectLexicalRange(box, 'end');
-          document.execCommand?.('insertText', false, requestedName);
-        });
+        const nodes = lexicalTextNodes(box);
+        const last = nodes[nodes.length - 1];
+        const sel = document.getSelection();
+        const atEnd = Boolean(last && sel?.isCollapsed && sel.anchorNode === last && sel.anchorOffset === last.length);
+        if (!atEnd) {
+          ownEdit(() => selectLexicalRange(box, 'end'));
+          await new Promise(resolve => setTimeout(resolve, 40));
+          if (!selectionCurrent()) return refused(revokedReason());
+        }
         selectorQuery = `@${requestedName}`;
+        awaitingSelector = selectorQuery;
+        ownEdit(() => {
+          dispatchLexicalText(box, requestedName, () => compact(blockText(box)) === compact(selectorQuery), false, true);
+        });
+        if (compact(blockText(box)) !== compact(selectorQuery)) {
+          await waitFor(() => compact(blockText(box)) === compact(selectorQuery), selectionCurrent, 1000);
+        }
+        awaitingSelector = null;
         snapshot(true);
         choices = await waitFor(findMenuMatch, selectionCurrent, menuTimeoutMs);
       }
@@ -1113,6 +1158,11 @@ var CLF_DOM = (() => {
     if (!selectionCurrent()) return refused(revokedReason());
     const tokenProof = provenMention(box);
     if (!tokenProof) return refused('connector-token-unconfirmed');
+    if (isLexicalEditor(box)) {
+      ownEdit(() => selectLexicalRange(box, 'end', tokenProof.node.parentElement || box));
+      await new Promise(resolve => setTimeout(resolve, 40));
+      if (!selectionCurrent()) return refused(revokedReason());
+    }
     awaitingToken = false;
     const originalTokenMarkup = tokenProof.node.outerHTML;
     let restoreEdit = null;
@@ -1634,7 +1684,14 @@ var CLF_DOM = (() => {
     if (connector && !confirmedMention(connector, box)) return refused('connector-token-unconfirmed');
     const mentionProof = connector ? provenMention(box) : null;
     const mentionMarkup = mentionProof?.node.outerHTML;
-    if (binding && !nativeMedia && !appendSessionFrame(box, binding)) return refused('session-context-not-inserted');
+    if (binding && !nativeMedia) {
+      if (isLexicalEditor(box)) {
+        selectLexicalRange(box, 'end');
+        await new Promise(resolve => setTimeout(resolve, 40));
+        if (!current()) return refused('send-revoked');
+      }
+      if (!appendSessionFrame(box, binding)) return refused('session-context-not-inserted');
+    }
     const wireText = compact(blockText(box));
     const composerHost = composerBox();
     let sendDraftEdited = false;
