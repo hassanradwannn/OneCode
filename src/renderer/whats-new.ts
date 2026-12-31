@@ -16,6 +16,15 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.9': {
+    lead: () => 'Use the Workbench browser from your chat, open files inside Remote, and keep tool-using sessions moving.',
+    highlights: [
+      { icon: 'i-globe', title: () => 'Browse and comment in Workbench', text: () => 'Agents can open links, search the web, inspect pages, and act with a cursor inside their Workbench tab. Comment on page adds the current URL and page context to your draft.' },
+      { icon: 'i-file-text', title: () => 'Open files and older chats in Remote', text: () => 'Supported workspace and provider files open in OneCode. Older conversations load in message order.' },
+      { icon: 'i-steps', title: () => 'Continue tool-using sessions', text: () => 'Local API turns can continue using tools without a fixed call count. A verified browser-provider cutoff can continue in the same chat.' },
+      { icon: 'i-check-circle', title: () => 'Request Windows administrator approval', text: () => 'An agent can launch the Windows consent prompt for an authorized PowerShell command. The chat card shows the command and launch status.' }
+    ]
+  },
   '1.8.8': {
     lead: () => 'Auto Always-allow approvals in Desktop & Remote, unbounded tool runs, and Gemini Neon/Ubuntu fixes.',
     highlights: [

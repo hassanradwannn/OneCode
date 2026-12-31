@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.9] — 2026-12-31
+
+Add an agent-controlled Workbench browser with web search, local HTML and PDF viewing, and page feedback. Keep supported file links inside Remote and restore older chats in message order. Continue verified provider tool cutoffs in the same session, retain Gemini approval handling, and add native Windows administrator approval requests. OneCode reuses an installed CUA Driver and includes a bundled fallback. See [1.8.9 notes](docs/release-notes/v1.8.9.md).
+
 ## [1.8.8] — 2026-12-31
 
 Add Gemini Neon approval card support with automatic **Always allow** clicking and clickable **Allow once / Always allow / Deny** buttons in both OneCode Desktop and OneCode Remote; remove local API tool-call and iteration hard caps, raise Core `exec` to 256 calls, and auto-continue browser turns cut off by provider per-turn tool-call caps; fix Gemini Quill `@` connector filtering, delayed Ubuntu Angular Thinking-level discovery/selection, and Neon/Quill Steer settle + silence-tracking handoffs. See [1.8.8 notes](docs/release-notes/v1.8.8.md).
