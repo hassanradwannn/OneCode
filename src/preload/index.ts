@@ -21,7 +21,7 @@ import type { ProjectDirectoryListing, ProjectFileMutationResult, ProjectFilePre
 import type { ProjectGitChanged, ProjectGitDiff, ProjectGitSnapshot } from '../shared/project-git.js';
 import type { ArtifactExportResult, ArtifactOpenRequest, ArtifactPatchOperation, ArtifactSnapshot, ArtifactSummary } from '../shared/artifact.js';
 import type { NativeMediaItem, NativeMediaSaveResult, NativeVideoPlayback, NativeVideoPlaybackChunk } from '../shared/native-media.js';
-import type { WorkbenchBrowserBounds, WorkbenchBrowserState } from '../shared/workbench-browser.js';
+import type { WorkbenchBrowserBounds, WorkbenchBrowserContext, WorkbenchBrowserState } from '../shared/workbench-browser.js';
 import type { PetLibraryState, PetOverlayControlState, PetRuntimeAsset } from '../shared/pets.js';
 import type { SkillSummary, ManagedSkill, GitHubSkillUpdateCheck, SkillLibrary, SkillsDraftScope } from '../shared/skills.js';
 import type { RunningToolActivity, SessionChange, SessionSearchReply, SessionSearchLocation, ToolEditReview } from '../shared/session.js';
@@ -369,6 +369,7 @@ const api = {
     return () => ipcRenderer.removeListener('artifacts:open', wrapped);
   },
   workbenchBrowserState: (sessionId: string) => call<WorkbenchBrowserState>('workbenchBrowser:state', { sessionId }),
+  workbenchBrowserContext: (sessionId: string, tabId: number) => call<WorkbenchBrowserContext>('workbenchBrowser:context', { sessionId, tabId }),
   workbenchBrowserEnsure: (sessionId: string, url?: string) => call<WorkbenchBrowserState>('workbenchBrowser:ensure', { sessionId, ...(url ? { url } : {}) }),
   workbenchBrowserNew: (sessionId: string, url?: string) => call<WorkbenchBrowserState>('workbenchBrowser:new', { sessionId, ...(url ? { url } : {}) }),
   workbenchBrowserSelect: (sessionId: string, tabId: number) => call<WorkbenchBrowserState>('workbenchBrowser:select', { sessionId, tabId }),

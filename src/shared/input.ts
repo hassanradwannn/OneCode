@@ -82,7 +82,8 @@ const SUPERSEDED_CONTINUE_NOTICES = new Set([
   'Automatic Continue was not needed: the page shows a finished answer.'
 ]);
 export function automaticInput(row: Pick<InputNotice, 'recovery' | 'finishOwner' | 'purpose' | 'scheduleId'>): boolean {
-  return !!row.recovery || (!!row.finishOwner && !row.finishOwner.userRequested) || row.purpose === 'rotation' || !!row.scheduleId;
+  return !!row.recovery || (!!row.finishOwner && !row.finishOwner.userRequested) || row.purpose === 'rotation' ||
+    row.purpose === 'tool-limit-continue' || !!row.scheduleId;
 }
 /** Hide failed automatic drafts, retaining the original outbox receipt for late
  * ACKs and task proof. Presentation expiry can never refund a Send. */

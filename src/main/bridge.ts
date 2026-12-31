@@ -9883,11 +9883,6 @@ async function noteRecoveryObservations(
   // guards actual send/compaction. Replayed finals cannot consume newer work.
   if (completedFinal && terminalGrant && activeUntil.get(conversationId) === terminalGrant &&
       terminalGrant.sessionId === sessionId && (terminalGrant.turnId ?? null) === (finalTurn ?? null)) endActivity(conversationId);
-  if (completedFinal && finalTurn && sessionId && !goalActiveFor(conversationId) &&
-      recoveryInputAllowed(sessionId, conversationId) && !approvalCardWaiting(conversationId) &&
-      runningToolCalls(conversationId) === 0 && isToolLimitCutoffText(completedFinal.text)) {
-    void maybeAutoContinueToolLimit(sessionId, conversationId, finalTurn).catch(() => undefined);
-  }
   else if (mcpTerminal && terminalGrant && activeUntil.get(conversationId) === terminalGrant) {
     terminalGrant.mcpBacked = true;
     // A completed tool-only response can still acquire its missing final text.
@@ -9899,6 +9894,11 @@ async function noteRecoveryObservations(
       terminalGrant.until = terminalGrant.evidenceAt + CHAT_SILENCE_MS;
       armSilenceSweep();
     }
+  }
+  if (completedFinal && finalTurn && sessionId && !goalActiveFor(conversationId) &&
+      recoveryInputAllowed(sessionId, conversationId) && !approvalCardWaiting(conversationId) &&
+      runningToolCalls(conversationId) === 0 && isToolLimitCutoffText(completedFinal.text)) {
+    await maybeAutoContinueToolLimit(sessionId, conversationId, finalTurn);
   }
   if (!completedFinal && !thinkingFailed && !mcpTerminal && !awaitingSilenceRefresh && (proTerminal || (activity.terminal && terminalGrant?.model !== 'pro'))) {
     if (proTerminal) endActivity(conversationId);
@@ -10445,22 +10445,17 @@ async function inspectSilentChats(now: number): Promise<{ queued: boolean; spent
   return { queued, spent, inspected };
 }
 
-/** Retires a confirmed one-shot silence recovery after the caller has handled any Worker slot. */
-const toolLimitContinuedTurns = new Set<string>();
 async function maybeAutoContinueToolLimit(sessionId: string, conversationId: string, turnId: string): Promise<void> {
-  const key = `${conversationId}:${turnId}`;
-  if (toolLimitContinuedTurns.has(key)) return;
   if (!await turnHasMcpCall(sessionId, conversationId, turnId)) return;
-  if (!recoveryInputAllowed(sessionId, conversationId) || approvalCardWaiting(conversationId) || runningToolCalls(conversationId) > 0) return;
-  toolLimitContinuedTurns.add(key);
-  if (toolLimitContinuedTurns.size > 500) toolLimitContinuedTurns.delete(toolLimitContinuedTurns.values().next().value!);
-  const filed = await fileToolLimitContinueInput(sessionId, conversationId, turnId);
+  if (!recoveryInputAllowed(sessionId, conversationId) || goalActiveFor(conversationId) || approvalCardWaiting(conversationId) || runningToolCalls(conversationId) > 0) return;
+  const filed = await fileToolLimitContinueInput(sessionId, conversationId, turnId).catch(() => null);
   if (filed) {
     logInfo(`bridge: ${conversationId} hit a provider per-turn tool-call cap on turn ${turnId}; queued automatic Continue`);
     wakeBrowserWork();
   }
 }
 
+/** Retires a confirmed one-shot silence recovery after the caller has handled any Worker slot. */
 function finishSilentChats(conversationIds: readonly string[], inspected?: SpentSilence): void {
   for (const conversationId of conversationIds) {
     const seen = inspected?.get(conversationId);

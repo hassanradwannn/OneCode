@@ -22,6 +22,7 @@ import { isGitRepository } from '../toolchain.js';
 import type { ToolContext } from './kernel.js';
 import { surfaceDefinition, configuredConnectorName, type SurfaceId } from './surfaces.js';
 import { geminiBindingsEnabled } from '../gemini/bindings.js';
+import { DESKTOP_CUA_GUIDANCE, WORKBENCH_TOOL_GUIDANCE } from './browser-guidance.js';
 
 export const USER_STEP_INSTRUCTIONS = 'For a step only the person can do, use the current OneCode Core connector’s ask_user_to_run and check its status with user_request_status. If native tool schemas are cached, use those methods inside Core exec or discover and call them through Core plugins. The separate Plugins connector does not expose these Core methods. The step card is a request to the person, never an execution or a way around a permission decision.';
 
@@ -41,10 +42,11 @@ export function serverInstructions(
 }
 
 function browserInstructions(surface: 'core' | 'desktop' = 'desktop'): string {
+  if (surface === 'core') return WORKBENCH_TOOL_GUIDANCE;
   return [
     'Browser control supports OneCode’s built-in Workbench browser and the companion extension in your existing browser. Prefer browser_* tools for web work. To show a running local website in the sidebar, list browsers, choose the Workbench browserId, then browser_tabs action=new with the exact HTTP URL. It is available without a manually opened tab and requests the calling chat’s sidebar. Keep a server-backed app in that browser rather than recreating it as an offline artifact. Tools do not move the OS cursor or foreground Chrome.',
     'Start with browser_tabs action=list and choose a returned tabId by title/URL. access.snapshot and access.input distinguish DOM reading from interaction; pendingUrl identifies a destination still loading. browser_snapshot reads existing HTTP(S) tabs directly, including protected ChatGPT pages and foreign attachments. An attach refusal does not require another tab: inspect that same tab. Attach for input, screenshots and captured diagnostics. action=new starts the requested URL directly in a background tab; created and attached are separate facts. If created is true and attached is false, inspect or attach that same tab instead of repeating new. Release leaves it open. No additional per-tab confirmation is required.',
-    `Keep existing-browser work on this ${surface === 'core' ? 'Core' : 'Desktop'} connector. External Playwright/browser plugins can launch a separate empty browser on about:blank; they do not inherit this browser\'s tabs, login, tabId or refs. Switching connectors or opening duplicate provider chats cannot repair an ownership or protected-input refusal. Use browser_snapshot for the available read path.`,
+    'Keep paired-browser work on the Desktop connector. Other browser integrations have their own tabs and refs. Use browser_snapshot to inspect a protected tab.',
     'Unattached/foreign browser_snapshot returns inspectionOnly and documentId without action refs. Your attached tab returns refs/pageId; mode:inspect preserves existing refs. format:dom adds bounded element attributes, CSS and rectangles for DOM/layout diagnosis without arbitrary JavaScript. selector scopes to a CSS subtree such as main. filter is a literal case-insensitive match, not regex. Truncation never proves absence. Snapshot again after navigation or stale refs. Attached frameId selects an observed iframe; inspection uses document: frameIds. browser_screenshot supplies image-pixel coordinates and screenshotId; full-page images are inspection-only.',
     'browser_action clicks, hovers, fills, types, selects, sends key chords, scrolls, drags and handles dialogs. browser_navigate opens URLs/history/reloads in the same owned tab. browser_evaluate executes one page JavaScript expression, including async results, for application state and diagnostics. Wrap multiple statements in an IIFE returning the needed value. It has no Node or filesystem API. Use native browser input for ordinary interaction and evaluate for development/debugging.',
     'browser_console and browser_network capture events from attachment onward, with cursors and filters. Attach before reproducing a problem. Request one requestId to inspect headers/body; absence from a bounded buffer is not proof no request occurred. Chrome debugger cancellation/DevTools can detach a tab.',
@@ -52,6 +54,7 @@ function browserInstructions(surface: 'core' | 'desktop' = 'desktop'): string {
     'Use this connector’s exec to compose tools.browser_* calls. Emit concise text and explicitly forward screenshot image blocks with image(block); image bytes belong only in image blocks, never text/base64 dumps.'
   ].join('\n');
 }
+
 
 /** Same complete source as MCP initialization, evaluated when a user send is prepared. */
 export async function currentCoreInstructions(library?: SkillLibrary): Promise<string> {
@@ -114,6 +117,8 @@ function coreInstructions(ctx: ToolContext, platform: NodeJS.Platform, skills: s
     `Use ${surfaceDefinition('core').connectorName} for files, terminal, plans, workers, browser and desktop tools. Discover missing relevant integrations through plugins action=list, then action=schema and action=call. One provider connector reaches all enabled OneCode capabilities; live permissions decide access.`,
     'No separate @Plugins mention is needed. Use plugins action=install with installation for a user-requested integration; it requires Command execution and Create files. Configure sign-in/secrets in Settings. Calls use arguments, not args, and retain live binding, Block and Trust guards.',
     pluginDiscoveryInstructions(configuredConnectorName('core'), mcpProvider()),
+    ...(caps.workbench ? [WORKBENCH_TOOL_GUIDANCE] : []),
+    ...(caps.screen || caps.control ? [DESKTOP_CUA_GUIDANCE] : []),
     artifactDiscoveryInstructions(caps),
     `Host: ${host}. Roots: ${roots}`,
     `Current Core authority (informational; live guards decide): ${authority}; read-only=${ctx.readOnly ? 'on' : 'off'}; plans=${sessionTools ? 'on' : 'off'}; workers=${agentTools ? 'on' : 'off'}.`,

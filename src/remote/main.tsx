@@ -1,5 +1,5 @@
 import { scheduleCadence, type ChatSchedule } from '../shared/chat-schedules.js';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { PREVIEW_LAYOUT_EVENT } from '../renderer/preview-layout.js';
 import { createRoot } from 'react-dom/client';
 import type { RemoteBootstrap, RemotePreferences, RemoteSession, RemoteSessionDetail, RemoteSessionList } from '../shared/remote.js';
@@ -10,6 +10,7 @@ import { request, action, setRemoteToken, hasRemoteToken, hasRemoteLink, connect
 import '../renderer/chat-content.css';
 import './remote.css';
 import './presentations.css';
+import './workspace-reader.css';
 import { Icon, ModelMenu, DictationButton, NativeReasoningSwitch } from './composer-controls.js';
 import { Transcript, CurrentPlan, AuthoredText } from './transcript.js';
 import { useComposerCompletion } from './composer-completion.js';
@@ -21,6 +22,7 @@ import { CONTROL_EVENTS_PAGE_SIZE } from '../shared/control-limits.js';
 import { deliveryNoticeExpiresAt, inputDeliveryInProgress, pendingMessages, pendingMessageStatus, retireSubmittedDraft, type OptimisticMessage } from './pending-messages.js';
 import { settleRemotePoll } from './poll.js';
 import { installRemoteViewport, useComposerHeight } from './composer-layout.js';
+import { RemoteWorkbench } from './workbench-browser.js';
 
 type RemoteAppearance = { theme: 'system' | 'dark' | 'light'; textSize: 'default' | 'large' | 'extra' };
 function loadAppearance(): RemoteAppearance {
@@ -125,9 +127,12 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const [attachmentPreview, setAttachmentPreview] = useState<{ id: string; name: string; src: string } | null>(null), [previewingAttachment, setPreviewingAttachment] = useState<string | null>(null);
   const [skills, setSkills] = useState<Array<{ id: string; name: string; description: string }>>([]), [showSkills, setShowSkills] = useState(false);
   const [focusOpenId, setFocusOpenId] = useState<string | null>(null);
+  const [workbench, setWorkbench] = useState<{ sessionId: string; url?: string } | null>(null);
+  const [compacting, setCompacting] = useState<string | null>(null);
   const [nextBefore, setNextBefore] = useState<number | null>(null), [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierFailed, setEarlierFailed] = useState(false);
   const earlierFlight = useRef<object | null>(null);
+  const earlierAnchor = useRef<{ sessionId: string; element: HTMLElement | undefined; offset: number } | null>(null);
   const [skillsLoaded, setSkillsLoaded] = useState(false), [skillsLoading, setSkillsLoading] = useState(false), [modelEdited, setModelEdited] = useState(false);
   type PlanDraft = { key: string; text: string; stages: string[] | null; requestId: string | null; busy: boolean; error: string; unconfirmed?: boolean };
   const [plan, setPlan] = useState<PlanDraft | null>(null), plans = useRef(new Map<string, PlanDraft>());
@@ -138,6 +143,10 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const selectedRef = useRef(selected), draftRef = useRef(draft), drafts = useRef(new Map<string, string>()), pane = useRef<HTMLDivElement>(null), following = useRef(true), boot = useRef(bootstrap);
   const composerKey = selected ?? `new:${newProject ?? ''}`;
   const composerKeyRef = useRef(composerKey); composerKeyRef.current = composerKey;
+  const showWorkbench = useCallback((url?: string) => {
+    const sessionId = selectedRef.current;
+    if (sessionId) setWorkbench({ sessionId, url });
+  }, []);
   selectedRef.current = selected; boot.current = bootstrap;
   type Submission = { id: string; key: string; text: string; planKey?: string; checking?: boolean; readingReceipt?: boolean };
   const submission = useRef<Submission | null>(null), listLoaded = useRef(false);
@@ -255,10 +264,16 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     };
     void poll(); return () => { controller.abort(); clearTimeout(timer); };
   }, [selected]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const anchor = earlierAnchor.current, node = pane.current;
+    if (anchor && node && anchor.sessionId === selected) {
+      earlierAnchor.current = null;
+      if (anchor.element?.isConnected) node.scrollTop += anchor.element.getBoundingClientRect().top - anchor.offset;
+      return;
+    }
     if (following.current && boot.current?.preferences.followOutput !== false && !document.activeElement?.matches('.artifact-preview-frame'))
       pane.current?.scrollTo({ top: pane.current.scrollHeight });
-  }, [events, optimistic, view]);
+  }, [events, optimistic, view, selected, historyLoaded]);
   useEffect(() => {
     const node = pane.current;
     if (!node) return;
@@ -288,7 +303,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     if (nextKey === composerKeyRef.current) return;
     composerKeyRef.current = nextKey;
     setNewProject(projectId);
-    earlierFlight.current = null; setEarlierFailed(false);
+    earlierFlight.current = null; earlierAnchor.current = null; setEarlierFailed(false); setWorkbench(null);
     setFocusOpenId(null);
     setHistoryLoaded(false); setHistoryError(''); setError('');
     attachmentDrafts.current.set(composerKey, attachments); setAttachments(attachmentDrafts.current.get(nextKey) ?? []); setMode('off'); setModeChanged(false);
@@ -301,6 +316,14 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   }
   const currentDetail = detail?.session.id === selected ? detail : null;
   const summary = currentDetail?.session ?? sessions.find(row => row.id === selected), activeTurn = currentDetail?.live?.activeTurnId ?? null;
+  const requestCompact = async (cancelling = false) => {
+    const sessionId = selected, conversationId = summary?.conversationId;
+    if (!sessionId || !conversationId || compacting) return;
+    setCompacting(sessionId); setError('');
+    try { await action({ id: crypto.randomUUID(), action: cancelling ? 'cancelCompaction' : 'compact', sessionId, expectedConversationId: conversationId }); }
+    catch (cause) { if (selectedRef.current === sessionId) setError((cause as Error).message); }
+    finally { setCompacting(current => current === sessionId ? null : current); }
+  };
   const unfinishedTurn = currentDetail?.live?.unfinishedTurnId ?? activeTurn;
   const actualProvider = selected ? summary?.provider ?? null : provider;
   const actualMode = modeChanged || !selected ? mode : (['goal', 'loop'].includes(currentDetail?.live?.automation ?? '') ? currentDetail!.live!.automation as 'goal' | 'loop' : 'off');
@@ -482,13 +505,16 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const loadEarlier = async (retry = false) => {
     if (!selected || nextBefore === null || earlierFlight.current || loadingEarlier || (earlierFailed && !retry)) return;
     const flight = {}; earlierFlight.current = flight; setEarlierFailed(false);
-    const target = selected, before = nextBefore, node = pane.current, height = node?.scrollHeight ?? 0, top = node?.scrollTop ?? 0;
+    const target = selected, before = nextBefore;
     following.current = false; setLoadingEarlier(true);
     try {
       const page = await request<ControlApiEvents>(`sessions/${encodeURIComponent(target)}/events?before=${before}&limit=${CONTROL_EVENTS_PAGE_SIZE}&rich=1`);
       if (selectedRef.current !== target || earlierFlight.current !== flight) return;
+      const node = pane.current, edge = node?.getBoundingClientRect().top ?? 0;
+      const element = node && [...node.querySelectorAll<HTMLElement>('[data-history-position]')]
+        .find(row => row.getBoundingClientRect().bottom > edge);
+      earlierAnchor.current = { sessionId: target, element: element ?? undefined, offset: element?.getBoundingClientRect().top ?? 0 };
       setEvents(rows => mergeHistory(rows, page.events)); setNextBefore(page.nextBefore ?? null);
-      requestAnimationFrame(() => { if (pane.current && selectedRef.current === target) pane.current.scrollTop = top + pane.current.scrollHeight - height; });
     } catch (error) { if (selectedRef.current === target && earlierFlight.current === flight) { setEarlierFailed(true); setError((error as Error).message); } }
     finally {
       if (earlierFlight.current === flight) { earlierFlight.current = null; if (selectedRef.current === target) setLoadingEarlier(false); }
@@ -524,8 +550,12 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           {selected && !historyLoaded && !historyError && <div className="history-loading" role="status">Loading chat history…</div>}
           {selected && historyError && <div className="history-loading" role="status">{historyError}</div>}
           {selected && loadingEarlier && <div className="history-loading" role="status">Loading earlier messages…</div>}
+          {selected && nextBefore !== null && !loadingEarlier && !earlierFailed &&
+            <button className="load-history" type="button" onClick={() => void loadEarlier()}>Load earlier messages</button>}
           {selected && earlierFailed && <button type="button" onClick={() => void loadEarlier(true)}>Retry earlier messages</button>}
-          {selected && <Transcript events={events} sessionId={selected} conversationId={detail?.session.id === selected ? detail.session.conversationId : null} openRequestId={focusOpenId} />}
+          {selected && <Transcript events={events} sessionId={selected} conversationId={summary?.conversationId} openRequestId={focusOpenId} openWorkbench={showWorkbench} />}
+          {selected && workbench?.sessionId === selected && <RemoteWorkbench sessionId={selected} initialUrl={workbench.url}
+            close={() => setWorkbench(null)} addContext={text => { updateDraft(draftRef.current ? `${draftRef.current}\n\n${text}` : text); }} />}
           {visiblePending.map(row => <article className="human optimistic" key={row.id}>{row.attachments?.some(file => file.mimeType.startsWith('image/')) && <div className="user-images">{row.attachments!.filter(file => file.mimeType.startsWith('image/')).map(file => <button type="button" className="user-image-thumb" aria-label={`Preview ${file.name}`} onClick={() => { void previewAttachment(file); }}>{file.preview ? <img src={file.preview} alt="" /> : <span className="user-image-loading">{file.name}</span>}</button>)}</div>}<div className="msg" dir="auto"><AuthoredText text={row.text} /></div><div className="delivery-notice"><small>{pendingMessageStatus(row)}</small>
             {selected && deliveryNoticeExpiresAt(row.receipt) !== null && <button type="button" className="dismiss-delivery-notice" aria-label="Dismiss delivery notice" disabled={dismissingNotices.includes(row.id)} onClick={() => { void dismissDeliveryNotice(selected, row.id); }}>×</button>}
           </div></article>)}
@@ -535,6 +565,8 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           {input.canSendNow && input.conversationId === currentDetail?.session.conversationId && (unfinishedTurn || currentDetail?.live?.canSendQueuedWhenIdle) &&
             <button type="button" disabled={!connected} onClick={() => { void mutate({ action: 'sendQueuedNow', sessionId: selected, inputId: input.id, expectedTurnId: unfinishedTurn }); }}>{unfinishedTurn ? 'Steer' : 'Send now'}</button>}
           <button type="button" onClick={() => { void mutate({ action: 'cancel', inputId: input.id }); }}>Cancel</button></div>)}
+         {currentDetail?.live?.job?.busy && <div className="queued" role="status"><span>Compacting conversation…</span>
+           <button type="button" disabled={!connected || compacting === selected} onClick={() => { void requestCompact(true); }}>Cancel</button></div>}
         <CurrentPlan sessionId={selected} plan={currentDetail?.plan} />
         {currentDetail?.recoveryEpisode && <details className={`remote-recovery${currentDetail.recoveryEpisode.stopped ? ' stopped' : ''}`}>
           <summary>{currentDetail.recoveryEpisode.stopped ? 'Recovery stopped' : 'Chat recovery'} · since {new Date(currentDetail.recoveryEpisode.since).toLocaleTimeString()} · {currentDetail.recoveryEpisode.attempts} attempts</summary>
@@ -591,7 +623,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
             : <span className="attachment-name">{file.name}</span>}<button type="button" className="attachment-remove" disabled={sending || !!pending} onClick={() => setAttachments(rows => rows.filter(row => row.id !== file.id))} aria-label={`Remove ${file.name}`}>×</button></span>)}</div>}
           <div className="composer-toolbar">
             <input ref={files} type="file" multiple hidden onChange={event => { void upload(event.target.files); }} />
-            <details className="add-menu" ref={addMenu}><summary aria-label="Add photos, files or skills" aria-disabled={sending || !!pending || uploading} onClick={event => { if (sending || pending || uploading) event.preventDefault(); }}><Icon name="plus" /></summary><div className="model-popover"><button type="button" disabled={uploading || sending || !!pending} onClick={() => files.current?.click()}>Add photos &amp; files</button><button type="button" onClick={async () => { try { setSkills(await request('skills')); setSkillsLoaded(true); setShowSkills(value => !value); } catch (error) { setError((error as Error).message); } }}>Skills <span>＋</span></button>{showSkills && skills.map(skill => <button type="button" key={skill.id} title={skill.description} onClick={() => { updateDraft(`/${skill.id}\n${draft}`); setShowSkills(false); if (addMenu.current) addMenu.current.open = false; }}>{skill.name}</button>)}{showSkills && !skills.length && <small>No installed skills</small>}</div></details>
+             <details className="add-menu" ref={addMenu}><summary aria-label="Add photos, files or skills" aria-disabled={sending || !!pending || uploading} onClick={event => { if (sending || pending || uploading) event.preventDefault(); }}><Icon name="plus" /></summary><div className="model-popover"><button type="button" disabled={uploading || sending || !!pending} onClick={() => files.current?.click()}>Add photos &amp; files</button>{selected && <button type="button" onClick={() => { if (addMenu.current) addMenu.current.open = false; showWorkbench(); }}>Workbench browser</button>}{summary?.conversationId && <button type="button" disabled={!connected || compacting === selected} onClick={() => { if (addMenu.current) addMenu.current.open = false; void requestCompact(); }}>Compact conversation</button>}<button type="button" onClick={async () => { try { setSkills(await request('skills')); setSkillsLoaded(true); setShowSkills(value => !value); } catch (error) { setError((error as Error).message); } }}>Skills <span>＋</span></button>{showSkills && skills.map(skill => <button type="button" key={skill.id} title={skill.description} onClick={() => { updateDraft(`/${skill.id}\n${draft}`); setShowSkills(false); if (addMenu.current) addMenu.current.open = false; }}>{skill.name}</button>)}{showSkills && !skills.length && <small>No installed skills</small>}</div></details>
             <ModelMenu models={catalog?.models.models ?? []} catalog={catalog?.models} model={model} effort={effort} provider={actualProvider ?? undefined} disabled={sending || !!pending} unverified={verifyModelSurface} choose={(nextModel, nextEffort) => {
               const observed = resolveChatModel(catalog?.models.models ?? [], nextModel);
               setModelSurface(observed?.nativeSurface ?? (nextModel === model ? modelSurface : undefined));

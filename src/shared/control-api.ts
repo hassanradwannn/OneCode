@@ -336,6 +336,8 @@ export interface ControlApiEvents {
 
 export interface ControlApiInput {
   id: string;
+  /** The canonical message is recorded at this history position. */
+  historyPosition?: number;
   sessionId: string | null;
   deliveredSessionId: string | null;
   conversationId: string | null;

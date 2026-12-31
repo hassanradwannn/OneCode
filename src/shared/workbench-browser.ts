@@ -23,6 +23,16 @@ export interface WorkbenchBrowserBounds {
   height: number;
 }
 
+export interface WorkbenchBrowserContext { title: string; url: string; selection: string }
+export interface WorkbenchBrowserPreview extends WorkbenchBrowserState {
+  image: { tabId: number; src: string } | null;
+}
+
+export function workbenchContextText(page: WorkbenchBrowserContext): string {
+  return ['Workbench browser context', page.title, page.url, page.selection ? `Selected page text:\n${page.selection}` : '']
+    .filter(Boolean).join('\n');
+}
+
 /** Automatic site previews are limited to local HTTP servers with an explicit port. */
 export function localWorkbenchUrl(value: string): string | null {
   if (!value || value.length > 2048 || /[\s\\]/.test(value)) return null;

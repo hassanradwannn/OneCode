@@ -22,7 +22,7 @@ const bounded = z.number().int().min(1).max(200);
 
 const declarations: Record<BrowserTool, { description: string; inputSchema: z.ZodType }> = {
   browser_tabs: {
-    description: 'Find and operate tabs in OneCode’s built-in Workbench browser or a paired Chrome/Edge companion. List first and choose browserId when several targets are available. For an exact loopback HTTP URL, action:new defaults to Workbench and requests the calling chat’s sidebar. The same local URL reuses its existing Workbench tab. Keep a server-backed site running in Workbench and use its actual standalone bundle for an offline artifact. access.snapshot and access.input are authoritative; Workbench tabs require attach before DOM refs. New reports creation and attachment separately. Attach for input, screenshots, captured diagnostics or JavaScript. Release leaves the page open. Tab handles are scoped to the browser that returned them.',
+    description: 'List or open tabs in this chat’s OneCode Workbench browser. action:new with an HTTP(S) URL opens it in the app without moving the desktop cursor. For paired browser tabs, use the Desktop connector and its returned browserId. A Workbench tab stays usable with the pane closed. Attach for DOM refs, input and screenshots. Reuse an existing Workbench tab for the same local URL.',
     inputSchema: z.object({ action: z.enum(['list', 'attach', 'new', 'release', 'close']), browserId: z.string().uuid().optional(), tabId: tabId.optional(), url: z.string().max(8192).optional(),
       filter:z.string().max(200).optional().describe('List: match title or URL.'),offset:z.number().int().min(0).max(100000).default(0),limit:z.number().int().min(1).max(500).default(100) }).strict()
       .superRefine((v, c) => { if (['attach', 'release', 'close'].includes(v.action) && !v.tabId) c.addIssue({ code: 'custom', path: ['tabId'], message: 'Required for this action' }); })
@@ -74,19 +74,22 @@ const declarations: Record<BrowserTool, { description: string; inputSchema: z.Zo
   }
 };
 
-export function registerBrowserTools(reg: SurfaceRegistrar): void {
+export function registerBrowserTools(reg: SurfaceRegistrar, workbenchOnly = false): void {
   for (const [name, declaration] of Object.entries(declarations)) {
     const tool = name as BrowserTool;
     const normallyWrites = browserToolWrites(tool, {});
-    if (!(normallyWrites ? reg.exposedCaps.control : reg.exposedCaps.screen)) continue;
+    if (!reg.exposedCaps.workbench && (workbenchOnly || !(normallyWrites ? reg.exposedCaps.control : reg.exposedCaps.screen))) continue;
     reg.register(tool, toolDeclaration(tool, () => ({ ...declaration,
       annotations: { readOnlyHint: !normallyWrites && tool !== 'browser_tabs', destructiveHint: normallyWrites || tool === 'browser_tabs', idempotentHint: !normallyWrites && tool !== 'browser_tabs', openWorldHint: true }
     })), input => {
       const args = input as Record<string, unknown>;
-      const capability = browserToolWrites(tool, args) ? 'control' : 'screen';
+      const caller = currentCall()?.caller;
+      const exact = caller?.sessionId ? caller : requestCorrelation(caller?.requestId);
+      const workbench = workbenchOnly || browserControl.isWorkbenchTarget(args) ||
+        (!args.browserId && !args.tabId && Boolean(exact?.sessionId && effectiveCapabilities(getConfig()).workbench));
+      const capability = workbench ? 'workbench' : browserToolWrites(tool, args) ? 'control' : 'screen';
       return reg.guarded(capability, tool, async () => {
-        const caller = currentCall()?.caller;
-        const exact = caller?.sessionId ? caller : requestCorrelation(caller?.requestId);
+        if (workbench && !exact?.sessionId) return failIdentity('BROWSER_IDENTITY_REQUIRED: the Workbench browser belongs to an exact OneCode chat.');
         const owner = exact?.sessionId ? `session:${exact.sessionId}` : getConfig().multiAgent.allowUnattributedCalls
           ? caller?.requestId ? `request:${caller.requestId}` : 'unattributed' : null;
         if (!owner) return failIdentity('BROWSER_IDENTITY_REQUIRED: exact local session or Allow unattributed calls is required. No browser operation ran.');
@@ -102,10 +105,15 @@ export function registerBrowserTools(reg: SurfaceRegistrar): void {
           return attached === 'current' && !isChatBlocked(chat) && !compactingConversation(chat) &&
             !retiredWorkerForConversation(chat) && !dormantWorkerNotice(chat) && !endedWorkerNotice(chat) && effectiveCapabilities(getConfig())[capability];
         };
-        const result = await browserControl.execute(tool, args, owner, exact?.conversationId ?? caller?.conversationId ?? null, allowed);
+        const result = await browserControl.execute(tool, args, owner, exact?.conversationId ?? caller?.conversationId ?? null,
+          allowed, workbench ? 'workbench' : 'companion');
         if (result.error) return fail(result.error);
         // No duplicate image in structured/text results. Reuse the existing full pixel validator.
-        const response: ToolResult = { content: [{ type: 'text', text: JSON.stringify(result.value ?? null) }], structuredContent: { value: result.value ?? null } };
+        const value = workbench && !workbenchOnly && !args.browserId && tool === 'browser_tabs' && args.action === 'list' &&
+          effectiveCapabilities(getConfig()).screen && result.value && typeof result.value === 'object'
+          ? { ...result.value, browsers: browserControl.browsers() } : result.value ?? null;
+        const response: ToolResult = { content: [{ type: 'text', text: JSON.stringify(value) }],
+          structuredContent: { value, ...(workbench && tool === 'browser_screenshot' ? { workbenchScreenshot: true } : {}) } };
         if (result.image) {
           if (!/^[A-Za-z0-9+/]*={0,2}$/.test(result.image.data) || result.image.data.length > Math.ceil(BROWSER_LIMITS.imageBytes * 4 / 3)) return fail('BROWSER_IMAGE_INVALID: screenshot exceeds its byte limit.');
           const bytes = Buffer.from(result.image.data, 'base64');

@@ -6,12 +6,9 @@
 const ACCOUNT_OR_QUOTA_LIMIT = /\b(?:rate[- ]?limit|usage limit|account limit|daily limit|monthly limit|credit|insufficient credits|upgrade your plan|try again later|quota exceeded|too many requests|429)\b/i;
 
 const EXPLICIT_TOOL_CALL_EXHAUSTION = [
-  /\bno tool calls? (?:are |is )?available\b/i,
-  /\b0\s+remaining\b[\s\S]{0,80}\btool/i,
-  /\btool[- ]?call(?:s)?\b[^\n.]{0,80}\b(?:0\s+remaining|exhausted|depleted|reached|hit|exceeded|cap|limit|budget)\b/i,
-  /\b(?:per[- ]?turn|turn)\s+tool[- ]?call\s+(?:cap|limit|budget)\b/i,
-  /\b(?:ran out of|out of|hit (?:my|the|gemini'?s|claude'?s|chatgpt'?s)?)\s+tool[- ]?call(?:s|\s+budget|\s+limit|\s+cap)?\b/i,
-  /\btool[- ]?call\s+(?:cap|limit|budget)\s+(?:reached|hit|exhausted|exceeded)\b/i
+  /^(?:no tool calls? (?:are |is )?available (?:in|for) this turn\b|(?:zero|0) (?:remaining tool calls?|tool calls? (?:remain|left|available))\b)/i,
+  /^tool[- ]?calls?\s+(?:remaining\s*:\s*0\b|(?:cap|limit|budget)\s+(?:(?:is|was|has been)\s+)?(?:reached|hit|exhausted|exceeded)\b)/i,
+  /^I\s+(?:ran out of tool calls?(?: for this turn)?|(?:hit|reached|exhausted) (?:my |the |Gemini['’]s |Claude['’]s |ChatGPT['’]s )?(?:per[- ]turn )?tool[- ]call (?:cap|limit|budget))\b/i
 ];
 
 export const TOOL_LIMIT_CONTINUE_PROMPT =
@@ -21,5 +18,9 @@ export function isToolLimitCutoffText(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 16_000) return false;
   if (ACCOUNT_OR_QUOTA_LIMIT.test(trimmed)) return false;
-  return EXPLICIT_TOOL_CALL_EXHAUSTION.some(pattern => pattern.test(trimmed));
+  const prose = trimmed.replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\s*\1[ \t]*(?:\n|$)/gm, '').replace(/`[^`\n]*`/g, '');
+  return prose.split(/\n+|(?<=[.!?])\s+/).some(line => {
+    const sentence = line.trim();
+    return EXPLICIT_TOOL_CALL_EXHAUSTION.some(pattern => pattern.test(sentence));
+  });
 }

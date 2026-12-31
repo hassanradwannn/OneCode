@@ -231,6 +231,12 @@ if (extensionManifest.version !== expectedVersion) {
 }
 const tunnelVersion = readFileSync(path.join(resourcesDir, 'tunnel', 'VERSION'), 'utf8').trim();
 const rgVersion = readFileSync(path.join(resourcesDir, 'rg', 'VERSION'), 'utf8').trim();
+const cuaVersion = readFileSync(required('cua-driver/VERSION'), 'utf8').trim();
+if (!/^\d+\.\d+\.\d+$/.test(cuaVersion)) throw new Error('Packaged CUA Driver version is missing');
+required(targetPlatform === 'win32' ? 'cua-driver/cua-driver.exe' : 'cua-driver/cua-driver');
+if (targetPlatform === 'win32') required('cua-driver/cua-driver-uia.exe');
+required('cua-driver/LICENSE');
+required('cua-driver/skills/cua-driver/SKILL.md');
 if (tunnelVersion !== TUNNEL_CLIENT.version) throw new Error(`Packaged tunnel-client ${tunnelVersion} != ${TUNNEL_CLIENT.version}`);
 if (rgVersion !== RIPGREP.version) throw new Error(`Packaged ripgrep ${rgVersion} != ${RIPGREP.version}`);
 

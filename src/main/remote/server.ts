@@ -39,8 +39,12 @@ import type { TailscaleSetupAction } from '../../shared/tailscale-setup.js';
 import { TailscaleNotReady, TailscaleSetupRequired } from '../tunnel/tailscale-prerequisites.js';
 import { requestTailscaleSetup } from '../tunnel/tailscale-setup.js';
 import { listProjects } from '../projects.js';
+import type { WorkbenchBrowserController } from '../workbench-browser.js';
+import { browserControl } from '../browser-control.js';
 
 const auth = new RemoteAuth(), operations = new RemoteOperations();
+let workbench: WorkbenchBrowserController | null = null;
+export function configureRemoteWorkbench(browser: WorkbenchBrowserController): void { workbench = browser; }
 const previews = new PreviewDocuments();
 const playbacks = new Map<string, { owner: string; sessionId: string; expires: number; streaming?: true }>();
 async function retirePlaybacks(owner?: string): Promise<void> {
@@ -167,6 +171,27 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     }
     const token = /^Bearer ([A-Za-z0-9_-]+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
     const device = auth.authenticate(token); if (!device) throw new RequestError(401, 'connection_required');
+    const browserRoute = /^\/api\/workbench\/([0-9a-z-]{8,64})$/.exec(route.pathname);
+    if (browserRoute && (req.method === 'GET' || req.method === 'POST')) {
+      const sessionId = browserRoute[1]!;
+      if (!await getSession(sessionId)) throw new RequestError(404, 'not_found');
+      if (!workbench) throw new RequestError(503, 'workbench_unavailable');
+      if (req.method === 'GET') {
+        const preview = await workbench.preview(sessionId);
+        if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
+        json(res, 200, preview); return;
+      }
+      const input = z.discriminatedUnion('action', [
+        z.object({ action: z.literal('open'), url: z.string().max(8192).optional() }).strict(),
+        z.object({ action: z.literal('select'), tabId: z.number().int().positive() }).strict(),
+        z.object({ action: z.literal('context'), tabId: z.number().int().positive() }).strict()
+      ]).parse(await body(req));
+      await checkRoute(); if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
+      const result = input.action === 'open' ? await workbench.ensure(sessionId, input.url)
+        : input.action === 'select' ? workbench.select(sessionId, input.tabId) : await workbench.context(sessionId, input.tabId);
+      if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
+      json(res, 200, result); return;
+    }
     if (req.method === 'POST' && route.pathname === '/api/reply-image') {
       const request = z.object({ sessionId: z.string().uuid(), messageId: z.string().min(1).max(200),
         url: z.string().max(2100) }).strict().parse(await body(req));
@@ -180,6 +205,26 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const recorded = await recordedProviderFileLink(request.sessionId, request.messageId, request.href);
       await checkRoute(); if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
       json(res, 200, { url: recorded.url }); return;
+    }
+    if (req.method === 'POST' && route.pathname === '/api/provider-file') {
+      const input = z.object({ sessionId: z.string().regex(/^[0-9a-z-]{8,64}$/i), messageId: z.string().min(1).max(200),
+        href: z.string().max(2100), downloadOnHost: z.boolean().optional() }).strict().parse(await body(req));
+      const recorded = await recordedProviderFileLink(input.sessionId, input.messageId, input.href);
+      const allowed = async () => !!auth.authenticate(token) &&
+        (await recordedProviderFileLink(input.sessionId, input.messageId, input.href)).conversationId === recorded.conversationId;
+      const result = await browserControl.execute('native_file_link', { messageId: input.messageId, href: input.href,
+        preview: !input.downloadOnHost }, `session:${input.sessionId}`, recorded.conversationId, allowed);
+      await checkRoute(); if (!await allowed()) throw new RequestError(401, 'connection_required');
+      if (result.error) {
+        const reason = /^NATIVE_LINK_PREVIEW_TOO_LARGE/.test(result.error) ? 'too_large'
+          : /^NATIVE_LINK_NOT_OPEN/.test(result.error) ? 'chat_closed' : 'unavailable';
+        json(res, 200, { reason }); return;
+      }
+      if (input.downloadOnHost) { json(res, 200, { clicked: true }); return; }
+      const file = z.object({ name: z.string().min(1).max(255).regex(/^[^/\\\u0000-\u001f\u007f]+$/u),
+        mimeType: z.string().max(100).regex(/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i),
+        data: z.string().max(1_200_000).regex(/^[A-Za-z0-9+/]*={0,2}$/) }).strict().parse(result.value);
+      json(res, 200, { file }); return;
     }
     if (req.method === 'POST' && route.pathname === '/api/workspace-document') {
       const { sessionId, messageId, href } = z.object({ sessionId: z.string().regex(/^[0-9a-z-]{8,64}$/i),

@@ -1887,7 +1887,9 @@ var CLF_DOM = (() => {
         // "write". Only a complete single-token detail can override the exact
         // permission title; otherwise policy checks that whole title below.
         const machine = /(?:^|\n)[ \t]*Tool:[ \t]*([a-z][a-z0-9_]{0,79})[ \t]*(?=\r?\n|$)/.exec(detail)?.[1] || null;
-        cards.push({ node: card, lines: [title.line], allow: enabled(allow[0]), always: enabled(always[0]), tool: title.tool, machineTool: machine,
+        const identity = JSON.stringify([exchangeIdOf(approvalExchangeOf(card)), connector, title.tool, machine,
+          body.textContent, card.querySelector('[data-test-id="collapsed-details"]')?.textContent]);
+        cards.push({ node: card, identity, lines: [title.line], allow: enabled(allow[0]), always: enabled(always[0]), tool: title.tool, machineTool: machine,
           connector, allowButton: allow[0], alwaysButton: always[0], denyButton: deny[0] });
       }
       return cards;
@@ -1914,7 +1916,7 @@ var CLF_DOM = (() => {
   }, true);
   function clickApprovalCard(expected, choice) {
     const card = approvalCards().find(card => card.node === expected.node);
-    if (!card || card.tool !== expected.tool || card.machineTool !== expected.machineTool || card.connector !== expected.connector) return 'card_changed';
+    if (!card || card.identity !== expected.identity) return 'card_changed';
     const node = card.node;
     const button = choice === 'always' ? card.alwaysButton : choice === 'allow' ? card.allowButton : choice === 'deny' ? card.denyButton : null;
     // A refresh can briefly re-enable a historical card before its retained

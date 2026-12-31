@@ -2029,6 +2029,15 @@ export async function readLatestUserMessage(sessionId: string, _turnId?: string 
   return message?.kind === 'user_message' ? message : undefined;
 }
 
+/** Resolve saved question identities even when their rows fall outside a history page. */
+export async function readRecordedQuestions(sessionId: string, messageIds: ReadonlySet<string>): Promise<SessionEvent[]> {
+  if (!messageIds.size) return [];
+  assertSessionId(sessionId);
+  await flushSession(sessionId);
+  return readRecentEventsFromDisk(sessionId, messageIds.size, { kinds: ['user_message'], orderByOrigin: true,
+    acceptEvent: event => event.kind === 'user_message' && !!event.messageId && messageIds.has(event.messageId) });
+}
+
 /** An injected instruction belongs to its existing generation, even after native reconciliation. */
 function isTurnCorrection(event: SessionEvent, turnId?: string | null, turns?: TimelineTurns): boolean {
   return injectedUserMessage(event, turns) && !!turnId && !!event.turnId &&

@@ -5,8 +5,8 @@ import { registerWindowsDesktopTools } from './tools-desktop-windows.js';
 import { registerBrowserTools } from './tools-browser.js';
 import { desktopAutomationSupported } from '../platform.js';
 
-export function registerDesktopTools(reg: SurfaceRegistrar): void {
-  registerBrowserTools(reg);
+export function registerDesktopTools(reg: SurfaceRegistrar, includeBrowser = true): void {
+  if (includeBrowser) registerBrowserTools(reg);
   if (desktopAutomationSupported()) {
     if (process.platform === 'win32') registerWindowsDesktopTools(reg);
     else registerMacOSDesktopTools(reg);

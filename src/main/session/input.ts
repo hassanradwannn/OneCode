@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { browserInputModel, canSendQueuedNow, manualInput, queuedFollowup, MAX_INPUT_IMAGES, MAX_MESSAGE_ATTACHMENTS, GEMINI_NATIVE_ATTACHMENT_BATCH, INPUT_RECEIPT_WAIT_MS, type InputAttachment, type InputImage, type QueuedInputNowIntent } from '../../shared/input.js';
 import type { SessionSummary } from '../../shared/session.js';
 import { getConfig } from '../config.js';
-import { TOOL_LIMIT_CONTINUE_PROMPT } from './tool-limit-continue.js';
+import { isToolLimitCutoffText, TOOL_LIMIT_CONTINUE_PROMPT } from './tool-limit-continue.js';
 import { geminiBindingsEnabled, type GeminiBindingInput, type GeminiInputTurn } from '../gemini/bindings.js';
 import { localBindingInstructions, hasCurrentLocalBinding, usesLocalTaskCapability, validateLocalBinding, validateLocalBindingReceipt, type LocalBindingEvidence, type LocalBindingStatus } from './local-binding.js';
 import { positionOf } from '../../shared/chronology.js';
@@ -415,6 +415,7 @@ async function prioritizeBrowserInput(entry: InputEntry, session: SessionSummary
       ...(entry.preparationWait?.reason === 'answer-resumed' ? { dueAt: Date.now() } : {}) } : entry;
 }
 async function browserInputAllowed(entry: InputEntry): Promise<boolean> {
+  if (entry.purpose === 'tool-limit-continue' && !await toolLimitContinuationCurrent(entry)) return false;
   // API preparation shares the durable outbox, never native composer custody.
   // Exclude it before an opening can be advertised or claimed by a Companion.
   if (entry.chatProvider && !isBrowserChatProvider(entry.chatProvider) ||
@@ -1079,8 +1080,6 @@ export function fileToolLimitContinueInput(sessionId: string, conversationId: st
     const current = await load();
     if (current.some(row => row.sessionId === sessionId && !terminal(row))) return null;
     if (current.some(row => row.sessionId === sessionId && row.purpose === 'tool-limit-continue' && row.queuedTurn?.turnId === turnId)) return null;
-    const session = await getSession(sessionId);
-    if (!session || session.conversationId !== conversationId || isChatBlocked(conversationId)) return null;
     const now = Date.now();
     const entry: InputEntry = {
       id: randomUUID(),
@@ -1099,9 +1098,28 @@ export function fileToolLimitContinueInput(sessionId: string, conversationId: st
       createdAt: now,
       conversationId
     };
+    if (!await toolLimitContinuationCurrent(entry)) return null;
     await commit(append(current, entry));
     return { ...entry };
   });
+}
+
+async function toolLimitContinuationCurrent(row: InputEntry): Promise<boolean> {
+  const { sessionId, queuedTurn } = row;
+  if (!sessionId || !queuedTurn || row.conversationId !== queuedTurn.conversationId) return false;
+  const { conversationId, turnId } = queuedTurn;
+  const allowed = () => getConfig().ui.autoContinue !== false && !isChatBlocked(conversationId) &&
+    deliveryHooks?.recoveryAllowed?.(sessionId, conversationId) === true;
+  if (!allowed()) return false;
+  const session = await getSession(sessionId);
+  if (session?.conversationId !== conversationId || session.activeTurnId || session.browserRecoveryDismissedAt !== undefined ||
+      session.origin?.kind === 'worker' || session.origin?.kind === 'helper') return false;
+  const [end] = await readRecentEvents(sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
+  if (end?.kind !== 'turn_end' || end.turnId !== turnId || end.outcome !== 'completed') return false;
+  const question = await readLatestUserMessage(sessionId);
+  if (question && positionOf(question) > end.seq) return false;
+  const final = await readCompletedFinal(sessionId, conversationId, turnId);
+  return !!final && isToolLimitCutoffText(final.text) && allowed();
 }
 
 export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwner'], scheduleId?: string, immediateSteerConversation?: string): Promise<InputEntry> {
@@ -1275,7 +1293,8 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     // Offered tool receipts retain their identity until a later request proves receipt.
     const prioritized = !finishOwner ? current.map(row => row.sessionId === entry.sessionId &&
       ((row.finishOwner && row.state === 'queued') || (row.recovery && !terminal(row) && row.sendAuthorizedAt === undefined) ||
-        (row.purpose === 'rotation' && !terminal(row) && row.sendAuthorizedAt === undefined))
+        ((row.purpose === 'rotation' || row.purpose === 'tool-limit-continue' && authoredAt !== undefined) &&
+         !terminal(row) && row.sendAuthorizedAt === undefined))
       ? { ...row, state: 'cancelled' as const, error: 'Replaced by your new instruction before delivery.' } : row) : current;
     const stackDirect = entry.sendNowAt !== undefined ||
       (input.mode === 'auto' && !finishOwner && policy?.canInject === true);
@@ -1813,6 +1832,7 @@ export function authorizeBrowserInput(id: string, owner: string, conversationId:
     // Recorder work is serialized independently and can arrive during the durable
     // claim write. Keep the spent claim, but never publish stale Send permission.
     if (row.recovery && !await recoveryCurrent(row)) return false;
+    if (row.purpose === 'tool-limit-continue' && !await toolLimitContinuationCurrent(row)) return false;
     if (row.steerTurnId && row.directTurn?.questionId && !await browserInputAllowed(row)) return false;
     // Recovery still has a native final veto after this await. Its browser claim
     // holds Goal until either the exact send receipt or a known pre-click abort.
@@ -1962,6 +1982,7 @@ async function eligibleStageEnd(entry: InputEntry): Promise<string | null> {
   // Other turns and legacy rows retain the later-completion rule. A rebind cannot
   // lend this reference to another frontend, even if its turn id happens to match.
   const queuedHere = entry.queuedTurn?.conversationId === session.conversationId && entry.queuedTurn?.turnId === end.turnId;
+  if (entry.purpose === 'tool-limit-continue' && !queuedHere) return null;
   if (!queuedHere && end.time < entry.createdAt) return null;
   const authored = authoredBrowserInput(entry);
   const policy = await sessionInputPolicy(entry.sessionId, undefined, authored ? entry.createdAt : undefined);
@@ -2388,6 +2409,10 @@ export function pendingBrowserInputs(steerOnly = false): Promise<Array<{ id: str
           (entry.sendNowAt === undefined && !(entry.steerTurnId && entry.directTurn?.questionId)))) continue;
       if (companionOf(current, entry)) continue;
       if (!preparable(entry)) continue;
+      if (entry.purpose === 'tool-limit-continue' && entry.sendAuthorizedAt === undefined && !await toolLimitContinuationCurrent(entry)) {
+        updates.set(entry.id, { ...entry, state: 'cancelled', owner: null, error: 'Automatic Continue cancelled: the recorded turn changed.' });
+        continue;
+      }
       if (entry.sendNowAt !== undefined && entry.sessionId && entry.state === 'queued') {
         if (immediateHeads.get(entry.sessionId) !== entry) continue;
         const session = await getSession(entry.sessionId);

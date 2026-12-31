@@ -5,6 +5,8 @@ description: Use OneCode's connected local tools for coding, files, terminal com
 
 # OneCode for ChatGPT
 
+Use Core `browser_tabs`, `browser_snapshot`, `browser_screenshot` and `browser_action` to test websites in this chat's Workbench. The app renders the page with its pane closed. For native apps, discover the bundled CUA Driver through Core `plugins` and read its matching `cua-driver` skill. Web-page input stays in Workbench.
+
 Use the user's ChatGPT conversation with OneCode Core to work on the connected computer. The OneCode companion handles conversation delivery; the Core MCP plugin performs local operations. This skill supplies working instructions and does not install or connect either component.
 
 ## Find the actual tools

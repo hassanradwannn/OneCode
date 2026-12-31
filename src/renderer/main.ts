@@ -191,7 +191,7 @@ const GROUPS: Group[] = [
     title: "Browser and desktop control",
     icon: 'i-monitor',
     blurb: "Background browser tabs, DOM, console and network; native windows and input where supported.",
-    caps: ['screen', 'control', 'clipboardRead', 'clipboardWrite']
+    caps: ['workbench', 'screen', 'control', 'clipboardRead', 'clipboardWrite']
   },
   {
     id: 'run',

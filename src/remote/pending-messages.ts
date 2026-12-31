@@ -31,6 +31,7 @@ export function pendingMessages(rows: OptimisticMessage[], inputs: ControlApiInp
     if (receipt?.noticeDismissedAt !== undefined || dismissed?.has(row.id) || expiry !== null && expiry <= now) return [];
     if (receipt?.state === 'cancelled' && receipt.delivery === 'not_sent' ||
         target !== sessionId || target === null && composerKey !== undefined && row.composerKey !== composerKey) return [];
+    if (receipt?.delivery === 'sent' && receipt.historyPosition !== undefined) return [];
     if (recordedInputs.has(row.id) || receipt?.messageId && recordedMessages.has(receipt.messageId)) return [];
     return [{ ...row, receipt }];
   });

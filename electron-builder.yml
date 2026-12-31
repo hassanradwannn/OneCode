@@ -122,6 +122,9 @@ win:
       to: node_modules
       filter: ['**/*']
   extraResources:
+    - from: resources/packaging/cua/win32/${arch}
+      to: cua-driver
+      filter: ['**/*']
     - from: resources/packaging/node/win32/${arch}
       to: node
       filter: ['**/*']
@@ -183,6 +186,9 @@ mac:
       to: node_modules
       filter: ['**/*']
   extraResources:
+    - from: resources/packaging/cua/darwin/${arch}
+      to: cua-driver
+      filter: ['**/*']
     - from: resources/packaging/desktop/darwin/${arch}
       to: desktop
       filter: ['macos-desktop-addon.node', 'libcos-desktop.dylib']
@@ -214,6 +220,9 @@ linux:
   extraResources:
     - from: resources/updater/linux-update-helper.cjs
       to: updater/linux-update-helper.cjs
+    - from: resources/packaging/cua/linux/${arch}
+      to: cua-driver
+      filter: ['**/*']
     - from: resources/packaging/node/linux/${arch}
       to: node
       filter: ['**/*']

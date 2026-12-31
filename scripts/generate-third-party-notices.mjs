@@ -10,7 +10,7 @@ const notices = [
   '',
   'OneCode remains MIT licensed; see LICENSE. This inventory preserves the license and notice texts',
   'of the production npm components present when this build was prepared. Platform-specific',
-  'Electron/Chromium, native image libraries, ripgrep and tunnel-client notices also accompany',
+  'Electron/Chromium, native image libraries, ripgrep, CUA Driver and tunnel-client notices also accompany',
   'their respective packaged binaries. Optional packages for other targets are supplied by',
   'the packaging pipeline together with their notices.',
   '',
@@ -31,6 +31,9 @@ notices.push('='.repeat(80), 'Phosphor Icons — interface icons (Regular and Fi
   'Source: https://www.npmjs.com/package/@phosphor-icons/core/v/2.1.1',
   'CoS embeds the SVG paths of the icons it uses in its renderer sprite, scaled to a 24-unit grid.', '');
 notices.push('--- Phosphor LICENSE ---', await fs.readFile(path.join(root, 'docs/licenses/phosphor/LICENSE'), 'utf8'), '');
+notices.push('='.repeat(80), 'CUA Driver — bundled native computer use',
+  'Source: https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.91.0',
+  await fs.readFile(path.join(root, 'docs/licenses/trycua-LICENSE'), 'utf8'), '');
 let count = 0;
 for (const [relative, entry] of Object.entries(lock.packages).sort(([a], [b]) => a.localeCompare(b))) {
   if (!relative || entry.dev === true) continue;

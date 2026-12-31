@@ -501,6 +501,7 @@ export function projectInput(entry: InputEntry, remote = false): ControlApiInput
     model: entry.model,
     reasoningEffort: entry.reasoningEffort,
     messageId: entry.messageId ?? null,
+    ...(remote && entry.historyAnchored && entry.historySeq !== undefined ? { historyPosition: entry.historySeq } : {}),
     error: entry.error ? line(entry.error, SUMMARY_CAP) : null,
     text: authored ? plain(entry.authoredSource === 'objective' ? entry.objective ?? entry.text : entry.text, RICH_TEXT_CAP) : plain(entry.text),
     attachments: entry.attachments?.length ?? 0,

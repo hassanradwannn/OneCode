@@ -8394,8 +8394,14 @@
   function currentApprovalCard() {
     const card = CLF_DOM.approvalCard();
     if (!card) return null;
-    if (!approvalCardIds.has(card.node)) approvalCardIds.set(card.node, crypto.randomUUID());
-    return { id: approvalCardIds.get(card.node), lines: card.lines, allow: card.allow, always: card.always === true, node: card.node };
+    const fingerprint = JSON.stringify([location.href, card.identity ?? card.node.textContent,
+      card.allow, card.always === true]);
+    let version = approvalCardIds.get(card.node);
+    if (version?.fingerprint !== fingerprint) {
+      version = { fingerprint, id: crypto.randomUUID() };
+      approvalCardIds.set(card.node, version);
+    }
+    return { id: version.id, lines: card.lines, allow: card.allow, always: card.always === true, node: card.node };
   }
   function answerApproval(answer) {
     if (!answer || typeof answer.token !== 'string' || approvalTokensDone.has(answer.token)) return;
@@ -16951,6 +16957,36 @@
           const downloadButtons = controls.filter(node => node.tagName === 'BUTTON');
           const fileControls = downloadButtons.length ? downloadButtons : controls;
           const nodes = [...document.querySelectorAll('[data-clf-fiber-message]')].filter(node => node.getAttribute('data-clf-fiber-message') === stamp);
+          if (message.preview === true) {
+            if (nodes.length !== 1) return { ok: false, error: 'NATIVE_LINK_MESSAGE_UNAVAILABLE' };
+            const name = decodeURIComponent(path).split('/').at(-1);
+            const blobs = [...nodes[0].querySelectorAll('a[href^="blob:"]')].filter(link => {
+              try {
+                return link.isConnected && new URL(link.href).origin === location.origin &&
+                  (link.getAttribute('data-clf-native-file-download') === fileStamp || link.download === name) &&
+                  !link.closest('[hidden],[aria-hidden="true"],[inert]');
+              } catch { return false; }
+            });
+            if (blobs.length !== 1) return { ok: false, error: 'NATIVE_LINK_PREVIEW_UNAVAILABLE' };
+            const url = blobs[0].href;
+            const result = await fetch(url, { signal: AbortSignal.timeout(5000) });
+            const reader = result.ok && result.body?.getReader();
+            if (!reader) return { ok: false, error: 'NATIVE_LINK_PREVIEW_UNAVAILABLE' };
+            const parts = []; let size = 0;
+            for (;;) {
+              const chunk = await reader.read(); if (chunk.done) break;
+              size += chunk.value.byteLength;
+              if (size > 900_000) { await reader.cancel(); return { ok: false, error: 'NATIVE_LINK_PREVIEW_TOO_LARGE' }; }
+              parts.push(chunk.value);
+            }
+            if (!current() || !blobs[0].isConnected || blobs[0].href !== url) return { ok: false, error: 'NATIVE_LINK_CHANGED' };
+            const mimeType = result.headers.get('content-type')?.split(';')[0] || 'application/octet-stream';
+            const dataUrl = await new Promise((resolve, reject) => {
+              const file = new FileReader(); file.onload = () => resolve(file.result); file.onerror = reject;
+              file.readAsDataURL(new Blob(parts, { type: mimeType }));
+            });
+            return current() ? { ok: true, file: { name, mimeType, data: String(dataUrl).split(',')[1] || '' } } : { ok: false, error: 'NATIVE_LINK_CHANGED' };
+          }
           if (!nodes.length && fileControls.length === 1 && current()) { fileControls[0].click(); return { ok: true }; }
           if (nodes.length !== 1) return { ok: false, error: 'NATIVE_LINK_MESSAGE_UNAVAILABLE' };
           const links = [...nodes[0].querySelectorAll('a[href]')].filter(node => node.getAttribute('href') === href && node.isConnected &&

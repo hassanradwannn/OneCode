@@ -38,6 +38,11 @@ export class BrowserControlBroker {
     return [...external, ...[...this.internal.values()].map(({ id, name, enabled }) => ({ id, name, enabled }))];
   }
 
+  isWorkbenchTarget(input: Record<string, unknown>): boolean {
+    const id = typeof input.tabId === 'string' ? tabHandle.exec(input.tabId)?.[1] : input.browserId;
+    return typeof id === 'string' && this.internal.has(id);
+  }
+
   /**
    * Registers one app-owned browser implementation beside extension clients. The handle remains
    * browser-lifetime scoped: removing this client immediately makes all of its tab handles stale.
@@ -104,9 +109,13 @@ export class BrowserControlBroker {
   }
 
   async execute(tool: BrowserTool | 'native_file_link', input: Record<string, unknown>, owner: string, conversationId: string | null,
-    allowed: () => Promise<boolean>): Promise<BrowserResult> {
+    allowed: () => Promise<boolean>, scope: 'workbench' | 'companion' | 'any' = 'any'): Promise<BrowserResult> {
     const args = { ...input };
-    const browsers = this.browsers().filter(browser => tool !== 'native_file_link' || !this.internal.has(browser.id));
+    const browsers = this.browsers().filter(browser => {
+      const internal = this.internal.has(browser.id);
+      if (tool === 'native_file_link' || scope === 'companion') return !internal;
+      return scope === 'any' || internal;
+    });
     let browserId = typeof args.browserId === 'string' ? args.browserId : undefined;
     if (typeof args.tabId === 'string') {
       const match = tabHandle.exec(args.tabId);
@@ -115,7 +124,7 @@ export class BrowserControlBroker {
       args.tabId = Number(match[2]);
     }
     if (!browserId) {
-      if (tool === 'browser_tabs' && args.action === 'new' && owner.startsWith('session:') &&
+      if (scope !== 'companion' && tool === 'browser_tabs' && args.action === 'new' && owner.startsWith('session:') &&
           typeof args.url === 'string' && localWorkbenchUrl(args.url))
         browserId = [...this.internal.values()].find(client => client.enabled && client.presentLocal)?.id;
     }

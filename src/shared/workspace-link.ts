@@ -1,7 +1,7 @@
 import { marked, Parser, TextRenderer } from 'marked';
 
 const WORKSPACE_FILE_SCHEME = 'onecode-file:';
-const DELIVERABLE_EXTENSION = /\.(?:md|markdown|txt|log|csv|tsv|json|jsonl|ya?ml|xml|toml|ini|rviz|sh|bash|ps1|cmd|bat|py|zip|sha256)$/i;
+const DELIVERABLE_EXTENSION = /\.(?:md|markdown|txt|log|csv|tsv|json|jsonl|ya?ml|xml|toml|ini|rviz|sh|bash|ps1|cmd|bat|py|js|jsx|mjs|cjs|ts|tsx|css|html|go|rs|c|cpp|h|zip|sha256)$/i;
 
 /** A document link names a path for OneCode to resolve, never a URL to navigate. */
 export function workspaceLinkPath(value: string): string | null {

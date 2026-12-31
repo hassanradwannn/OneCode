@@ -258,6 +258,7 @@ function migrateCapabilities(value: unknown): unknown {
   if (value === null || typeof value !== 'object') return value;
   const caps = { ...(value as Record<string, unknown>) };
   if (caps['powershell'] === true) caps['command'] = true;
+  if (caps['workbench'] === undefined && caps['control'] === true) caps['workbench'] = true;
   delete caps['powershell'];
   delete caps['deleteFolder'];
   return caps;

@@ -146,10 +146,16 @@ export function registerPluginBridge(reg: SurfaceRegistrar): void {
       return discoveryPage(rows, `installed:${query ?? ''}`, input.cursor, { plugin_total: snapshot.plugins.length, catalog_total: snapshot.catalog.length });
     }
     if (input.action === 'install' && (reg.ctx.readOnly || getConfig().readOnly)) return fail('TOOL_DISABLED: plugin installation is disabled in Read-only mode.');
-    if (input.action === 'install') return reg.guarded('command', 'plugins', () => reg.guarded('create', 'plugins', async () => {
-      const result = await pluginManager.install(input.installation!);
-      return pluginManager.redactResult({ content: [{ type: 'text', text: JSON.stringify(result) }] }) as ToolResult;
-    }));
+    if (input.action === 'install') {
+      const connect = async () => {
+        const result = await pluginManager.install(input.installation!);
+        return pluginManager.redactResult({ content: [{ type: 'text', text: JSON.stringify(result) }] }) as ToolResult;
+      };
+      if (input.installation?.catalogId === 'computer-use' && await (await import('../plugins/cua-driver.js')).bundledCuaAvailable()) {
+        return reg.guarded('control', 'plugins', connect);
+      }
+      return reg.guarded('command', 'plugins', () => reg.guarded('create', 'plugins', connect));
+    }
     if (input.action === 'list' || input.action === 'schema') {
       const available = pluginManager.tools();
       const builtIn = reg.descriptions().filter(tool => CORE_METHODS.has(tool.name));

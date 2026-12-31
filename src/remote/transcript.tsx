@@ -20,6 +20,7 @@ import { RichPresentation } from './presentation.js';
 import { Icon } from './composer-controls.js';
 import { authoredUrlSegments, safeExternalLink, safeProviderFileLink } from '../shared/external-link.js';
 import { MAX_INPUT_IMAGES } from '../shared/input.js';
+import { localWorkbenchUrl } from '../shared/workbench-browser.js';
 import { downloadWorkspaceArchive, request } from './api.js';
 import { isWorkspaceArchive, workspaceDeliverableHref, workspaceDeliverableLinks, workspaceLinkPath, workspaceReadDocumentPaths,
   type WorkspaceDeliverables, type WorkspaceDocument } from '../shared/workspace-link.js';
@@ -33,9 +34,12 @@ const label: DeliverableLabel = (message, args) => message.replace(/\{(\d+)\}/g,
 async function copyText(value: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(value); return true; } catch { return false; }
 }
-export function AuthoredText({ text }: { text: string }) {
+export function AuthoredText({ text, openWorkbench }: { text: string; openWorkbench?: (url: string) => void }) {
   return <>{authoredUrlSegments(text).map((segment, index) => segment.href
-    ? <a key={index} href={segment.href} target="_blank" rel="noopener noreferrer">{segment.text}</a>
+    ? <a key={index} href={segment.href} target="_blank" rel="noopener noreferrer" onClick={event => {
+      const url = segment.href && localWorkbenchUrl(segment.href);
+      if (url && openWorkbench) { event.preventDefault(); openWorkbench(url); }
+    }}>{segment.text}</a>
     : segment.text)}</>;
 }
 function UserImage({ sessionId, assetId, index, onOpen }: { sessionId: string; assetId: string; index: number; onOpen: (src: string) => void }) {
@@ -66,11 +70,13 @@ function UserImages({ sessionId, event }: { sessionId: string; event: ControlApi
   if (!assets.length) return <div className="user-images"><span className="user-image-unavailable" role="status">Image unavailable</span></div>;
   return <div className="user-images">{assets.map((asset, index) => <UserImage key={asset.id} sessionId={sessionId} assetId={asset.id} index={index} onOpen={src => setPreview({ src, index })} />)}{preview && <div className="attachment-preview-backdrop" role="presentation" onClick={() => setPreview(null)}><section className="attachment-preview" role="dialog" aria-modal="true" aria-label={`Preview image ${preview.index + 1}`} onClick={event => event.stopPropagation()}><header><strong>{`Image ${preview.index + 1}`}</strong><button type="button" aria-label="Close image preview" onClick={() => setPreview(null)} autoFocus>×</button></header><img src={preview.src} alt="User attachment" /></section></div>}</div>;
 }
-export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMarkup, references, originalUrl, inlineEvents, openRequestId, ended, openWorkspace }: { text: string; sessionId?: string | null;
+export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMarkup, references, originalUrl, inlineEvents, openRequestId, ended, openWorkspace, openWorkbench, openProviderFile }: { text: string; sessionId?: string | null;
   messageId?: string; nativeMarkup?: ControlApiEvent['nativeMarkup']; originalUrl?: string;
   referenceMarkup?: ControlApiEvent['referenceMarkup']; references?: ControlApiEvent['references'];
   inlineEvents?: ControlApiEvent[]; openRequestId?: string | null; ended?: boolean;
-  openWorkspace?: (messageId: string, href: string) => void }) {
+  openWorkspace?: (messageId: string, href: string) => void;
+  openWorkbench?: (url: string) => void;
+  openProviderFile?: (messageId: string, href: string) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const retainedMounts = useRef(new Map<string, HTMLElement>());
   const [mounts, setMounts] = useState<Array<{ host: HTMLElement; event: ControlApiEvent }>>([]);
@@ -158,6 +164,11 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMa
     let disposed = false;
     for (const link of box.querySelectorAll<HTMLAnchorElement>('a[href]')) {
       const href = link.getAttribute('href')!;
+      const workbenchUrl = openWorkbench && localWorkbenchUrl(href);
+      if (workbenchUrl) {
+        link.addEventListener('click', event => { event.preventDefault(); openWorkbench?.(workbenchUrl); });
+        continue;
+      }
       if (safeExternalLink(href)) { link.target = '_blank'; link.rel = 'noopener noreferrer'; continue; }
       if (workspaceLinkPath(href)) {
         const open = (event: MouseEvent) => {
@@ -169,31 +180,18 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMa
         continue;
       }
       if (!safeProviderFileLink(href)) continue;
-      // A private sandbox address cannot be navigated by Safari. Resolve only a
-      // recorded assistant link and open its actual provider chat on this device.
       link.removeAttribute('href'); link.setAttribute('role', 'link'); link.tabIndex = 0;
-      link.title = 'Open this file in its ChatGPT chat';
-      const notice = document.createElement('span'); notice.className = 'provider-file-notice'; notice.setAttribute('role', 'status'); link.after(notice);
-      notice.textContent = 'Opens in ChatGPT';
-      const open = async () => {
-        if (!sessionId || !messageId || disposed || link.getAttribute('aria-busy') === 'true') return;
-        const popup = window.open('', '_blank'); if (popup) popup.opener = null;
-        link.setAttribute('aria-busy', 'true'); notice.textContent = 'Opening the file’s ChatGPT chat…';
-        try {
-          const result = await request<{ url: string }>('file-links/resolve', { sessionId, messageId, href }, abort.signal);
-          if (disposed) { popup?.close(); return; }
-          if (!safeExternalLink(result.url) || new URL(result.url).hostname !== 'chatgpt.com') throw new Error('Provider file destination is unavailable.');
-          if (popup) { popup.location.href = result.url; notice.textContent = 'Continue in ChatGPT to download this file.'; }
-          else { link.href = result.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; notice.textContent = 'Tap again to open the file’s ChatGPT chat.'; }
-        } catch (error) { popup?.close(); if (!disposed) notice.textContent = error instanceof Error ? error.message : 'Could not open this file.'; }
-        finally { if (!disposed) link.removeAttribute('aria-busy'); }
+      link.title = 'Open in the file viewer';
+      const open = (event: Event) => {
+        event.preventDefault();
+        if (messageId && !disposed) openProviderFile?.(messageId, href);
       };
-      link.addEventListener('click', event => { if (link.hasAttribute('href')) return; event.preventDefault(); void open(); });
-      link.addEventListener('keydown', event => { if (event.key === 'Enter' && !link.hasAttribute('href')) { event.preventDefault(); void open(); } });
-      if (!sessionId || !messageId) { link.setAttribute('aria-disabled', 'true'); notice.textContent = 'This file’s recorded source is unavailable.'; }
+      link.addEventListener('click', open);
+      link.addEventListener('keydown', event => { if (event.key === 'Enter') open(event); });
+      if (!sessionId || !messageId || !openProviderFile) link.setAttribute('aria-disabled', 'true');
     }
     return () => { disposed = true; abort.abort(); };
-  }, [text, sessionId, messageId, nativeMarkup?.messageId, nativeMarkup?.capture.text, openWorkspace,
+  }, [text, sessionId, messageId, nativeMarkup?.messageId, nativeMarkup?.capture.text, openWorkspace, openWorkbench, openProviderFile,
     nativeMarkup?.capture.truncated, referenceMarkup, references, originalUrl, inlineKey]);
   return <><div ref={host} className="msg rich" dir="auto" />{sessionId && mounts.map(item => createPortal(
     <RichPresentation event={item.event} sessionId={sessionId} openRequestId={openRequestId ?? null} ended={ended} />,
@@ -245,8 +243,8 @@ function WorkspaceFiles({ sessionId, messageId, open }: { sessionId: string; mes
     ? renderWorkspaceDeliverables(deliverables.files, label, href => open(messageId, href)) : null, [deliverables, messageId, open]);
   return node ? <MountedDeliverable node={node} /> : null;
 }
-export function Transcript({ events, sessionId, conversationId, openRequestId }: { events: ControlApiEvent[]; sessionId: string;
-  conversationId?: string | null; openRequestId: string | null }) {
+export function Transcript({ events, sessionId, conversationId, openRequestId, openWorkbench }: { events: ControlApiEvent[]; sessionId: string;
+  conversationId?: string | null; openRequestId: string | null; openWorkbench?: (url: string) => void }) {
   const [pane, setPane] = useState<{ node: HTMLElement; sessionId: string; title: string } | null>(null);
   const [fileError, setFileError] = useState('');
   const currentSession = useRef(sessionId); currentSession.current = sessionId;
@@ -272,6 +270,52 @@ export function Transcript({ events, sessionId, conversationId, openRequestId }:
       setPane({ sessionId, title: file.name, node: renderWorkspaceDocument(file, { label, copy: copyText,
         openExternal: url => { window.open(url, '_blank', 'noopener,noreferrer'); } }) });
     }).catch(() => { if (current()) setFileError('Could not open this workspace file.'); });
+  }, [sessionId]);
+  const openProviderFile = useCallback((messageId: string, href: string) => {
+    const openId = ++generation.current;
+    const current = () => generation.current === openId && currentSession.current === sessionId;
+    const title = decodeURIComponent(href.split('/').at(-1) ?? 'Provider file');
+    const node = document.createElement('section');
+    const heading = document.createElement('h2'); heading.textContent = title;
+    const status = document.createElement('p'); status.setAttribute('role', 'status'); status.textContent = 'Loading file…';
+    node.append(heading, status); setPane({ sessionId, title, node });
+    type FilePreview = { file?: { name: string; mimeType: string; data: string }; reason?: string; clicked?: true };
+    const params = { sessionId, messageId, href };
+    const unavailable = (reason?: string) => {
+      status.textContent = reason === 'chat_closed' ? 'Open this chat in the host’s paired browser to access the file.'
+        : reason === 'too_large' ? 'This file is too large for the Remote viewer.' : 'The provider has not exposed a preview for this file.';
+      if (reason === 'chat_closed') return;
+      const button = document.createElement('button'); button.textContent = 'Download on host'; node.append(button);
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        try {
+          const result = await request<FilePreview>('provider-file', { ...params, downloadOnHost: true });
+          if (current()) status.textContent = result.clicked ? 'Download requested in the host’s paired browser.' : 'The host could not find this file’s current download control.';
+        } catch { if (current()) status.textContent = 'The host download could not be confirmed.'; }
+      }, { once: true });
+    };
+    void request<FilePreview>('provider-file', params).then(result => {
+      if (!current()) return;
+      if (!result.file) { unavailable(result.reason); return; }
+      const file = result.file;
+      const bytes = Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
+      heading.textContent = file.name;
+      status.textContent = `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(bytes.byteLength / 1024)} KB`;
+      const button = document.createElement('button'); button.textContent = 'Download file'; node.append(button);
+      button.addEventListener('click', () => {
+        const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+        const link = document.createElement('a'); link.href = url; link.download = file.name;
+        link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+      if (/^image\/(?:jpeg|png|webp|gif)$/i.test(file.mimeType)) {
+        const image = document.createElement('img'); image.className = 'provider-file-image'; image.alt = file.name;
+        image.src = `data:${file.mimeType};base64,${file.data}`; node.append(image);
+      } else if (/^(?:text\/|application\/(?:json|xml))/i.test(file.mimeType) || /\.(?:md|txt|csv|json|js|ts|css|html)$/i.test(file.name)) {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        node.append(renderWorkspaceDocument({ name: file.name, path: file.name, text, truncated: false }, { label, copy: copyText,
+          openExternal: url => { window.open(url, '_blank', 'noopener,noreferrer'); } }));
+      }
+    }).catch(() => { if (current()) unavailable(); });
   }, [sessionId]);
   const provider = chatProviderForStoredConversation(conversationId);
   const originalUrl = provider && isBrowserChatProvider(provider) && isChatProviderConversationId(conversationId, provider)
@@ -333,18 +377,18 @@ export function Transcript({ events, sessionId, conversationId, openRequestId }:
     const changes = answerTurn ? summarizeTurnChanges(changeCalls.get(answerTurn) ?? []) : [];
     const readDocuments = answerTurn ? documentReads.get(answerTurn) : undefined;
     if (row.kind === 'assistant_message' && !text.trim() && !row.nativeMarkup && !resolvedCapture(row.referenceMarkup)) return null;
-    if (row.localModelThinking) return <div key={row.position} className="muted local-model-thinking" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{text}</div>;
-    if (!row.presentation && ['progress', 'page_tool'].includes(row.kind)) return <div className="activity-row" key={row.position}><Icon name="check-circle" /><span>{text || row.label || 'Working'}</span></div>;
-    return <article key={row.position} className={row.kind === 'user_message' ? 'human' : row.kind === 'chat_error' ? 'chat-error' : 'message'}>
+    if (row.localModelThinking) return <details key={row.position} data-history-position={row.position} className="muted local-model-thinking"><summary>Model thinking</summary><div>{text}</div></details>;
+    if (!row.presentation && ['progress', 'page_tool'].includes(row.kind)) return <div className="activity-row" key={row.position} data-history-position={row.position}><Icon name="check-circle" /><span>{text || row.label || 'Working'}</span></div>;
+    return <article key={row.position} data-history-position={row.position} className={row.kind === 'user_message' ? 'human' : row.kind === 'chat_error' ? 'chat-error' : 'message'}>
       {row.presentation || row.kind === 'native_image' || row.kind === 'native_video'
         ? <RichPresentation event={row} sessionId={sessionId} openRequestId={openRequestId} ended={!!row.turnId && events.some(event => event.kind === 'turn_end' && event.turnId === row.turnId)} />
-        : row.kind === 'user_message' ? <><UserImages sessionId={sessionId} event={row} /><div className="msg" dir="auto"><AuthoredText text={text} /></div></> : <>
+         : row.kind === 'user_message' ? <><UserImages sessionId={sessionId} event={row} /><div className="msg" dir="auto"><AuthoredText text={text} openWorkbench={openWorkbench} /></div></> : <>
           {row.kind === 'chat_error' && (provider === 'ollama' || provider === 'strata') && row.source === 'app' && row.turnId?.startsWith('api-') && <strong>{provider === 'strata' ? 'Strata' : 'Ollama'} response did not complete</strong>}
           {row.kind === 'chat_error' && row.usageLimit && <><strong>{usageLimitTitle(row.usageLimit)}</strong><p>{usageLimitResetText(row.usageLimit) ? `Reset reported: ${usageLimitResetText(row.usageLimit)}. Retry manually when access is available.` : 'The provider did not report a reset time. Retry manually when access is available.'}</p></>}
           <Markdown text={rawText} sessionId={sessionId} messageId={row.kind === 'assistant_message' ? row.messageId : undefined}
             nativeMarkup={row.nativeMarkup} referenceMarkup={row.referenceMarkup} references={row.references} originalUrl={originalUrl} openRequestId={openRequestId}
             ended={!!row.turnId && events.some(event => event.kind === 'turn_end' && event.turnId === row.turnId)}
-            inlineEvents={inlineEvents} openWorkspace={openWorkspace} />
+             inlineEvents={inlineEvents} openWorkspace={openWorkspace} openWorkbench={openWorkbench} openProviderFile={openProviderFile} />
           {row.kind === 'assistant_message' && row.final && row.messageId &&
             (workspaceDeliverableLinks(rawText).size > 0 || changes.some(change => workspaceDeliverableHref(change.path)) || Boolean(readDocuments?.size)) &&
             <WorkspaceFiles key={JSON.stringify([sessionId, row.messageId])} sessionId={sessionId} messageId={row.messageId} open={openWorkspace} />}
@@ -363,7 +407,7 @@ export function Transcript({ events, sessionId, conversationId, openRequestId }:
   })}{fileError && <p role="status">{fileError}</p>}
     {pane?.sessionId === sessionId && createPortal(<aside className="remote-deliverable" aria-label={pane.title}
       onKeyDown={event => { if (event.key === 'Escape') close(); }}>
-      <button type="button" className="deliverable-action" onClick={close}>Close sidebar</button>
+      <button type="button" className="deliverable-action" onClick={close}>Close file viewer</button>
       <MountedDeliverable node={pane.node} />
     </aside>, document.body)}
   </>;

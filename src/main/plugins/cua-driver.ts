@@ -31,7 +31,8 @@ export function cuaCandidates(platform = process.platform, env = process.env, ho
       p.join(local, 'Programs', 'trycua', 'cua-driver-rs', 'bin', name)] : [],
     ...platform === 'darwin' ? ['/Applications/CuaDriver.app/Contents/MacOS/cua-driver'] : [],
     p.join(home, '.local', 'bin', name),
-    ...(envValue(env, 'PATH') ?? '').split(platform === 'win32' ? ';' : ':').filter(v => p.isAbsolute(v)).map(v => p.join(v, name))
+    ...(envValue(env, 'PATH') ?? '').split(platform === 'win32' ? ';' : ':').filter(v => p.isAbsolute(v)).map(v => p.join(v, name)),
+    ...(platform === process.platform && process.resourcesPath ? [p.join(process.resourcesPath, 'cua-driver', name)] : [])
   ])];
 }
 
@@ -40,6 +41,12 @@ export async function findCuaDriver(): Promise<string | null> {
     try { if ((await fs.stat(candidate)).isFile()) return candidate; } catch { /* another official location */ }
   }
   return null;
+}
+
+export async function bundledCuaAvailable(): Promise<boolean> {
+  if (!process.resourcesPath) return false;
+  const file = path.join(process.resourcesPath, 'cua-driver', process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver');
+  return fs.stat(file).then(info => info.isFile(), () => false);
 }
 
 export async function downloadCuaInstaller(directory: string, platform = process.platform, fetcher = fetch): Promise<string> {
@@ -121,8 +128,12 @@ async function prepareLaunch(directory: string, install: boolean): Promise<Insta
 }
 
 export async function installCuaSkill(): Promise<void> {
-  const { listManagedSkills } = await import('../skills.js');
+  const { importSkillPackage, listManagedSkills } = await import('../skills.js');
   if ((await listManagedSkills()).some(skill => skill.id === 'cua-driver')) return;
+  const bundled = process.resourcesPath ? path.join(process.resourcesPath, 'cua-driver', 'skills', 'cua-driver') : null;
+  if (bundled && await fs.stat(path.join(bundled, 'SKILL.md')).then(info => info.isFile(), () => false)) {
+    await importSkillPackage(bundled); return;
+  }
   const { importGitHubSkill } = await import('../skill-github.js');
   await importGitHubSkill(CUA_SKILL_URL);
 }

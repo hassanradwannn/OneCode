@@ -15,7 +15,7 @@ import { saveAcpConfiguration } from './acp-export.js';
 import { acpClients, pairAcpClient, revokeAcpClient } from './acp-clients.js';
 import { requireAcpEnabled } from './acp-sessions.js';
 import { agentApiBaseUrl, agentApiKeyForClipboard, restartAgentApi, rotateAgentApiKey, startAgentApi, stopAgentApi } from './agent-api.js';
-import { remoteStatus, setRemoteEnabled, revokeRemoteDevice, refreshRemoteLink, setRemoteTransport, issueRemotePairingLink } from './remote/server.js';
+import { remoteStatus, setRemoteEnabled, revokeRemoteDevice, refreshRemoteLink, setRemoteTransport, issueRemotePairingLink, configureRemoteWorkbench } from './remote/server.js';
 import { relayConfigured, saveRelayEnrollment } from './tunnel/relay-enrollment.js';
 import { TAILSCALE_SETUP_ACTIONS, tailscaleSetupAction, type TailscaleSetupStep } from '../shared/tailscale-setup.js';
 import { retryTailscaleSetup } from './tunnel/tailscale-setup.js';
@@ -774,6 +774,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   registerWorkspaceTerminalIpc(getWindow);
   registerDictationIpc(getWindow);
   const workbenchBrowser = new WorkbenchBrowserController(getWindow);
+  configureRemoteWorkbench(workbenchBrowser);
   workbenchBrowser.onChange((sessionId, reveal) => {
     const target = getWindow();
     if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
@@ -1474,6 +1475,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   let workbenchPresentationEpoch = 0;
   handle('workbenchBrowser:state', async payload => {
     const { sessionId } = z.object({ sessionId: artifactSessionId }).strict().parse(payload); await browserSession(sessionId); return workbenchBrowser.state(sessionId);
+  });
+  handle('workbenchBrowser:context', async payload => {
+    const { sessionId, tabId } = z.object({ sessionId: artifactSessionId, tabId: z.number().int().positive() }).strict().parse(payload);
+    await browserSession(sessionId); return workbenchBrowser.context(sessionId, tabId);
   });
   handle('workbenchBrowser:ensure', async payload => {
     const { sessionId, url } = z.object({ sessionId: artifactSessionId, url: z.string().max(8192).optional() }).strict().parse(payload);

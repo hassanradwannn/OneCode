@@ -4,13 +4,13 @@ import type { PluginCatalogEntry, PluginSource } from '../../shared/plugins.js';
 export const pluginCatalog: PluginCatalogEntry[] = [
   {
     id: 'computer-use', name: 'Computer use',
-    description: 'Control native apps and capture screenshots with CUA Driver. Reuses your existing local daemon.',
+    description: 'Use CUA Driver for native apps and screenshots. OneCode includes the driver and connects to an existing daemon when available.',
     icon: 'computer-use', color: '#6ca8e2', source: { kind: 'cua', version: '0.36.0' },
     homepage: 'https://github.com/trycua/cua/tree/main/libs/cua-driver', license: 'MIT', fields: [],
     tools: ['start_session', 'list_windows', 'get_window_state', 'click', 'type_text', 'press_key'],
     instructions: [
-      'Install to connect to CUA Driver already on this device. If missing, OneCode downloads the pinned official installer from trycua/cua and verifies its checksum before running it.',
-      'The official Computer use skill is downloaded into your Skills library. Existing driver installations and edited skills are preserved.',
+      'Connect to the bundled driver or an existing CUA Driver installation. Developer builds without a driver can use the verified upstream installer.',
+      'The bundled Computer use skill is added to your Skills library when you connect. Existing driver installations and edited skills are preserved.',
       'Complete any native operating-system accessibility or screen-capture setup requested by CUA Driver. Its permissions and consent remain in force.',
       'Agents discover the live Computer use tools through Core plugins and read the cua-driver skill from the local Skills catalog. Disabling this plugin disconnects OneCode without stopping the shared daemon.'
     ]

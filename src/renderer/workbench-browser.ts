@@ -1,8 +1,8 @@
-import type { WorkbenchBrowserState } from '../shared/workbench-browser.js';
+import { workbenchContextText, type WorkbenchBrowserState } from '../shared/workbench-browser.js';
 import { el, icon, toast } from './dom.js';
 import { t, ui } from './i18n.js';
 
-export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; onOpen?: () => void }) {
+export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; onOpen?: () => void; addContext?: (text: string) => void }) {
   const pane = el('section', 'workbench-browser-panel'); pane.hidden = true;
   const toolbar = el('div', 'workbench-browser-toolbar');
   const back = el('button', 'btn btn-icon') as HTMLButtonElement; back.type = 'button'; back.append(icon('i-back')); ui(back, 'title', () => t('Back'));
@@ -15,7 +15,10 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
   tabStrip.setAttribute('role', 'tablist'); ui(tabStrip, 'aria-label', () => t('Browser tabs'));
   const add = el('button', 'btn btn-icon') as HTMLButtonElement; add.type = 'button'; add.append(icon('i-plus')); ui(add, 'title', () => t('New tab'));
   const close = el('button', 'btn btn-icon') as HTMLButtonElement; close.type = 'button'; close.append(icon('i-x')); ui(close, 'title', () => t('Close tab'));
-  toolbar.append(back, forward, reload, address, agent, add, close);
+  const context = el('button', 'btn btn-icon') as HTMLButtonElement;
+  context.type = 'button'; context.append(icon('i-link')); ui(context, 'title', () => t('Add page to context'));
+  ui(context, 'aria-label', () => t('Add page to context')); context.hidden = !options.addContext;
+  toolbar.append(back, forward, reload, address, agent, context, add, close);
   const viewport = el('div', 'workbench-browser-viewport');
   viewport.setAttribute('role', 'region'); viewport.setAttribute('aria-label', t('Browser page'));
   const empty = el('div', 'workbench-browser-empty', () => t('Open a tab to browse a page here.')); viewport.append(empty);
@@ -83,6 +86,7 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
     agent.hidden = !active?.modelControlled; agent.title = active?.modelControlled ? t('The coding agent can interact with this exact tab.') : '';
     empty.hidden = !!active; conflict.hidden = !active?.previewConflict;
     address.disabled = !active;
+    context.disabled = !active || active.loading || !/^https?:/.test(active.url) || active.previewConflict === true;
     if (previous?.id !== active?.id || document.activeElement !== address) address.value = active?.url ?? '';
     if (!active || active.previewConflict) { if (sessionId) hideNative(sessionId); }
     else schedulePresentation();
@@ -141,6 +145,14 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
     void select(ids[next]!);
   });
   add.addEventListener('click', () => void newTab());
+  context.addEventListener('click', async () => {
+    const id = sessionId, tab = current(), owner = generation;
+    if (!id || !tab || context.disabled) return;
+    const reply = await window.api.workbenchBrowserContext(id, tab.id).catch(() => null);
+    if (owner !== generation || id !== sessionId || tab.id !== current()?.id) return;
+    if (!reply?.ok) { toast(t(reply?.error ?? 'Could not read the page.')); return; }
+    options.addContext?.(workbenchContextText(reply.data));
+  });
   close.addEventListener('click', () => {
     const tab = current();
     if (tab) void apply(id => window.api.workbenchBrowserClose(id, tab.id));

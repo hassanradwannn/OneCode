@@ -86,8 +86,8 @@ export function apiTools(turn: OwnedTurn, observeWeb?: ApiWebObserver) {
       readOnly: config.readOnly, sessionTools: config.sessions.record, agentTools: config.multiAgent.enabled,
       privacyScreenshots: config.ui.privacyScreenshots });
     const reg = createRegistrar(null, ctx, "core");
-    registerCoreTools(reg);
-    registerDesktopTools(reg);
+    registerCoreTools(reg, true);
+    registerDesktopTools(reg, false);
     registerCodeMode(reg, (name, args, parent) => registry().invokeNested(name, args, parent),
       { windowsDesktop: process.platform === 'win32', surface: 'core' });
     return reg;

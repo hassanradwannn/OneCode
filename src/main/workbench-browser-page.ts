@@ -4,10 +4,33 @@
  * table and are invalidated by the main process whenever the top document navigates.
  */
 export function workbenchBrowserPage(operation: string, args: Record<string, unknown>): unknown {
-  const root = globalThis as typeof globalThis & { __onecodeWorkbenchBrowser?: { pageId: string; refs: Map<string, Element>; next: number } };
+  const root = globalThis as typeof globalThis & { __onecodeWorkbenchBrowser?: { pageId: string; refs: Map<string, Element>; next: number; cursor?: HTMLElement } };
   const pageId = String(args.pageId ?? '');
   let state = root.__onecodeWorkbenchBrowser;
-  if (!state || state.pageId !== pageId) state = root.__onecodeWorkbenchBrowser = { pageId, refs: new Map(), next: 0 };
+  if (!state || state.pageId !== pageId) {
+    state?.cursor?.remove();
+    state = root.__onecodeWorkbenchBrowser = { pageId, refs: new Map(), next: 0 };
+  }
+  if (operation === 'cursor') {
+    if (typeof args.x !== 'number' || typeof args.y !== 'number' || !Number.isFinite(args.x) || !Number.isFinite(args.y)) return false;
+    if (!state.cursor?.isConnected) {
+      const marker = document.createElement('div');
+      marker.setAttribute('aria-hidden', 'true');
+      Object.assign(marker.style, { position: 'fixed', inset: '0 auto auto 0', display: 'block', width: '24px', height: '28px',
+        pointerEvents: 'none', zIndex: '2147483647', contain: 'strict' });
+      const shadow = marker.attachShadow({ mode: 'closed' });
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 28');
+      const arrow = document.createElementNS(svg.namespaceURI, 'path');
+      arrow.setAttribute('d', 'M2 2l18 13-8 1.2-3.4 7.2z');
+      arrow.setAttribute('fill', '#61b8ff'); arrow.setAttribute('stroke', '#101a29'); arrow.setAttribute('stroke-width', '2');
+      svg.append(arrow); shadow.append(svg); document.documentElement.append(marker); state.cursor = marker;
+    }
+    const location = `translate(${args.x}px, ${args.y}px)`;
+    state.cursor.style.transform = location;
+    if (args.pressed === true) state.cursor.animate([{ transform: `${location} scale(.75)` }, { transform: location }], { duration: 220 });
+    return true;
+  }
   const fail = (message: string): never => { throw new Error(message); };
   const compact = (value: unknown, max = 300): string => String(value ?? '').slice(0, max * 4).replace(/\s+/g, ' ').trim().slice(0, max);
   const visible = (element: Element): boolean => {

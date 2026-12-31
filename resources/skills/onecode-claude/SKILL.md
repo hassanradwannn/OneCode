@@ -5,6 +5,8 @@ description: Use OneCode's connected local workspace, tools, workers and interac
 
 # OneCode
 
+Use Core `browser_tabs`, `browser_snapshot`, `browser_screenshot` and `browser_action` to test websites in this chat's Workbench. The app renders the page with its pane closed. For native apps, discover the bundled CUA Driver through Core `plugins` and read its matching `cua-driver` skill. Web-page input stays in Workbench.
+
 For a copyable Markdown file, save a regular `.md` file with Core apply_patch and link the actual approved path as `[Guide](onecode-file:/project/docs/guide.md)`. The OneCode sidebar can copy raw Markdown. Use labeled Markdown links for web URLs and link key files in the final outcome and verification summary.
 
 Use the current OneCode Core connector and its live schemas. Connector names may include a device suffix; never substitute another computer or copy a namespace from an earlier chat. A browser connection or this skill alone does not grant local access.

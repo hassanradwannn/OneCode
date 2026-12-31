@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { app, session, WebContentsView, type BrowserWindow, type Rectangle, type Session } from 'electron';
+import { app, session, BrowserWindow, WebContentsView, type Rectangle, type Session } from 'electron';
 import { BROWSER_LIMITS, type BrowserCommand, type BrowserResult } from '../shared/browser-control.js';
-import { localWorkbenchUrl, workbenchAddress, workbenchBrowserContentBounds, workbenchLoopbackPort, type WorkbenchBrowserBounds, type WorkbenchBrowserState, type WorkbenchBrowserTab } from '../shared/workbench-browser.js';
+import { localWorkbenchUrl, workbenchAddress, workbenchBrowserContentBounds, workbenchLoopbackPort, type WorkbenchBrowserBounds, type WorkbenchBrowserContext, type WorkbenchBrowserPreview, type WorkbenchBrowserState, type WorkbenchBrowserTab } from '../shared/workbench-browser.js';
 import { browserControl, type InternalBrowserClient } from './browser-control.js';
 import { readDurable, writeDurableSoon } from './durable.js';
 import { workbenchBrowserBoundedValue, workbenchBrowserPage } from './workbench-browser-page.js';
@@ -11,6 +11,7 @@ const BROWSER_NAME = 'OneCode Workbench';
 const SESSION_ID = /^[0-9a-z-]{8,64}$/i;
 const MAX_TABS = 24;
 const STATE_NAME = 'workbench-browser';
+const BACKGROUND_VIEWPORT = { x: 0, y: 0, width: 1200, height: 780 };
 interface BrowserRestoreState { version: 1; tabs: Array<{ sessionId: string; url: string; active: boolean; managed?: boolean }> }
 
 interface BrowserConsoleRow { seq: number; pageId: string; level: string; message: string; url?: string; timestamp: number }
@@ -24,6 +25,7 @@ interface BrowserTab {
   presentedUrl?: string;
   view: WebContentsView;
   parent: BrowserWindow | null;
+  viewport: Rectangle;
   pageId: string;
   frameId: string | null;
   contextId: number | null;
@@ -88,6 +90,7 @@ export class WorkbenchBrowserController {
   private presentation: { sessionId: string; tabId: number; bounds: WorkbenchBrowserBounds; visible: boolean } | null = null;
   private readonly restored = new Map<string, Array<{ url: string; active: boolean; managed?: boolean }>>();
   private readonly restorePromise: Promise<void>;
+  private parkingWindow: BrowserWindow | null = null;
   private disposing = false;
 
   constructor(private readonly getWindow: () => BrowserWindow | null) {
@@ -266,14 +269,22 @@ export class WorkbenchBrowserController {
     this.unregisterClient?.(); this.unregisterClient = null; this.listeners.clear();
   }
 
+  private backgroundWindow(): BrowserWindow {
+    if (this.parkingWindow && !this.parkingWindow.isDestroyed()) return this.parkingWindow;
+    this.parkingWindow = new BrowserWindow({ width: BACKGROUND_VIEWPORT.width, height: BACKGROUND_VIEWPORT.height,
+      show: false, focusable: false, skipTaskbar: true, paintWhenInitiallyHidden: true,
+      webPreferences: { sandbox: true, backgroundThrottling: false } });
+    return this.parkingWindow;
+  }
+
   private createTab(sessionId: string, requested: string, activate: boolean, managed = false): BrowserTab {
     if (!SESSION_ID.test(sessionId)) throw new Error('Invalid session id');
     if (this.tabs.size >= MAX_TABS) throw new Error('Workbench browser tab limit reached');
     const url = safeUrl(requested);
     this.requireOwnPreview(sessionId, url);
     const view = new WebContentsView({ webPreferences: { session: this.partition(sessionId), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false } });
-    view.setVisible(false); view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    const tab: BrowserTab = { id: view.webContents.id, sessionId, requestedUrl: url, managed, view, parent: null, pageId: randomUUID(), frameId: null, contextId: null, attached: false,
+    view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const tab: BrowserTab = { id: view.webContents.id, sessionId, requestedUrl: url, managed, view, parent: null, viewport: BACKGROUND_VIEWPORT, pageId: randomUUID(), frameId: null, contextId: null, attached: false,
       seq: 0, console: [], network: new Map(), screenshot: null, dialog: null };
     this.tabs.set(tab.id, tab); if (activate || !this.active.has(sessionId)) this.active.set(sessionId, tab.id);
     const checkNavigation = (event: { preventDefault(): void }, next: string) => {
@@ -297,12 +308,12 @@ export class WorkbenchBrowserController {
     view.webContents.on('render-process-gone', () => { this.invalidate(tab); this.notify(sessionId); });
     view.webContents.debugger.on('message', (_event, method, params, childSessionId) => this.debuggerEvent(tab, method, params as Record<string, any>, childSessionId));
     view.webContents.debugger.on('detach', () => { if (tab.attached) { tab.attached = false; tab.contextId = null; tab.frameId = null; this.notify(sessionId); } });
-    this.ensureClient(); this.attachParent(tab); void view.webContents.loadURL(url).catch(() => undefined); this.persistMetadata(); this.syncPresentation(); this.notify(sessionId);
+    this.ensureClient(); this.syncPresentation(); void view.webContents.loadURL(url).catch(() => undefined); this.persistMetadata(); this.notify(sessionId);
     return tab;
   }
 
-  private attachParent(tab: BrowserTab): void {
-    const window = this.getWindow(); if (!window || window.isDestroyed() || tab.parent === window) return;
+  private attachParent(tab: BrowserTab, window: BrowserWindow): void {
+    if (tab.parent === window) return;
     if (tab.parent && !tab.parent.isDestroyed()) tab.parent.contentView.removeChildView(tab.view);
     window.contentView.addChildView(tab.view); tab.parent = window;
   }
@@ -317,6 +328,10 @@ export class WorkbenchBrowserController {
       if (next) this.active.set(tab.sessionId, next.id); else this.active.delete(tab.sessionId);
     }
     if (this.presentation?.tabId === tab.id) this.presentation = null;
+    if (!this.tabs.size && this.parkingWindow) {
+      if (!this.parkingWindow.isDestroyed()) this.parkingWindow.destroy();
+      this.parkingWindow = null;
+    }
     this.persistMetadata(); this.syncPresentation(); this.notify(tab.sessionId);
   }
 
@@ -327,11 +342,43 @@ export class WorkbenchBrowserController {
   private syncPresentation(): void {
     const presentation = this.presentation, window = this.getWindow();
     for (const tab of this.tabs.values()) {
-      this.attachParent(tab);
       const visible = !!presentation?.visible && presentation.tabId === tab.id && presentation.sessionId === tab.sessionId && this.active.get(tab.sessionId) === tab.id && !!window && !window.isDestroyed() && !this.previewConflict(tab);
-      if (visible && window) tab.view.setBounds(boundedRect(presentation!.bounds, window));
-      tab.view.setVisible(visible);
+      if (visible && window) {
+        tab.viewport = boundedRect(presentation!.bounds, window);
+        this.attachParent(tab, window);
+        tab.view.setBounds(tab.viewport);
+      } else {
+        this.attachParent(tab, this.backgroundWindow());
+        tab.view.setBounds({ ...tab.viewport, x: 0, y: 0 });
+      }
     }
+  }
+
+  async context(sessionId: string, tabId: number): Promise<WorkbenchBrowserContext> {
+    const tab = this.requireTab(sessionId, tabId), pageId = tab.pageId;
+    const url = tab.view.webContents.getURL();
+    if (tab.view.webContents.isLoading() || !/^https?:/.test(url)) throw new Error('Wait for the page to finish loading.');
+    this.requireOwnPreview(sessionId, url);
+    const selection = await tab.view.webContents.executeJavaScriptInIsolatedWorld(1003, [{
+      code: 'String(globalThis.getSelection() ?? "").trim().slice(0, 6000)'
+    }]);
+    if (this.tabs.get(tabId) !== tab || tab.pageId !== pageId) throw new Error('The page changed. Add its context again.');
+    return { title: tab.view.webContents.getTitle().slice(0, 300), url, selection };
+  }
+
+  async preview(sessionId: string): Promise<WorkbenchBrowserPreview> {
+    await this.restorePromise;
+    this.restoreSessionTabs(sessionId);
+    const state = this.state(sessionId);
+    const tab = state.activeId === null ? undefined : this.tabs.get(state.activeId);
+    if (!tab || this.previewConflict(tab) || tab.view.webContents.isLoading()) return { ...state, image: null };
+    const pageId = tab.pageId;
+    const image = await tab.view.webContents.capturePage(undefined, { stayHidden: true }).catch(() => null);
+    if (!image || image.isEmpty() || !this.tabs.has(tab.id) || this.active.get(sessionId) !== tab.id || tab.pageId !== pageId) {
+      return { ...this.state(sessionId), image: null };
+    }
+    const sized = image.getSize().width > 1000 ? image.resize({ width: 1000 }) : image;
+    return { ...state, image: { tabId: tab.id, src: `data:image/jpeg;base64,${sized.toJPEG(72).toString('base64')}` } };
   }
 
   private invalidate(tab: BrowserTab): void { tab.pageId = randomUUID(); tab.contextId = null; tab.frameId = null; tab.screenshot = null; tab.dialog = null; }
@@ -474,6 +521,9 @@ export class WorkbenchBrowserController {
       await this.page(tab, 'select', { ref: args.ref, values: args.values });
     } else {
       const from = await this.point(tab, args);
+      await this.authorize(command, allowed);
+      if (tab.pageId !== args.pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
+      void this.page(tab, 'cursor', { ...from, pressed: action === 'click' || action === 'drag' }).catch(() => undefined);
       if (action === 'scroll') await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', ...from, deltaX: Number(args.deltaX) || 0, deltaY: Number(args.deltaY) || 0 });
       else {
         await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', ...from });
@@ -485,11 +535,14 @@ export class WorkbenchBrowserController {
           }
         } else if (action === 'drag') {
           const to = await this.point(tab, { ref: args.toRef, x: args.toX, y: args.toY, screenshotId: args.screenshotId });
+          await this.authorize(command, allowed);
+          if (tab.pageId !== args.pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
           await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', clickCount: 1 });
           try {
             for (let step = 1; step <= 10; step++) await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + (to.x - from.x) * step / 10,
               y: from.y + (to.y - from.y) * step / 10, button: 'left', buttons: 1 });
           } finally { await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...to, button: 'left', clickCount: 1 }).catch(() => undefined); }
+          if (tab.pageId === args.pageId) void this.page(tab, 'cursor', to).catch(() => undefined);
         } else if (action !== 'hover') throw new Error('BROWSER_ACTION_UNKNOWN');
       }
     }

@@ -6,7 +6,7 @@ import { getSession, renameSession } from '../session/store.js';
 import { sendDesktopInput, cancelDesktopInput, sendQueuedDesktopInputNow } from '../session/start-input.js';
 import { applyWrittenFolderApproval } from '../root-approval.js';
 import { cancelInput, listInputs } from '../session/input.js';
-import { ensureSelectedChatReady, sessionControlsFor, stopSessionTurn } from '../bridge.js';
+import { cancelSessionCompaction, compactSession, ensureSelectedChatReady, sessionControlsFor, stopSessionTurn } from '../bridge.js';
 import { getChatModels, startChatModelDiscovery } from '../chat-models.js';
 import { resolveChatModel } from '../../shared/chat-models.js';
 import { projectInput } from '../control-reads.js';
@@ -40,6 +40,8 @@ export const remoteActionSchema = z.discriminatedUnion('action', [send,
   z.object({ action: z.literal('draftPlan'), id: z.string().uuid(), text: z.string().trim().min(1).max(16000) }).strict(),
   z.object({ action: z.literal('cancelPlan'), id: z.string().uuid(), requestId: z.string().uuid() }).strict(),
   z.object({ action: z.literal('stop'), id: z.string().uuid(), sessionId, expectedTurnId: z.string().min(1).max(256) }).strict(),
+  z.object({ action: z.literal('compact'), id: z.string().uuid(), sessionId, expectedConversationId: z.string().min(1).max(256) }).strict(),
+  z.object({ action: z.literal('cancelCompaction'), id: z.string().uuid(), sessionId, expectedConversationId: z.string().min(1).max(256) }).strict(),
   z.object({ action: z.literal('rename'), id: z.string().uuid(), sessionId, title: z.string().trim().min(1).max(120), expectedTitle: z.string().max(120) }).strict(),
   z.object({ action: z.literal('cancel'), id: z.string().uuid(), inputId: z.string().uuid() }).strict(),
   z.object({ action: z.literal('dismissInputNotice'), id: z.string().uuid(), sessionId, inputId: z.string().uuid() }).strict(),
@@ -98,6 +100,10 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   }
   if (body.action === 'rename') { await renameSession(body.sessionId, body.title, 'manual', undefined, body.expectedTitle); return { title: body.title }; }
   if (body.action === 'stop') return stopSessionTurn(body.sessionId, body.expectedTurnId);
+  if (body.action === 'compact' || body.action === 'cancelCompaction') {
+    if (session?.conversationId !== body.expectedConversationId) throw new Error('This chat changed. Open its latest conversation.');
+    return body.action === 'compact' ? compactSession(body.sessionId) : cancelSessionCompaction(body.sessionId);
+  }
   if (body.action === 'sendQueuedNow') {
     const input = (await listInputs()).find(row => row.id === body.inputId);
     if (input?.sessionId !== body.sessionId || input.conversationId !== session?.conversationId)
