@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.4': {
+    lead: () => 'Thinking level choices (Low, Medium, High) for Gemini Neon and Helium models.',
+    highlights: [
+      { icon: 'i-gear', title: () => 'Choose Gemini Thinking levels in the model picker', text: () => 'Refresh Gemini models to discover Low, Medium, and High thinking levels for Helium and Neon while keeping Auto effort-free.' },
+      { icon: 'i-chat', title: () => 'Works in both wide and compact Gemini windows', text: () => 'Supports Gemini’s portalled Thinking level submenu as well as the narrow-window in-place drilldown menu.' }
+    ]
+  },
   '1.8.3': {
     lead: () => 'Reliable Gemini Neon drafting, connector selection, and sending.',
     highlights: [

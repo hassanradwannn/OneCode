@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.4] — 2026-12-31
+
+Restore Thinking level (`Low`, `Medium`, `High`) discovery and selection for Gemini’s Base-UI header model picker across both wide portalled submenus and narrow in-place drilldown menus. See [1.8.4 notes](docs/release-notes/v1.8.4.md).
+
 ## [1.8.3] — 2026-12-31
 
 Fix Gemini Neon Lexical editor multi-line drafting, clearing, truncated `@` connector menu filtering, comma-described skill matching, and Lexical mention chip recognition while keeping legacy Quill support intact. See [1.8.3 notes](docs/release-notes/v1.8.3.md).

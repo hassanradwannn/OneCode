@@ -2116,20 +2116,24 @@ var CLF_DOM = (() => {
   // Native mode IDs are opaque account choices, not a model/version allowlist.
   const nativeModeId = value => typeof value === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(value)
     ? /^[0-9a-f]{16}$/i.test(value) ? value.toLowerCase() : value : null;
+  function headerModelMenu(picker = pickerButton()) {
+    if (!picker?.matches(HEADER_PICKER) || !picker.id || picker.getAttribute('aria-expanded') !== 'true') return null;
+    return unique(all('[role="menu"][aria-labelledby]').filter(node =>
+      shown(node) && node.getAttribute('aria-labelledby') === picker.id && !node.closest(TURN)));
+  }
   function nativeModelRows() {
     const picker = pickerButton();
     if (picker?.matches(HEADER_PICKER)) {
-      if (!picker.id || picker.getAttribute('aria-expanded') !== 'true') return [];
       // The newer header menu is portalled. Its aria-labelledby points back
       // to this exact composer control; similarly named menus are foreign.
-      const menu = unique(all('[role="menu"][aria-labelledby]').filter(node =>
-        node.getAttribute('aria-labelledby') === picker.id && !node.closest(TURN)));
+      const menu = headerModelMenu(picker);
       return menu ? all('[role="menuitemradio"][data-test-id^="bard-mode-option-"]', menu)
         .filter(node => shown(node) && node.closest('[role="menu"]') === menu) : [];
     }
     return all('gem-menu-item[data-mode-id]').filter(node =>
       node.matches('[role="menuitem"],[role="menuitemradio"]') && shown(node) && !node.closest(TURN));
   }
+  const modelMenuOpen = (picker = pickerButton()) => Boolean(nativeModelRows().length || headerModelMenu(picker));
   const modelModeId = node => nativeModeId(node.getAttribute('data-mode-id') ??
     /^bard-mode-option-([A-Za-z0-9._-]{1,80})$/.exec(node.getAttribute('data-test-id') || '')?.[1]);
   function nativeModelCaptions(node) {
@@ -2142,7 +2146,7 @@ var CLF_DOM = (() => {
     const captions = new Set();
     for (let part; (part = walker.nextNode());) {
       const label = compact(part.textContent);
-      if (label && !/^(?:check_small|check|new)$/i.test(label)) captions.add(label);
+      if (label && !/^(?:check_small|check|new|arrow_back|keyboard_arrow_right|keyboard_arrow_down|chevron_right|chevron_left)$/i.test(label)) captions.add(label);
       if (captions.size > 8) return [];
     }
     return [...captions];
@@ -2167,20 +2171,49 @@ var CLF_DOM = (() => {
         rows.filter(row => row.selected).length !== 1) return null;
     return rows;
   }
+  function headerThinkingBackButton() {
+    const menu = headerModelMenu();
+    if (!menu || nativeModelRows().length) return null;
+    return unique(all('[role="menuitem"]', menu).filter(node =>
+      shown(node) && enabled(node) && node.closest('[role="menu"]') === menu &&
+      !node.hasAttribute('aria-haspopup') && nativeModelCaptions(node)[0] === 'Thinking level'));
+  }
+  const isHeaderThinkingDrilldown = () => Boolean(headerThinkingBackButton());
   function nativeThinkingTrigger() {
     const roots = [...new Set(nativeModelRows().map(node => node.closest('gem-menu[role="menu"]')).filter(Boolean))];
-    if (roots.length !== 1) return null;
-    return unique(all('gem-menu-item[role="menuitem"][aria-haspopup="true"][aria-controls]', roots[0]).filter(node =>
-      shown(node) && enabled(node) && node.closest('gem-menu[role="menu"]') === roots[0] &&
-      !node.hasAttribute('data-mode-id') && compact(text(node.querySelector('.label'))) === 'Thinking level'));
+    if (roots.length === 1) {
+      return unique(all('gem-menu-item[role="menuitem"][aria-haspopup="true"][aria-controls]', roots[0]).filter(node =>
+        shown(node) && enabled(node) && node.closest('gem-menu[role="menu"]') === roots[0] &&
+        !node.hasAttribute('data-mode-id') && compact(text(node.querySelector('.label'))) === 'Thinking level'));
+    }
+    const headerMenu = headerModelMenu();
+    if (!headerMenu || !nativeModelRows().length) return null;
+    return unique(all('[role="menuitem"][aria-haspopup="menu"],[role="menuitem"][aria-haspopup="true"]', headerMenu).filter(node =>
+      shown(node) && enabled(node) && node.closest('[role="menu"]') === headerMenu &&
+      !node.hasAttribute('data-mode-id') && !node.getAttribute('data-test-id')?.startsWith('bard-mode-option-') &&
+      nativeModelCaptions(node)[0] === 'Thinking level'));
+  }
+  function nativeThinkingMenuContainer(trigger) {
+    if (trigger?.isConnected && trigger.getAttribute('aria-expanded') === 'true') {
+      const controls = trigger.getAttribute('aria-controls');
+      if (controls) return { menu: document.getElementById(controls), modern: false, drilldown: false };
+      if (trigger.id) {
+        const sub = unique(all('[role="menu"][aria-labelledby]').filter(node =>
+          shown(node) && node.getAttribute('aria-labelledby') === trigger.id && !node.closest(TURN)));
+        if (sub) return { menu: sub, modern: true, drilldown: false };
+      }
+    }
+    if (isHeaderThinkingDrilldown()) return { menu: headerModelMenu(), modern: true, drilldown: true };
+    return null;
   }
   function nativeThinkingMenu(trigger) {
-    if (!trigger?.isConnected || trigger.getAttribute('aria-expanded') !== 'true') return null;
-    const menu = document.getElementById(trigger.getAttribute('aria-controls'));
+    const found = nativeThinkingMenuContainer(trigger);
+    const menu = found?.menu;
     if (!menu?.matches('[role="menu"],[role="radiogroup"]') || !shown(menu) || menu.getAttribute('data-visible') === 'false') return null;
-    const roles = '[role="menuitem"],[role="menuitemradio"],[role="radio"]';
+    const roles = found.modern ? '[role="menuitemradio"],[role="radio"]' : '[role="menuitem"],[role="menuitemradio"],[role="radio"]';
     const menuOwner = menu.closest('[role="menu"]');
     const leadingLabel = node => {
+      if (found.modern) return nativeModelCaptions(node)[0] || '';
       const label = node.querySelector('.label');
       if (label) return compact(text(label));
       let budget = 64;
@@ -2194,15 +2227,40 @@ var CLF_DOM = (() => {
       return read(node);
     };
     const rows = all(roles, menu).filter(node => shown(node) && enabled(node) && !node.querySelector(roles) &&
-      node.closest('[role="menu"]') === menuOwner && !node.closest('[data-mode-id]')).map(node => ({
+      node.closest('[role="menu"]') === menuOwner && !node.closest('[data-mode-id]') &&
+      !node.getAttribute('data-test-id')?.startsWith('bard-mode-option-')).map(node => ({
         node, id: leadingLabel(node).toLowerCase(), selected: nativeModelSelected(node)
       }));
     if (!rows.length || rows.some(row => !['low', 'medium', 'high'].includes(row.id)) ||
         new Set(rows.map(row => row.id)).size !== rows.length || rows.filter(row => row.selected).length !== 1) return null;
     return rows;
   }
+  function openNativeThinking(trigger) {
+    trigger.click();
+    // Base-UI desktop submenus can also open on hover if click leaves aria-expanded=false.
+    if (trigger.isConnected && trigger.getAttribute('aria-haspopup') === 'menu' && trigger.getAttribute('aria-expanded') !== 'true') {
+      if (typeof PointerEvent === 'function') trigger.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
+      trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      if (typeof PointerEvent === 'function') trigger.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+    }
+  }
   async function closeNativeThinking(trigger, current) {
-    const menu = trigger && document.getElementById(trigger.getAttribute('aria-controls'));
+    if (isHeaderThinkingDrilldown()) {
+      const back = headerThinkingBackButton();
+      if (!current()) return false;
+      if (back) {
+        back.click();
+        if (await waitFor(() => !isHeaderThinkingDrilldown() && (nativeModelRows().length > 0 || !headerModelMenu()), current, 1500)) return true;
+      }
+      const menu = headerModelMenu();
+      if (menu && current()) {
+        menu.focus();
+        menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }));
+      }
+      return Boolean(await waitFor(() => !isHeaderThinkingDrilldown(), current, 1500));
+    }
+    const found = nativeThinkingMenuContainer(trigger);
+    const menu = found?.menu || (trigger && trigger.getAttribute('aria-controls') ? document.getElementById(trigger.getAttribute('aria-controls')) : null);
     const closed = () => !menu?.isConnected || !shown(menu) || menu.getAttribute('data-visible') === 'false';
     if (closed()) return true;
     if (!current()) return false;
@@ -2213,7 +2271,7 @@ var CLF_DOM = (() => {
     if (await waitFor(closed, current, 600)) return true;
     // Some older native menus close through their trigger. Recheck the exact
     // owned submenu before that fallback so a completed Escape cannot reopen it.
-    if (!current() || !trigger.isConnected || !enabled(trigger) || closed()) return closed();
+    if (!current() || !trigger?.isConnected || !enabled(trigger) || closed()) return closed();
     trigger.click();
     return Boolean(await waitFor(closed, current, 2400));
   }
@@ -2221,8 +2279,8 @@ var CLF_DOM = (() => {
     if (!current()) return null;
     const trigger = nativeThinkingTrigger();
     if (!trigger) return { efforts: [], selected: null };
-    const owned = trigger.getAttribute('aria-expanded') !== 'true';
-    if (owned) trigger.click();
+    const owned = trigger.getAttribute('aria-expanded') !== 'true' && !isHeaderThinkingDrilldown();
+    if (owned) openNativeThinking(trigger);
     const rows = await waitFor(() => nativeThinkingMenu(trigger), current, 5000);
     if (owned && !await closeNativeThinking(trigger, current)) return null;
     return rows && current() ? { efforts: rows.map(row => row.id), selected: rows.find(row => row.selected).id } : null;
@@ -2235,15 +2293,15 @@ var CLF_DOM = (() => {
   }
   async function closeModelMenu(picker, current, owned, settled = () => true, timeout = 3000) {
     if (!owned) return true;
-    if (!nativeModelRows().length) return Boolean(await waitFor(settled, current, timeout));
+    if (!modelMenuOpen(picker)) return Boolean(await waitFor(settled, current, timeout));
     if (!current() || !enabled(picker)) return false;
     picker.click();
-    return Boolean(await waitFor(() => nativeModelRows().length === 0 && settled(), current, timeout));
+    return Boolean(await waitFor(() => !modelMenuOpen(picker) && settled(), current, timeout));
   }
   async function inspectModelSettings(current = () => true, failure = null) {
     const surface = modelSurface(current), picker = surface.picker;
     if (!surface.current() || !enabled(picker) || generating()) { failure?.('picker_unavailable'); return null; }
-    const owned = nativeModelRows().length === 0;
+    const owned = !modelMenuOpen(picker);
     if (owned) picker.click();
     let interrupted = false;
     const interrupt = event => { if (event.isTrusted) interrupted = true; };
@@ -2254,21 +2312,20 @@ var CLF_DOM = (() => {
     const open = async () => {
       const trigger = pickerButton();
       if (!owns() || !enabled(trigger)) return null;
-      if (!nativeModelRows().length) trigger.click();
+      if (isHeaderThinkingDrilldown()) await closeNativeThinking(null, owns);
+      if (!modelMenuOpen(trigger)) trigger.click();
       return await waitFor(nativeModelMenu, () => owns() && pickerButton() === trigger, 5000);
     };
     try {
+      if (isHeaderThinkingDrilldown()) {
+        originalThinkingOpen = true;
+        await closeNativeThinking(null, owns);
+      }
       const rows = await waitFor(nativeModelMenu, surface.current, 5000);
       if (!rows || !surface.current() || !owns()) problem = 'model_unconfirmed';
-      else if (picker.matches(HEADER_PICKER)) {
-        // This menu enumerates the model choices in one view and contains
-        // no per-model effort controls. Reading it need not change models.
-        original = rows.find(row => row.selected);
-        models = rows.map(({ id, label }) => ({ id, label, efforts: [] }));
-      }
       else {
         original = rows.find(row => row.selected);
-        originalThinkingOpen = nativeThinkingTrigger()?.getAttribute('aria-expanded') === 'true';
+        originalThinkingOpen = originalThinkingOpen || nativeThinkingTrigger()?.getAttribute('aria-expanded') === 'true';
         const thinking = await readNativeThinking(owns);
         if (!thinking) problem = 'model_unconfirmed';
         else {
@@ -2304,7 +2361,7 @@ var CLF_DOM = (() => {
               const trigger = nativeThinkingTrigger();
               if (!trigger) restored = false;
               else {
-                if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+                if (trigger.getAttribute('aria-expanded') !== 'true' && !isHeaderThinkingDrilldown()) openNativeThinking(trigger);
                 restored = Boolean(await waitFor(() => nativeThinkingMenu(trigger)?.some(row => row.id === originalEffort && row.selected), owns, 5000));
               }
             }
@@ -2359,7 +2416,7 @@ var CLF_DOM = (() => {
       return true;
     } };
     if (!surface.current()) return refuse('picker-changed', surface);
-    let owned = nativeModelRows().length === 0;
+    let owned = !modelMenuOpen(picker);
     if (owned) picker.click();
     let captionEffort = null;
     const captionCurrent = choice => modelPickerLaneCurrent(picker, choice, captionEffort);
@@ -2373,12 +2430,13 @@ var CLF_DOM = (() => {
       const thinking = await readNativeThinking(surface.current);
       if (!thinking || !surface.current()) return false;
       captionEffort = thinking.selected;
-      if (!nativeModelRows().length) { picker.click(); owned = true; }
+      if (!modelMenuOpen(picker)) { picker.click(); owned = true; }
       return Boolean(await waitSelection(() => nativeModelMenu()?.some(row => row.id === choice.id && row.selected) &&
         captionCurrent(choice), surface.current));
     };
     let confirmEffort = async () => !requestedEffort;
     try {
+      if (isHeaderThinkingDrilldown()) await closeNativeThinking(null, surface.current);
       const rows = await waitSelection(nativeModelMenu, surface.current);
       const normalizeIdentity = value => compact(value).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}.]/gu, '');
       const exact = rows?.filter(row => row.id === nativeModeId(model)) || [];
@@ -2392,8 +2450,8 @@ var CLF_DOM = (() => {
         if (!requestedEffort) { provedPicker = picker; return true; }
         let trigger = nativeThinkingTrigger();
         if (!trigger || !surface.current()) return false;
-        let thinkingOwned = trigger.getAttribute('aria-expanded') !== 'true';
-        if (thinkingOwned) trigger.click();
+        let thinkingOwned = trigger.getAttribute('aria-expanded') !== 'true' && !isHeaderThinkingDrilldown();
+        if (thinkingOwned) openNativeThinking(trigger);
         try {
           const rows = await waitSelection(() => nativeThinkingMenu(trigger), surface.current);
           const choice = rows?.find(row => row.id === requestedEffort);
@@ -2403,19 +2461,21 @@ var CLF_DOM = (() => {
             const changed = await waitSelection(() => picker.isConnected && pickerButton() === picker && enabled(picker) &&
               (!nativeThinkingMenu(trigger) || nativeThinkingMenu(trigger)?.some(row => row.id === requestedEffort && row.selected)), surface.current);
             if (!changed) return false;
-            if (!nativeModelRows().length) { picker.click(); owned = true; }
+            if (!modelMenuOpen(picker)) { picker.click(); owned = true; }
+            else if (isHeaderThinkingDrilldown()) await closeNativeThinking(trigger, surface.current);
             if (!await waitSelection(() => nativeModelMenu()?.some(row => row.id === target.id && row.selected) &&
                 modelPickerLaneCurrent(picker, target, requestedEffort), surface.current)) return false;
             trigger = nativeThinkingTrigger();
             if (!trigger) return false;
-            if (trigger.getAttribute('aria-expanded') !== 'true') { trigger.click(); thinkingOwned = true; }
+            if (trigger.getAttribute('aria-expanded') !== 'true' && !isHeaderThinkingDrilldown()) { openNativeThinking(trigger); thinkingOwned = true; }
           }
           const proven = Boolean(await waitSelection(() => nativeThinkingMenu(trigger)?.some(row => row.id === requestedEffort && row.selected) &&
-            nativeModelMenu()?.some(row => row.id === target.id && row.selected) && modelPickerLaneCurrent(picker, target, requestedEffort), surface.current));
+            (isHeaderThinkingDrilldown() || nativeModelMenu()?.some(row => row.id === target.id && row.selected)) &&
+            modelPickerLaneCurrent(picker, target, requestedEffort), surface.current));
           if (proven) { provedPicker = picker; captionEffort = requestedEffort; }
           return proven;
         } finally {
-          if (thinkingOwned && surface.current() && trigger?.isConnected && trigger.getAttribute('aria-expanded') === 'true') {
+          if (thinkingOwned && surface.current() && (isHeaderThinkingDrilldown() || (trigger?.isConnected && trigger.getAttribute('aria-expanded') === 'true'))) {
             closingConfirmedId = confirmedId;
             if (!await closeNativeThinking(trigger, surface.current)) return false;
           }
