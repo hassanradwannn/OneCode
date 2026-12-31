@@ -91,16 +91,18 @@ export class WorkbenchBrowserController {
   private readonly restored = new Map<string, Array<{ url: string; active: boolean; managed?: boolean }>>();
   private readonly restorePromise: Promise<void>;
   private parkingWindow: BrowserWindow | null = null;
+  private mainWindow: BrowserWindow | null = null;
+  private readonly updateMainPresentation = (): void => this.syncPresentation();
   private readonly positionParkingWindow = (): void => {
     const window = this.parkingWindow;
-    if (!window || window.isDestroyed() || !this.x11Parking()) return;
+    if (!window || window.isDestroyed() || !this.offDesktopParking()) return;
     const displays = screen.getAllDisplays();
     if (!displays.length) { window.hide(); return; }
     const left = Math.min(...displays.map(display => display.bounds.x));
     window.setPosition(left - Math.max(10_000, window.getBounds().width + 32), 0);
     const bounds = window.getBounds();
-    // X11 must map the surface for Chromium to supply frames. If the window
-    // manager relocates it onto a monitor, keep it hidden instead.
+    // A mapped surface keeps producing frames even when the main app is hidden.
+    // If the window manager relocates the surface onto a monitor, hide it.
     if (bounds.x + bounds.width > left) { window.hide(); return; }
     if (!window.isVisible()) window.showInactive();
     const placed = window.getBounds();
@@ -111,7 +113,7 @@ export class WorkbenchBrowserController {
   constructor(private readonly getWindow: () => BrowserWindow | null) {
     this.restorePromise = this.restoreMetadata();
     this.ensureClient();
-    if (this.x11Parking()) {
+    if (this.offDesktopParking()) {
       screen.on('display-added', this.positionParkingWindow);
       screen.on('display-removed', this.positionParkingWindow);
       screen.on('display-metrics-changed', this.positionParkingWindow);
@@ -285,7 +287,8 @@ export class WorkbenchBrowserController {
 
   dispose(): void {
     this.presentation = null; this.disposing = true;
-    if (this.x11Parking()) {
+    this.watchMainWindow(null);
+    if (this.offDesktopParking()) {
       screen.off('display-added', this.positionParkingWindow);
       screen.off('display-removed', this.positionParkingWindow);
       screen.off('display-metrics-changed', this.positionParkingWindow);
@@ -294,8 +297,9 @@ export class WorkbenchBrowserController {
     this.unregisterClient?.(); this.unregisterClient = null; this.listeners.clear();
   }
 
-  private x11Parking(): boolean {
-    return process.platform === 'linux' && !!process.env.DISPLAY && process.env.XDG_SESSION_TYPE !== 'wayland' && !process.env.WAYLAND_DISPLAY;
+  private offDesktopParking(): boolean {
+    return process.platform === 'win32' || (process.platform === 'linux' && !!process.env.DISPLAY &&
+      process.env.XDG_SESSION_TYPE !== 'wayland' && !process.env.WAYLAND_DISPLAY);
   }
 
   private backgroundWindow(): BrowserWindow {
@@ -303,7 +307,7 @@ export class WorkbenchBrowserController {
     this.parkingWindow = new BrowserWindow({ width: BACKGROUND_VIEWPORT.width, height: BACKGROUND_VIEWPORT.height,
       show: false, frame: false, focusable: false, skipTaskbar: true, paintWhenInitiallyHidden: true,
       webPreferences: { sandbox: true, backgroundThrottling: false } });
-    if (this.x11Parking()) {
+    if (this.offDesktopParking()) {
       this.parkingWindow.setIgnoreMouseEvents(true);
       this.positionParkingWindow();
     }
@@ -372,10 +376,26 @@ export class WorkbenchBrowserController {
     const tab = this.tabs.get(tabId); if (!tab || tab.sessionId !== sessionId) throw new Error('Workbench browser tab was not found'); return tab;
   }
 
+  private watchMainWindow(window: BrowserWindow | null): void {
+    if (this.mainWindow === window) return;
+    this.mainWindow?.off('show', this.updateMainPresentation);
+    this.mainWindow?.off('hide', this.updateMainPresentation);
+    this.mainWindow?.off('minimize', this.updateMainPresentation);
+    this.mainWindow?.off('restore', this.updateMainPresentation);
+    window?.on('show', this.updateMainPresentation);
+    window?.on('hide', this.updateMainPresentation);
+    window?.on('minimize', this.updateMainPresentation);
+    window?.on('restore', this.updateMainPresentation);
+    this.mainWindow = window;
+  }
+
   private syncPresentation(): void {
     const presentation = this.presentation, window = this.getWindow();
+    this.watchMainWindow(window?.isDestroyed() ? null : window);
     for (const tab of this.tabs.values()) {
-      const visible = !!presentation?.visible && presentation.tabId === tab.id && presentation.sessionId === tab.sessionId && this.active.get(tab.sessionId) === tab.id && !!window && !window.isDestroyed() && !this.previewConflict(tab);
+      const visible = !!presentation?.visible && presentation.tabId === tab.id && presentation.sessionId === tab.sessionId &&
+        this.active.get(tab.sessionId) === tab.id && !!window && !window.isDestroyed() && window.isVisible() &&
+        !window.isMinimized() && !this.previewConflict(tab);
       if (visible && window) {
         tab.viewport = boundedRect(presentation!.bounds, window);
         this.attachParent(tab, window);
@@ -511,6 +531,7 @@ export class WorkbenchBrowserController {
   }
 
   private async screenshot(tab: BrowserTab, args: Record<string, unknown>, command: BrowserCommand): Promise<BrowserResult> {
+    this.syncPresentation();
     const pageId = tab.pageId; const metrics = await this.send(tab, 'Page.getLayoutMetrics');
     const viewport = metrics.cssVisualViewport;
     const rect = args.fullPage === true ? metrics.cssContentSize : { x: viewport.pageX, y: viewport.pageY, width: viewport.clientWidth, height: viewport.clientHeight };
