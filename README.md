@@ -2,9 +2,9 @@
 
 OneCode is an **agentic harness for Windows and Linux**: it connects AI providers to local files, commands, MCP plugins, skills and parallel agents. OneCode manages tool execution, permissions, chat history and worker coordination while your chosen provider runs the model.
 
-**Latest Stable [OneCode 1.8.4](https://github.com/hassanradwannn/OneCode/releases/tag/v1.8.4)** · [Release notes](docs/release-notes/v1.8.4.md)
+**Latest Stable [OneCode 1.8.5](https://github.com/hassanradwannn/OneCode/releases/tag/v1.8.5)** · [Release notes](docs/release-notes/v1.8.5.md)
 
-**Fresh install** · [Windows x64 installer](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.4/OneCode-Setup-x64.exe) · [Linux x64 AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.4/OneCode-Linux-x64.AppImage) · [Linux x64 DEB](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.4/OneCode-Linux-x64.deb)
+**Fresh install** · [Windows x64 installer](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.5/OneCode-Setup-x64.exe) · [Linux x64 AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.5/OneCode-Linux-x64.AppImage) · [Linux x64 DEB](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.5/OneCode-Linux-x64.deb)
 
 Install a complete 1.1.6 package and then check for updates in OneCode. The 1.2.1 release provides cumulative application updates for compatible Windows and Linux x64 installations. [Windows setup](docs/WINDOWS-SETUP.md) · [Linux setup and updates](linux/README.md)
 
