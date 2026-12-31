@@ -31,7 +31,7 @@ import { messageReferences } from '../shared/session.js';
 import type { ArtifactKind } from '../shared/artifact.js';
 import { admitNativeArtifactSnapshot, admitNativeOutputIdentity } from '../shared/native-output.js';
 import { turnTrace } from '../shared/turn-trace.js';
-import { publishBrowserDecision, authorizeBrowserInput, authorizeBrowserSteerStop, authorizeRejectedInputRetry, browserInputForReceipt, noteGeminiInputThinking, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, type InputActivity } from './session/input.js';
+import { publishBrowserDecision, authorizeBrowserInput, authorizeBrowserSteerStop, authorizeRejectedInputRetry, browserInputForReceipt, noteGeminiInputThinking, sessionInputPolicy, collectRecordedBrowserDecision, fileRotationInput, fileToolLimitContinueInput, type InputActivity } from './session/input.js';
 import { authorizedPluginRefreshPublications, hasRequestedPluginRefresh, pendingPluginRefreshes, claimPluginRefresh, requireManualPluginRefresh, completePluginRefresh, failPluginRefresh } from './plugin-refresh.js';
 import { attachBrowserWake, wakeBrowserWork } from './browser-wake.js';
 import { tunnelRouteSettling } from './tunnel/route-settle.js';
@@ -145,6 +145,7 @@ import {
 } from './session/recorder.js';
 import { noticeApprovalWaiting, noticeChatStopped } from './stuck-notice.js';
 import { approvalAnswerFor, approvalCardWaiting, noteApprovalCard, parseApprovalCard, parseApprovalResult, resetApprovalWaits, settleApprovalAnswer, type ApprovalWaitDeps } from './approval-wait.js';
+import { isToolLimitCutoffText } from './session/tool-limit-continue.js';
 import {
   autoCompactionReady,
   automaticCompactionAllowed,
@@ -9882,6 +9883,11 @@ async function noteRecoveryObservations(
   // guards actual send/compaction. Replayed finals cannot consume newer work.
   if (completedFinal && terminalGrant && activeUntil.get(conversationId) === terminalGrant &&
       terminalGrant.sessionId === sessionId && (terminalGrant.turnId ?? null) === (finalTurn ?? null)) endActivity(conversationId);
+  if (completedFinal && finalTurn && sessionId && !goalActiveFor(conversationId) &&
+      recoveryInputAllowed(sessionId, conversationId) && !approvalCardWaiting(conversationId) &&
+      runningToolCalls(conversationId) === 0 && isToolLimitCutoffText(completedFinal.text)) {
+    void maybeAutoContinueToolLimit(sessionId, conversationId, finalTurn).catch(() => undefined);
+  }
   else if (mcpTerminal && terminalGrant && activeUntil.get(conversationId) === terminalGrant) {
     terminalGrant.mcpBacked = true;
     // A completed tool-only response can still acquire its missing final text.
@@ -10440,6 +10446,21 @@ async function inspectSilentChats(now: number): Promise<{ queued: boolean; spent
 }
 
 /** Retires a confirmed one-shot silence recovery after the caller has handled any Worker slot. */
+const toolLimitContinuedTurns = new Set<string>();
+async function maybeAutoContinueToolLimit(sessionId: string, conversationId: string, turnId: string): Promise<void> {
+  const key = `${conversationId}:${turnId}`;
+  if (toolLimitContinuedTurns.has(key)) return;
+  if (!await turnHasMcpCall(sessionId, conversationId, turnId)) return;
+  if (!recoveryInputAllowed(sessionId, conversationId) || approvalCardWaiting(conversationId) || runningToolCalls(conversationId) > 0) return;
+  toolLimitContinuedTurns.add(key);
+  if (toolLimitContinuedTurns.size > 500) toolLimitContinuedTurns.delete(toolLimitContinuedTurns.values().next().value!);
+  const filed = await fileToolLimitContinueInput(sessionId, conversationId, turnId);
+  if (filed) {
+    logInfo(`bridge: ${conversationId} hit a provider per-turn tool-call cap on turn ${turnId}; queued automatic Continue`);
+    wakeBrowserWork();
+  }
+}
+
 function finishSilentChats(conversationIds: readonly string[], inspected?: SpentSilence): void {
   for (const conversationId of conversationIds) {
     const seen = inspected?.get(conversationId);

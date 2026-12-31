@@ -70,7 +70,7 @@ const cancelBody = z.object({}).strict();
 // Stop names the exact answer it ends (`live.activeTurnId`), so a late request never stops a newer one.
 const stopBody = z.object({ turnId: z.string().min(1).max(256) }).strict();
 const permissionBody = stopBody.extend({ cardId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/u),
-  choice: z.enum(['allow', 'deny']) }).strict();
+  choice: z.enum(['allow', 'always', 'deny']) }).strict();
 const acpImage = z.object({ mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
   data: z.string().min(4).max(320_000).regex(/^[A-Za-z0-9+/]+={0,2}$/u) }).strict();
 const acpSendBody = z.object({ id: lowerUuid, acpSessionId: lowerUuid, projectId: lowerUuid,

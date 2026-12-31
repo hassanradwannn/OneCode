@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.8': {
+    lead: () => 'Auto Always-allow approvals in Desktop & Remote, unbounded tool runs, and Gemini Neon/Ubuntu fixes.',
+    highlights: [
+      { icon: 'i-check-circle', title: () => 'Always allow in Desktop & Remote', text: () => 'Auto-approve now clicks Always allow on Gemini Neon and legacy cards when available, and both Desktop and Remote show clickable Allow once, Always allow, and Deny buttons without bringing up the browser.' },
+      { icon: 'i-steps', title: () => 'No dead-end tool-call limits', text: () => 'Removed artificial local API tool-call and step limits, raised Core exec to 256 calls, and automatically continue browser turns cut off by provider per-turn tool caps.' },
+      { icon: 'i-sliders', title: () => 'Gemini Neon & Ubuntu reliability', text: () => 'Fixed Quill @ connector menu filtering, delayed Angular Thinking-level discovery/selection on Ubuntu, and Neon/Quill steering handoffs.' }
+    ]
+  },
   '1.8.7': {
     lead: () => 'Reliable large photo and file uploads from OneCode Remote.',
     highlights: [

@@ -481,7 +481,7 @@ const api = {
   /** ChatGPT's tool approval card in this chat's page, as the app may show it (2.1.38). */
   approvalCard: (id: string) => call<ApprovalCardView | null>('sessions:approvalCard', { id }),
   /** The person's answer to that exact card; the page presses it only if the card still stands. */
-  answerApproval: (id: string, cardId: string, choice: 'allow' | 'deny') =>
+  answerApproval: (id: string, cardId: string, choice: 'allow' | 'always' | 'deny') =>
     call<{ ok: true } | { ok: false; error: string }>('sessions:answerApproval', { id, cardId, choice }),
   followSessionTab: (id: string) => call<import('../shared/chat-readiness.js').SelectedChatReadiness>('sessions:followTab', { id }),
   sessionTabReadiness: (id: string) => call<import('../shared/chat-readiness.js').SelectedChatReadiness | null>('sessions:tabReadiness', { id }),

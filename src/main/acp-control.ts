@@ -282,7 +282,7 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
     const canStop = latest.activeTurnId === turnId && latestTurn.endOrigin === undefined;
     const settled = latest.activeTurnId !== turnId && !!row.conversationId && inFlightToolCalls(row.conversationId) === 0;
     const card = canStop && provider === "gemini" && row.conversationId ? approvalCardView(row.conversationId) : null;
-    const permission = card && !card.answer ? { id: card.id, allow: card.allow, lines: card.lines.map(redactSecretText) } : null;
+    const permission = card && !card.answer ? { id: card.id, allow: card.allow, always: card.always === true, lines: card.lines.map(redactSecretText) } : null;
     const runningTools = latest.activeTurnId === turnId && row.conversationId ?
       runningAcpTools(row.conversationId, sessionId, turnId).map(tool => ({ ...tool, title: redactSecretText(tool.title).slice(0, 240) })) : [];
     return { input, turnId, canStop, endOrigin: settled ? latestTurn.endOrigin ?? null : null, events, runningTools, permission, nextFrom: page.nextFrom };

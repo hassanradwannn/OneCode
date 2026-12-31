@@ -25,6 +25,7 @@ export type RemoteSessionDetail = Omit<ControlApiSessionDetail, 'session'> & {
   plan?: import('./agent-plan.js').AgentPlan | null;
   userRequests?: import('./user-requests.js').UserRequest[];
   recoveryEpisode?: import('./recovery.js').RecoveryEpisode | null;
+  approvalCard?: import('./approval-wait.js').ApprovalCardView | null;
   selection?: { model: string; reasoningEffort?: import('./session.js').ReasoningEffort; modelSurface?: import('./chat-models.js').NativeModelSurface } | null;
 };
 export type RemoteSessionList = Omit<ControlApiSessionList, 'sessions'> & { sessions: RemoteSession[] };

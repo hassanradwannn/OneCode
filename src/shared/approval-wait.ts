@@ -13,10 +13,13 @@ export const APPROVAL_ANSWERED_TEXT = 'The tool approval the provider asked for 
 
 export const APPROVAL_TEXTS = [APPROVAL_WAITING_TEXT, APPROVAL_ANSWERED_TEXT] as const;
 
+export type ApprovalChoice = 'allow' | 'always' | 'deny';
+
 /** Gemini's approval card as the app shows it, with the last answer the person gave there. */
 export interface ApprovalCardView {
   id: string;
   lines: string[];
   allow: boolean;
-  answer: { choice: 'allow' | 'deny'; outcome: 'clicked' | 'card_changed' | 'unavailable' | 'expired' | null } | null;
+  always?: boolean;
+  answer: { choice: ApprovalChoice; outcome: 'clicked' | 'card_changed' | 'unavailable' | 'expired' | null } | null;
 }

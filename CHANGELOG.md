@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.8] — 2026-12-31
+
+Add Gemini Neon approval card support with automatic **Always allow** clicking and clickable **Allow once / Always allow / Deny** buttons in both OneCode Desktop and OneCode Remote; remove local API tool-call and iteration hard caps, raise Core `exec` to 256 calls, and auto-continue browser turns cut off by provider per-turn tool-call caps; fix Gemini Quill `@` connector filtering, delayed Ubuntu Angular Thinking-level discovery/selection, and Neon/Quill Steer settle + silence-tracking handoffs. See [1.8.8 notes](docs/release-notes/v1.8.8.md).
+
 ## [1.8.7] — 2026-12-31
 
 Fix `Maximum call stack size exceeded` on multi-megabyte Remote photo/file uploads by replacing V8 stack-overflowing grouped base64 regexes with `O(1)`-stack validation, raise Remote per-file upload limits to 50 MB with a 120 s server request timeout, and reduce mobile Safari base64 string overhead. See [1.8.7 notes](docs/release-notes/v1.8.7.md).

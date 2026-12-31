@@ -2923,8 +2923,10 @@ function approvalCardPanel(sessionId: string): HTMLElement {
   status.hidden = true;
   const deny = el('button', 'btn btn-solid', () => t('Deny')) as HTMLButtonElement;
   const allow = el('button', 'btn btn-solid is-primary', () => t('Allow once')) as HTMLButtonElement;
-  deny.type = allow.type = 'button';
-  actions.append(deny, allow);
+  const always = el('button', 'btn btn-solid is-primary', () => t('Always allow')) as HTMLButtonElement;
+  deny.type = allow.type = always.type = 'button';
+  always.hidden = true;
+  actions.append(deny, allow, always);
   panel.append(words, actions, status);
   let card: ApprovalCardView | null = null;
   const say = (text: () => string): void => { status.hidden = false; ui(status, 'textContent', text); };
@@ -2934,14 +2936,18 @@ function approvalCardPanel(sessionId: string): HTMLElement {
     panel.hidden = false;
     words.replaceChildren(...next.lines.map((text, index) => el(index === 1 ? 'strong' : 'span', '', text)));
     const pending = next.answer !== null && next.answer.outcome === null;
+    const canAlways = next.always === true;
     deny.disabled = pending;
+    allow.hidden = !next.allow && canAlways;
     allow.disabled = pending || !next.allow;
+    always.hidden = !canAlways;
+    always.disabled = pending || !canAlways;
     const outcome = next.answer?.outcome;
     if (pending) say(() => providerText('Sending your answer to Gemini…'));
     else if (outcome === 'card_changed') say(() => providerText('Gemini showed a different card by then. Nothing was pressed; answer the new one.'));
     else if (outcome === 'unavailable') say(() => providerText('Gemini no longer offered that choice. Nothing was pressed.'));
     else if (outcome === 'expired') say(() => t('The chat’s page did not take your answer in time. Nothing was pressed; open it in the browser to answer there.'));
-    else if (!next.allow) say(() => providerText('Gemini does not allow it in this chat. You can only deny it.'));
+    else if (!next.allow && !canAlways) say(() => providerText('Gemini does not allow it in this chat. You can only deny it.'));
     else status.hidden = true;
   };
   const refresh = async (): Promise<ApprovalCardView | null> => {
@@ -2950,9 +2956,9 @@ function approvalCardPanel(sessionId: string): HTMLElement {
     if (panel.isConnected || next) show(next);
     return next;
   };
-  const answer = async (choice: 'allow' | 'deny'): Promise<void> => {
+  const answer = async (choice: 'allow' | 'always' | 'deny'): Promise<void> => {
     if (!card) return;
-    deny.disabled = allow.disabled = true;
+    deny.disabled = allow.disabled = always.disabled = true;
     const reply = await api.answerApproval(sessionId, card.id, choice);
     if (!reply.ok || !reply.data.ok) {
       await refresh();
@@ -2970,7 +2976,12 @@ function approvalCardPanel(sessionId: string): HTMLElement {
   };
   deny.addEventListener('click', () => void answer('deny'));
   allow.addEventListener('click', () => void answer('allow'));
+  always.addEventListener('click', () => void answer('always'));
   void refresh();
+  const poll = setInterval(() => {
+    if (!panel.isConnected) { clearInterval(poll); return; }
+    void refresh();
+  }, 2000);
   return panel;
 }
 

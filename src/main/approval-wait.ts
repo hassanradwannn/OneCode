@@ -18,7 +18,7 @@
  * a second click or an answer nobody took within `APPROVAL_ANSWER_MS` sends nothing.
  */
 import { randomUUID } from 'node:crypto';
-import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT, type ApprovalCardView } from '../shared/approval-wait.js';
+import { APPROVAL_ANSWERED_TEXT, APPROVAL_PROGRESS_PREFIX, APPROVAL_WAITING_TEXT, type ApprovalCardView, type ApprovalChoice } from '../shared/approval-wait.js';
 
 /** Hidden idle tabs poll every 30 s; two missed polls end the episode. */
 export const APPROVAL_FRESH_MS = 75_000;
@@ -28,8 +28,8 @@ export const APPROVAL_NOTICE_GRACE_MS = 30_000;
 export const APPROVAL_ANSWER_MS = 30_000;
 
 /** What the page reports about the card it shows. */
-export interface ApprovalCardFacts { id: string; lines: string[]; allow: boolean }
-export type ApprovalChoice = 'allow' | 'deny';
+export interface ApprovalCardFacts { id: string; lines: string[]; allow: boolean; always?: boolean }
+export type { ApprovalChoice };
 export type ApprovalOutcome = 'clicked' | 'card_changed' | 'unavailable' | 'expired';
 interface ApprovalAnswer { token: string; cardId: string; choice: ApprovalChoice; at: number; outcome: ApprovalOutcome | null }
 
@@ -107,17 +107,18 @@ export function approvalCardView(conversationId: string, now = Date.now()): Appr
   const wait = waits.get(conversationId);
   if (!wait?.card || now - wait.seenAt >= APPROVAL_FRESH_MS) return null;
   expire(wait, now);
-  return { ...wait.card, lines: [...wait.card.lines], answer: wait.answer ? { choice: wait.answer.choice, outcome: wait.answer.outcome } : null };
+  return { ...wait.card, always: wait.card.always === true, lines: [...wait.card.lines], answer: wait.answer ? { choice: wait.answer.choice, outcome: wait.answer.outcome } : null };
 }
 
 /** A person's click in the app: one answer for exactly the card they were shown. */
 export function requestApprovalAnswer(conversationId: string, cardId: string, choice: ApprovalChoice, now = Date.now()):
   { ok: true; token: string } | { ok: false; error: 'no_card' | 'card_changed' | 'allow_unavailable' | 'answer_pending' | 'bad_choice' } {
-  if (choice !== 'allow' && choice !== 'deny') return { ok: false, error: 'bad_choice' };
+  if (choice !== 'allow' && choice !== 'always' && choice !== 'deny') return { ok: false, error: 'bad_choice' };
   const wait = waits.get(conversationId);
   if (!wait?.card || now - wait.seenAt >= APPROVAL_FRESH_MS) return { ok: false, error: 'no_card' };
   if (wait.card.id !== cardId) return { ok: false, error: 'card_changed' };
   if (choice === 'allow' && !wait.card.allow) return { ok: false, error: 'allow_unavailable' };
+  if (choice === 'always' && !wait.card.always) return { ok: false, error: 'allow_unavailable' };
   expire(wait, now);
   if (wait.answer && wait.answer.outcome === null) return { ok: false, error: 'answer_pending' };
   wait.answer = { token: randomUUID(), cardId, choice, at: now, outcome: null };
@@ -149,7 +150,7 @@ export function parseApprovalCard(raw: string | null): ApprovalCardFacts | null 
     if (typeof value?.id !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(value.id) || typeof value.allow !== 'boolean' || !Array.isArray(value.lines)) return null;
     const lines = value.lines.filter((line): line is string => typeof line === 'string')
       .map(line => line.replace(/\s+/g, ' ').trim().slice(0, 300)).filter(Boolean).slice(0, 8);
-    return { id: value.id, lines, allow: value.allow };
+    return { id: value.id, lines, allow: value.allow, always: value.always === true };
   } catch { return null; }
 }
 

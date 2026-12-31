@@ -1039,7 +1039,7 @@ var CLF_DOM = (() => {
         const line = text.replace(/\s+/g, ' ').trim().slice(0, 300);
         if (line && lines.at(-1) !== line && lines.length < 8) lines.push(line);
       }
-      return { node, lines, allow: approvalButton(node, 'allow') !== null };
+      return { node, lines, allow: approvalButton(node, 'allow') !== null, always: false };
     }, null);
   }
 

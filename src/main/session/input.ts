@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { browserInputModel, canSendQueuedNow, manualInput, queuedFollowup, MAX_INPUT_IMAGES, MAX_MESSAGE_ATTACHMENTS, GEMINI_NATIVE_ATTACHMENT_BATCH, INPUT_RECEIPT_WAIT_MS, type InputAttachment, type InputImage, type QueuedInputNowIntent } from '../../shared/input.js';
 import type { SessionSummary } from '../../shared/session.js';
 import { getConfig } from '../config.js';
+import { TOOL_LIMIT_CONTINUE_PROMPT } from './tool-limit-continue.js';
 import { geminiBindingsEnabled, type GeminiBindingInput, type GeminiInputTurn } from '../gemini/bindings.js';
 import { localBindingInstructions, hasCurrentLocalBinding, usesLocalTaskCapability, validateLocalBinding, validateLocalBindingReceipt, type LocalBindingEvidence, type LocalBindingStatus } from './local-binding.js';
 import { positionOf } from '../../shared/chronology.js';
@@ -167,7 +168,7 @@ const entrySchema = inputArgs.extend({
   /** One checkpoint shares this browser send and its receipt with the user's correction. */
   companionInputId: z.string().uuid().optional(),
   /** `rotation`: the app's automatic continue that starts a fresh turn in a long one (#1402). */
-  purpose: z.enum(['user', 'decision', 'rotation']).optional(),
+  purpose: z.enum(['user', 'decision', 'rotation', 'tool-limit-continue']).optional(),
   lifetime: z.literal('temporary-planner').optional(),
   decisionSourceSessionId: z.string().min(8).max(64).optional(),
   response: z.string().max(16000).optional(),
@@ -234,7 +235,7 @@ export type InputEntry = z.infer<typeof entrySchema>;
 /** Explicit browser text, including the user's After this turn choice. Generated
  * checkpoints, schedules, recovery and tool handouts keep their separate barriers. */
 function authoredBrowserInput(entry: InputArgs & Partial<Pick<InputEntry, 'purpose' | 'finishOwner' | 'scheduleId' | 'recovery' | 'silenceBoundary'>>): boolean {
-  return (manualInput(entry) || (entry.mode === 'after-turn' && entry.purpose !== 'decision' && entry.purpose !== 'rotation')) &&
+  return (manualInput(entry) || (entry.mode === 'after-turn' && entry.purpose !== 'decision' && entry.purpose !== 'rotation' && entry.purpose !== 'tool-limit-continue')) &&
     !entry.finishOwner && !entry.scheduleId && !entry.recovery && !entry.silenceBoundary && !entry.stages?.length &&
     entry.delivery !== 'tool' && entry.attachmentDelivery !== 'tool' && (entry.authoredSource ?? 'text') !== 'none';
 }
@@ -1068,6 +1069,36 @@ export function fileRotationInput(sessionId: string, turnId: string): Promise<In
       authoredSource: 'none', purpose: 'rotation', directTurn: policy.directTurn, transportIntent: 'browser',
       queuedTurn: { conversationId: session.conversationId, turnId }, state: 'queued', owner: null, createdAt: now,
       conversationId: session.conversationId };
+    await commit(append(current, entry));
+    return { ...entry };
+  });
+}
+
+export function fileToolLimitContinueInput(sessionId: string, conversationId: string, turnId: string): Promise<InputEntry | null> {
+  return serial(async () => {
+    const current = await load();
+    if (current.some(row => row.sessionId === sessionId && !terminal(row))) return null;
+    if (current.some(row => row.sessionId === sessionId && row.purpose === 'tool-limit-continue' && row.queuedTurn?.turnId === turnId)) return null;
+    const session = await getSession(sessionId);
+    if (!session || session.conversationId !== conversationId || isChatBlocked(conversationId)) return null;
+    const now = Date.now();
+    const entry: InputEntry = {
+      id: randomUUID(),
+      sessionId,
+      text: TOOL_LIMIT_CONTINUE_PROMPT,
+      mode: 'after-turn',
+      dueAt: now,
+      model: null,
+      reasoningEffort: null,
+      authoredSource: 'none',
+      purpose: 'tool-limit-continue',
+      transportIntent: 'browser',
+      queuedTurn: { conversationId, turnId },
+      state: 'queued',
+      owner: null,
+      createdAt: now,
+      conversationId
+    };
     await commit(append(current, entry));
     return { ...entry };
   });

@@ -6,9 +6,9 @@ import type { ToolContent, ToolResult } from './kernel.js';
 import { validateImageBytes, MAX_VIEW_IMAGE_BYTES } from '../codex/view-image.js';
 
 export const CODE_MODE_LIMITS = Object.freeze({
-  codeChars: 64_000, cpuMs: 2_000, wallMs: 60_000, memoryBytes: 32 * 1024 * 1024,
-  calls: 32, concurrentCalls: 8, argumentBytes: 1024 * 1024, resultBytes: 12 * 1024 * 1024,
-  totalResultBytes: 32 * 1024 * 1024, outputBytes: 12 * 1024 * 1024, outputItems: 32,
+  codeChars: 64_000, cpuMs: 5_000, wallMs: 180_000, memoryBytes: 32 * 1024 * 1024,
+  calls: 256, concurrentCalls: 8, argumentBytes: 1024 * 1024, resultBytes: 12 * 1024 * 1024,
+  totalResultBytes: 64 * 1024 * 1024, outputBytes: 12 * 1024 * 1024, outputItems: 128,
   textBytes: 40_000, images: 4, activeRuns: 4
 });
 export const codeModeSchema = z.object({ code: z.string().min(1).max(CODE_MODE_LIMITS.codeChars)

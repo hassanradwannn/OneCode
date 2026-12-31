@@ -30,9 +30,7 @@ import { apiCompactionProgress } from './compaction-progress.js';
 import { apiUserMessage, assertApiInputSupported, validApiUserParts } from './attachments.js';
 export { apiTurnStatus } from './activity.js';
 
-const MAX_ITERATIONS = 1000;
-const MAX_CALLS = 3000;
-const MAX_HISTORY_MESSAGES = 2000;
+const MAX_HISTORY_MESSAGES = 20_000;
 const MAX_HISTORY_BYTES = 32 * 1024 * 1024;
 // A normal terminal result already has a 10K-token native presentation budget. Carry
 // that complete rendering plus recovery pages instead of silently cutting it to 12K chars.
@@ -486,7 +484,7 @@ async function perform(entry: InputEntry): Promise<void> {
       }
     };
     let roundId = 0;
-    for (let round = 0; round < MAX_ITERATIONS; round += 1) {
+    for (let round = 0; ; round += 1) {
       controller.signal.throwIfAborted();
       let preparationBeganAt = round === 0 ? preparedAt : Date.now();
       roundId = round;
@@ -734,10 +732,6 @@ async function perform(entry: InputEntry): Promise<void> {
         notifyChanged(turn.sessionId);
         return;
       }
-      if (calls.length > 16 || invocations + calls.length > MAX_CALLS) {
-        await skipUndispatched(calls, 'The tool-call budget was exhausted.');
-        throw new ApiError("TOOL_LIMIT");
-      }
       if (!model.supportsTools) {
         await skipUndispatched(calls, 'This model does not support tools.');
         throw new ApiError("MODEL_TOOLS_UNAVAILABLE");
@@ -794,7 +788,6 @@ async function perform(entry: InputEntry): Promise<void> {
       }
       if (recovery.stalled) throw new ApiError('TOOL_RECOVERY_STALLED');
     }
-    throw new ApiError("ITERATION_LIMIT");
   } catch (error) {
     clearPaintTimer();
     await painting.catch(() => undefined);

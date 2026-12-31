@@ -17,7 +17,7 @@ var CLF_DOM = (() => {
   const INLINE_MENTION = '.inline-chip[data-chip-raw-text]';
   const LEXICAL_MENTION = 'span[data-at-mention-chip="true"][data-mention-tool-name][data-lexical-text="true"]';
   const MENTION_TOKENS = `strong,${INLINE_MENTION},${LEXICAL_MENTION}`;
-  const APPROVAL_CARD = 'remy-confirmation-card,remy-confirmation-card-v2';
+  const APPROVAL_CARD = 'remy-confirmation-card,remy-confirmation-card-v2,section[data-test-id="confirmation-action-card"]';
   const CONTROL = /\n*\[\[GEMINI_LOCAL_SESSION\]\][\s\S]*?\[\[\/GEMINI_LOCAL_SESSION\]\]\s*$/;
   const WARMUP = '[[GEMINI_LOCAL_WARMUP]] Initialize this local workspace conversation. Reply READY only. Do not call tools.';
   const SKILL_WARMUP = '@onecode-gemini ' + WARMUP;
@@ -245,6 +245,7 @@ var CLF_DOM = (() => {
   const sendButton = () => unique(all('button[aria-label="Send message"],button[aria-label="Send"]'));
   const stopButton = () => unique(all('button[aria-label="Stop response"],button[aria-label="Stop generating"],button[aria-label="Stop"]'));
   const responseThinking = node => Boolean(shown(node) && (node.getAttribute('aria-busy') === 'true' ||
+    node.getAttribute('data-turn-status') === 'streaming' ||
     all('[aria-busy="true"]', node).some(shown) ||
     (!node.querySelector('.response-footer.complete') && all('thinking-overlay > *', node).some(shown))));
   function nativeExchange(node) {
@@ -257,6 +258,14 @@ var CLF_DOM = (() => {
     const role = node.matches(MODERN_USER) ? MODERN_USER : MODERN_RESPONSE;
     return unique(all(':scope > div > ' + role, exchange)) === node ? exchange : null;
   }
+  const exchangeIdOf = node => /^[0-9a-f]{16}$/i.test(node?.id || '') ? node.id.toLowerCase() : null;
+  function approvalExchangeOf(node) {
+    const turn = node?.closest?.(TURN);
+    if (turn) return nativeExchange(turn);
+    return node?.closest?.('.conversation-container[id]') || null;
+  }
+  const isApprovalExchange = node => Boolean(node && (node.matches('.conversation-container') ||
+    (node.matches('div[id]') && exchangeIdOf(node) && node.closest('[data-test-id="chat-container"]'))));
   function modernResponseBody(node) {
     const id = nativeExchange(node)?.id, body = unique(all(':scope > [data-model-response-turn-id]', node));
     return /^[0-9a-f]{16}$/i.test(id || '') && body?.getAttribute('data-model-response-turn-id')?.toLowerCase() === 'r_' + id.toLowerCase()
@@ -339,17 +348,17 @@ var CLF_DOM = (() => {
     if (approvalReceiptRoute !== approvalScope()) return;
     for (const row of durableApprovalReplies.values()) {
       const source = document.getElementById(row.sourceId), reply = document.getElementById(row.replyId);
-      const user = reply?.matches('.conversation-container') ? reply.querySelector('user-query') : null;
+      const user = isApprovalExchange(reply) ? reply.querySelector(USER) : null;
       if (!user) continue;
       const key = nativeId(user, 'user');
       if (!key) continue;
-      if (approvalLabel(authored(user.querySelector('.query-text') || user)) !== approvalLabel(row.decision)) {
+      if (approvalLabel(authored(messageNode({ node: user, role: 'user' }) || user.querySelector('.query-text') || user)) !== approvalLabel(row.decision)) {
         // Editing a formerly proved control into a real instruction must not
         // inherit its old presentation classification.
         approvalReplyIds.delete(key);
         continue;
       }
-      if (!source?.matches('.conversation-container') ||
+      if (!isApprovalExchange(source) ||
           !(source.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)) {
         // Native history may mount an old reply before its source exchange.
         // Its exact scoped click receipt and unchanged decision are already
@@ -364,11 +373,10 @@ var CLF_DOM = (() => {
   }
   let approvalReplyTimer = null;
   function auditApprovalReply(proof, stage, reason, user = null) {
-    const id = node => node?.id?.length === 16 && /^[0-9a-f]{16}$/i.test(node.id) ? node.id.toLowerCase() : null;
     const ended = button => button?.disabled === true || button?.getAttribute('aria-disabled') === 'true' || Boolean(button?.closest('[inert]'));
-    const row = { stage, reason, conversationId: proof.conversation, sourceId: proof.sourceId, candidateId: id(user?.closest('.conversation-container')),
+    const row = { stage, reason, conversationId: proof.conversation, sourceId: proof.sourceId, candidateId: exchangeIdOf(approvalExchangeOf(user)),
       sourceConnected: proof.source?.isConnected === true, cardConnected: proof.card?.isConnected === true,
-      sourceMatches: Boolean(proof.source && proof.card?.closest('.conversation-container[id]') === proof.source && id(proof.source) === proof.sourceId),
+      sourceMatches: Boolean(proof.source && approvalExchangeOf(proof.card) === proof.source && exchangeIdOf(proof.source) === proof.sourceId),
       routeMatches: proof.route === location.href && proof.conversation === conversationId(), decisionsEnded: ended(proof.allow) && ended(proof.deny),
       preexistingNode: Boolean(user && proof.beforeNodes?.has(user)), preexistingId: Boolean(user && proof.before?.has(nativeId(user, 'user'))),
       decisionMatches: Boolean(user && approvalReplyDecision(proof, user)) };
@@ -395,17 +403,17 @@ var CLF_DOM = (() => {
     if (event.target?.closest?.(BOX) || event.target?.closest?.('button') === sendButton()) cancelApprovalReplyProofs('trusted-edit');
   }
   function approvalReplyDecision(proof, user) {
-    const value = approvalLabel(authored(user.querySelector('.query-text') || user));
+    const value = approvalLabel(authored(messageNode({ node: user, role: 'user' }) || user.querySelector('.query-text') || user));
     return proof.decisions.find(decision => approvalLabel(decision) === value);
   }
   function expectApprovalReply(card, choice) {
-    const source = card.node.closest('.conversation-container[id]'), id = conversationId();
-    const proof = { source, sourceId: /^[0-9a-f]{16}$/i.test(source?.id || '') ? source.id.toLowerCase() : null,
+    const source = approvalExchangeOf(card.node), id = conversationId();
+    const proof = { source, sourceId: exchangeIdOf(source),
       card: card.node, allow: choice === 'always' || !card.allowButton ? card.alwaysButton : card.allowButton, deny: card.denyButton, completed: false,
       decisions: choice === 'always' ? ['Always allow'] : choice === 'allow' ? ['Allow', 'Allow once'] : ['Deny', "Don't allow"], conversation: id, route: location.href,
       persistentClick: choice === 'always',
-      before: new Set(all('user-query').map(node => nativeId(node, 'user'))), beforeNodes: new WeakSet(all('user-query')) };
-    if (!id || !source || !proof.sourceId || !card.node.closest('model-response')) {
+      before: new Set(all(USER).map(node => nativeId(node, 'user'))), beforeNodes: new WeakSet(all(USER)) };
+    if (!id || !source || !proof.sourceId || !card.node.closest(RESPONSE)) {
       auditApprovalReply(proof, 'untracked', 'missing-native-source'); return;
     }
     // Preserve native mutations between recorder scans. A framework can disable
@@ -444,8 +452,8 @@ var CLF_DOM = (() => {
           break;
         }
       }
-      const sameSource = proof.source.isConnected && proof.source.id.toLowerCase() === proof.sourceId;
-      const mounted = proof.card.isConnected && proof.card.closest('.conversation-container[id]') === proof.source;
+      const sameSource = proof.source.isConnected && exchangeIdOf(proof.source) === proof.sourceId;
+      const mounted = proof.card.isConnected && approvalExchangeOf(proof.card) === proof.source;
       const originalControls = proof.allow.isConnected && proof.deny.isConnected &&
         proof.allow.closest(APPROVAL_CARD) === proof.card && proof.deny.closest(APPROVAL_CARD) === proof.card;
       // Gemini disables the exact clicked decisions, then removes that card
@@ -465,8 +473,8 @@ var CLF_DOM = (() => {
       let next = proof.source.nextElementSibling, user = null;
       // Parallel decisions may append consecutive control exchanges. Skip
       // only rows already established by an earlier exact click receipt.
-      while (next?.matches('.conversation-container[id]')) {
-        user = next.querySelector('user-query');
+      while (isApprovalExchange(next)) {
+        user = next.querySelector(USER);
         if (!user || !(approvalReplyIds.has(nativeId(user, 'user')) || provisionalApprovalReplyIds.has(nativeId(user, 'user')))) break;
         next = next.nextElementSibling; user = null;
       }
@@ -483,7 +491,7 @@ var CLF_DOM = (() => {
       }
       auditApprovalReply(proof, 'matched', 'completed-control', user);
       approvalReplyIds.add(key);
-      const replyId = user.closest('.conversation-container')?.id?.toLowerCase();
+      const replyId = exchangeIdOf(approvalExchangeOf(user));
       const receipt = { sourceId: proof.sourceId, replyId, decision };
       if (validApprovalReceipt(receipt)) {
         durableApprovalReplies.set(replyId, receipt);
@@ -1097,37 +1105,70 @@ var CLF_DOM = (() => {
     };
     const anyMenuVisible = () => all('[role="option"],[role="menuitem"],mat-option,button.at-mentions-v2-item')
       .some(node => shown(node) && !beforeMenuItems.has(node) && !node.closest(`${TURN},${BOX}`));
-    // Gemini Neon's Lexical @ popup only shows the top ~11 built-in items until
-    // the user filters by typing the connector name after '@'. Wait for either
-    // an immediate match or the new popup shell, then filter once if needed.
-    let choices = isLexicalEditor(box)
-      ? await waitFor(() => findMenuMatch() || (anyMenuVisible() ? true : null), selectionCurrent, Math.min(2000, menuTimeoutMs))
-      : await waitFor(findMenuMatch, selectionCurrent, menuTimeoutMs);
-    if (choices === true) choices = findMenuMatch();
-    if (!choices && isLexicalEditor(box) && selectionCurrent()) {
-      await waitFor(anyMenuVisible, selectionCurrent, Math.min(2000, menuTimeoutMs));
-      choices = findMenuMatch();
+    const menuDeadline = Date.now() + menuTimeoutMs;
+    const remainingMenuMs = () => Math.max(0, menuDeadline - Date.now());
+    // Both Gemini Neon (Lexical) and current Gemini Quill @ popups can truncate
+    // their unfiltered list to ~11 built-in items until the user filters by
+    // typing the connector name after '@'. Wait for either an immediate exact
+    // match or the new popup shell, give a brief hydration beat, then filter once.
+    let choices = await waitFor(
+      () => findMenuMatch() || (anyMenuVisible() ? true : null),
+      selectionCurrent,
+      isLexicalEditor(box) ? Math.min(2000, remainingMenuMs()) : remainingMenuMs()
+    );
+    if (choices === true) {
+      choices = findMenuMatch() || await waitFor(findMenuMatch, selectionCurrent, Math.min(350, remainingMenuMs()));
+    }
+    if (!choices && selectionCurrent() && (isLexicalEditor(box) || anyMenuVisible())) {
+      if (isLexicalEditor(box) && !anyMenuVisible()) {
+        await waitFor(() => findMenuMatch() || anyMenuVisible(), selectionCurrent, Math.min(2000, remainingMenuMs()));
+        choices = findMenuMatch();
+      }
       if (!choices && selectionCurrent() && compact(blockText(box)) === '@') {
+        const lexical = isLexicalEditor(box);
         const nodes = lexicalTextNodes(box);
         const last = nodes[nodes.length - 1];
         const sel = document.getSelection();
         const atEnd = Boolean(last && sel?.isCollapsed && sel.anchorNode === last && sel.anchorOffset === last.length);
         if (!atEnd) {
-          ownEdit(() => selectLexicalRange(box, 'end'));
-          await new Promise(resolve => setTimeout(resolve, 40));
+          if (lexical) {
+            ownEdit(() => selectLexicalRange(box, 'end'));
+            await new Promise(resolve => setTimeout(resolve, 40));
+          } else {
+            ownEdit(() => {
+              box.focus();
+              const range = document.createRange();
+              if (last) range.setStart(last, last.length);
+              else range.selectNodeContents(box.firstElementChild || box);
+              range.collapse(false);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            });
+          }
           if (!selectionCurrent()) return refused(revokedReason());
         }
         selectorQuery = `@${requestedName}`;
         awaitingSelector = selectorQuery;
         ownEdit(() => {
-          dispatchLexicalText(box, requestedName, () => compact(blockText(box)) === compact(selectorQuery), false, true);
+          if (lexical) {
+            dispatchLexicalText(box, requestedName, () => compact(blockText(box)) === compact(selectorQuery), false, true);
+          } else {
+            const reported = document.execCommand?.('insertText', false, requestedName);
+            if (!reported && compact(blockText(box)) !== compact(selectorQuery)) {
+              const range = document.createRange();
+              const target = lexicalTextNodes(box).at(-1);
+              if (target) { range.setStart(target, target.length); range.collapse(true); range.insertNode(document.createTextNode(requestedName)); }
+              else box.textContent = selectorQuery;
+              box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: requestedName }));
+            }
+          }
         });
         if (compact(blockText(box)) !== compact(selectorQuery)) {
-          await waitFor(() => compact(blockText(box)) === compact(selectorQuery), selectionCurrent, 1000);
+          await waitFor(() => compact(blockText(box)) === compact(selectorQuery), selectionCurrent, Math.min(1000, remainingMenuMs()));
         }
         awaitingSelector = null;
         snapshot(true);
-        choices = await waitFor(findMenuMatch, selectionCurrent, menuTimeoutMs);
+        choices = await waitFor(findMenuMatch, selectionCurrent, remainingMenuMs());
       }
     }
     if (!choices) {
@@ -1137,6 +1178,7 @@ var CLF_DOM = (() => {
       const caret = document.getSelection();
       console.info('[OneCode selector] ' + JSON.stringify({
         connector: name, items: items.length, exact: exact.length, shown: exact.filter(shown).length,
+        isLexical: isLexicalEditor(box), menuVisible: anyMenuVisible(),
         excluded: exact.map(node => ({
           owned: Boolean(node.closest(OWN)), hidden: Boolean(node.closest('[hidden]')),
           ariaHidden: Boolean(node.closest('[aria-hidden="true"]')), inert: Boolean(node.closest('[inert]')),
@@ -1569,7 +1611,7 @@ var CLF_DOM = (() => {
     try {
       ready = await waitFor(() => {
         const candidate = sendButton();
-        if (enabled(candidate)) return candidate;
+        if (enabled(candidate) && (!nativeStopAttempted || !generating())) return candidate;
         // Some Gemini layouts keep Stop in place even with a fully typed
         // steering draft. This exact claimed input may use that native control
         // once; it never asks Main to kill a process, close or reload the page.
@@ -1813,16 +1855,17 @@ var CLF_DOM = (() => {
     return safe(() => {
       const cards = [];
       for (const card of all(APPROVAL_CARD).filter(shown)) {
+        const modernCard = card.matches('section[data-test-id="confirmation-action-card"]');
         const v2 = card.matches('remy-confirmation-card-v2');
-        const header = card.querySelector(v2 ? '[data-test-id="gem-banner-title-slot"]' : '[data-test-id="header"]');
+        const header = card.querySelector(modernCard ? 'h3' : v2 ? '[data-test-id="gem-banner-title-slot"]' : '[data-test-id="header"]');
         const connector = compact(text(header));
         if (!header || !connector || connector.length > 160) continue;
         // Native header contains only the connector name. Its permission
         // sentence is a separate direct paragraph in the body; both must agree.
-        const body = card.querySelector(v2 ? '[data-test-id="gem-banner-description-slot"]' : '[data-test-id="body"]');
+        const body = card.querySelector(modernCard ? '[data-test-id="confirmation-body-disclosure"]' : v2 ? '[data-test-id="gem-banner-description-slot"]' : '[data-test-id="body"]');
         if (!body) continue;
-        const headings = all('p,summary,button,[role="button"]', body).filter(shown).map(node => compact(text(node)));
-        const v2Question = v2 && /^Let Gemini use [^?]{1,160}\?/i.exec(compact(text(body)))?.[0];
+        const headings = all(modernCard ? 'p' : 'p,summary,button,[role="button"]', body).filter(shown).map(node => compact(text(node)));
+        const v2Question = (v2 || modernCard) && /^Let Gemini use [^?]{1,160}\?/i.exec(compact(text(body)))?.[0];
         const lines = [...new Set(v2Question ? [...headings, v2Question] : headings)];
         const titles = lines.filter(value => value.length <= 500).flatMap(line => {
           const previous = /^Let Gemini use [“"](.+?)[”"] from (.+?)$/i.exec(line);
@@ -1839,12 +1882,12 @@ var CLF_DOM = (() => {
         // Historical completed cards remain mounted, often with a working Expand
         // text button. Only an enabled decision can keep this conversation waiting.
         if (![allow[0], always[0], deny[0]].some(enabled)) continue;
-        const detail = [...new Set([body, ...all('[data-test-id="body"],[data-test-id="collapsed-details"]', card)])].map(text).join('\n');
+        const detail = [...new Set([body, ...all('[data-test-id="body"],[data-test-id="collapsed-details"],[data-test-id="confirmation-body-disclosure"]', card)])].map(text).join('\n');
         // A native display title such as "write stdin" is not the machine tool
         // "write". Only a complete single-token detail can override the exact
         // permission title; otherwise policy checks that whole title below.
         const machine = /(?:^|\n)[ \t]*Tool:[ \t]*([a-z][a-z0-9_]{0,79})[ \t]*(?=\r?\n|$)/.exec(detail)?.[1] || null;
-        cards.push({ node: card, lines: [title.line], allow: enabled(allow[0]), tool: title.tool, machineTool: machine,
+        cards.push({ node: card, lines: [title.line], allow: enabled(allow[0]), always: enabled(always[0]), tool: title.tool, machineTool: machine,
           connector, allowButton: allow[0], alwaysButton: always[0], denyButton: deny[0] });
       }
       return cards;
@@ -1854,8 +1897,9 @@ var CLF_DOM = (() => {
   const approvalClicks = new WeakSet();
   const approvalDecisionRecorded = card => {
     if (approvalReceiptRoute !== approvalScope()) return false;
-    const source = card.node.closest('.conversation-container[id]');
-    return Boolean(source && [...durableApprovalReplies.values()].some(row => row.sourceId === source.id.toLowerCase()));
+    const source = approvalExchangeOf(card.node);
+    const sourceId = exchangeIdOf(source);
+    return Boolean(sourceId && [...durableApprovalReplies.values()].some(row => row.sourceId === sourceId));
   };
   // Native decisions clicked by the user need the same exact exchange receipt
   // as Companion clicks. Otherwise Gemini's generated Allow row is mistaken
@@ -1872,7 +1916,7 @@ var CLF_DOM = (() => {
     const card = approvalCards().find(card => card.node === expected.node);
     if (!card || card.tool !== expected.tool || card.machineTool !== expected.machineTool || card.connector !== expected.connector) return 'card_changed';
     const node = card.node;
-    const button = choice === 'allow' ? card.allowButton : choice === 'deny' ? card.denyButton : null;
+    const button = choice === 'always' ? card.alwaysButton : choice === 'allow' ? card.allowButton : choice === 'deny' ? card.denyButton : null;
     // A refresh can briefly re-enable a historical card before its retained
     // Allow/Deny exchange hydrates. A scoped receipt is a veto on another click,
     // including while that reply is absent; it never authorizes a new decision.
@@ -1890,7 +1934,7 @@ var CLF_DOM = (() => {
   const approvalIssue = () => {
     const issue = approvalMismatch;
     if (!issue || conversationId() !== issue.conversationId ||
-        !approvalCards().some(card => card.node === issue.node && card.connector === issue.connector && card.allow && !approvalClicks.has(card.node))) return null;
+        !approvalCards().some(card => card.node === issue.node && card.connector === issue.connector && (card.allow || card.always) && !approvalClicks.has(card.node))) return null;
     return { reason: 'connector-mismatch', connector: issue.connector, expectedConnector: issue.expectedConnector };
   };
   async function maybeAutoApprove() {
@@ -1898,11 +1942,11 @@ var CLF_DOM = (() => {
     if (!approvalReceiptsReady()) return false;
     if (approvalFlight) return approvalFlight;
     const cards = approvalCards(), id = conversationId();
-    if (!id || !cards.some(card => card.allow && !approvalClicks.has(card.node) && !approvalDecisionRecorded(card))) return false;
+    if (!id || !cards.some(card => (card.always || card.allow) && !approvalClicks.has(card.node) && !approvalDecisionRecorded(card))) return false;
     approvalFlight = (async () => {
       let clicked = false;
       for (const card of cards) {
-      if (!card.allow || approvalClicks.has(card.node) || approvalDecisionRecorded(card) || !card.node.isConnected || conversationId() !== id) continue;
+      if ((!card.always && !card.allow) || approvalClicks.has(card.node) || approvalDecisionRecorded(card) || !card.node.isConnected || conversationId() !== id) continue;
       // Reading approval policy cannot create or replace the task's credential.
       const route = location.href;
       const binding = await bindingResolver?.(id, null, null, null, null, true);
@@ -1923,8 +1967,9 @@ var CLF_DOM = (() => {
         configuredName === binding?.connector_name ? binding?.enabled_tools : null;
       if (!binding || binding.auto_approve !== true || !configuredName ||
         !Array.isArray(enabledTools) || !enabledTools.includes(card.machineTool || card.tool)) continue;
-      const outcome = clickApprovalCard(card, 'allow');
-      approvalObservations.push({ at: Date.now(), conversationId: id, tool: card.tool, outcome });
+      const choice = card.always ? 'always' : 'allow';
+      const outcome = clickApprovalCard(card, choice);
+      approvalObservations.push({ at: Date.now(), conversationId: id, tool: card.tool, choice, outcome });
       if (approvalObservations.length > 50) approvalObservations.shift();
       if (outcome === 'clicked') clicked = true;
       }
@@ -1948,13 +1993,24 @@ var CLF_DOM = (() => {
       shown(node.querySelector(':scope > [data-testid="chat-response-action-bar"][role="toolbar"]')));
   const messageComplete = message => responseComplete(message?.node) &&
     !approvalOnlyResponse(message.node) && !pendingApprovalIn(message.node) && !generating();
+  function responseMatchesQuestionExchange(answerNode, questionNode) {
+    const questionExchange = nativeExchange(questionNode);
+    let exchange = nativeExchange(answerNode);
+    if (!questionExchange || !exchange) return false;
+    while (exchange && exchange !== questionExchange) {
+      const replyUser = exchange.querySelector(USER);
+      if (!replyUser || !approvalReplyIds.has(nativeId(replyUser, 'user'))) return false;
+      exchange = exchange.previousElementSibling;
+    }
+    return exchange === questionExchange;
+  }
   function completedResponseReceipt(allowStaleStop = false) {
     if (!approvalReceiptsReady()) return null;
     const rows = messages(), question = rows.findLast(row => row.role === 'user'), answer = rows.at(-1);
     const latest = turns().at(-1);
     if (!question || answer?.role !== 'assistant' || !answer.node.isConnected ||
         latest?.node !== answer.node || latest?.id !== answer.id ||
-        (answer.node.matches(MODERN_RESPONSE) && nativeExchange(answer.node) !== nativeExchange(question.node)) ||
+        (answer.node.matches(MODERN_RESPONSE) && !responseMatchesQuestionExchange(answer.node, question.node)) ||
         approvalOnlyResponse(answer.node) ||
         !new RegExp(`^gemini:${conversationId()}:assistant:[0-9a-f]{16}$`).test(answer.id) ||
         !responseComplete(answer.node) || approvalWaiting() ||
@@ -2243,7 +2299,7 @@ var CLF_DOM = (() => {
   function nativeThinkingTrigger() {
     const roots = [...new Set(nativeModelRows().map(node => node.closest('gem-menu[role="menu"]')).filter(Boolean))];
     if (roots.length === 1) {
-      return unique(all('gem-menu-item[role="menuitem"][aria-haspopup="true"][aria-controls]', roots[0]).filter(node =>
+      return unique(all('gem-menu-item[role="menuitem"][aria-haspopup="true"][aria-controls],gem-menu-item[role="menuitem"][aria-haspopup="menu"][aria-controls]', roots[0]).filter(node =>
         shown(node) && enabled(node) && node.closest('gem-menu[role="menu"]') === roots[0] &&
         !node.hasAttribute('data-mode-id') && compact(text(node.querySelector('.label'))) === 'Thinking level'));
     }
@@ -2336,9 +2392,13 @@ var CLF_DOM = (() => {
     trigger.click();
     return Boolean(await waitFor(closed, current, 2400));
   }
-  async function readNativeThinking(current) {
+  async function readNativeThinking(current, waitMs = 600) {
     if (!current()) return null;
-    const trigger = nativeThinkingTrigger();
+    let trigger = nativeThinkingTrigger();
+    if (!trigger && waitMs > 0 && !isHeaderThinkingDrilldown()) {
+      trigger = await waitFor(nativeThinkingTrigger, current, waitMs);
+    }
+    if (!current()) return null;
     if (!trigger) return { efforts: [], selected: null };
     const owned = trigger.getAttribute('aria-expanded') !== 'true' && !isHeaderThinkingDrilldown();
     if (owned) openNativeThinking(trigger);
@@ -2509,7 +2569,7 @@ var CLF_DOM = (() => {
       const target = options[0];
       confirmEffort = async () => {
         if (!requestedEffort) { provedPicker = picker; return true; }
-        let trigger = nativeThinkingTrigger();
+        let trigger = nativeThinkingTrigger() || await waitSelection(nativeThinkingTrigger, surface.current, 1500);
         if (!trigger || !surface.current()) return false;
         let thinkingOwned = trigger.getAttribute('aria-expanded') !== 'true' && !isHeaderThinkingDrilldown();
         if (thinkingOwned) openNativeThinking(trigger);

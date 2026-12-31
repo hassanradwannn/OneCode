@@ -103,6 +103,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   const [projectUndo, setProjectUndo] = useState<{ sessionId: string; from: string | null; to: string | null } | null>(null);
   const [movingProject, setMovingProject] = useState(false);
   const [answeringSteps, setAnsweringSteps] = useState<string[]>([]);
+  const [answeringApproval, setAnsweringApproval] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(() => {
     try {
       const saved = sessionStorage.getItem('onecode-remote-chat');
@@ -393,6 +394,16 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     } catch (error) { setError((error as Error).message); }
     finally { setAnsweringSteps(ids => ids.filter(id => id !== requestId)); }
   };
+  const answerApproval = async (sessionId: string, cardId: string, choice: 'allow' | 'always' | 'deny') => {
+    if (answeringApproval === cardId) return;
+    setAnsweringApproval(cardId); setError('');
+    try {
+      await action<{ ok: true }>({ id: crypto.randomUUID(), action: 'answerApproval', sessionId, cardId, choice });
+      setDetail(value => value?.session.id === sessionId && value.approvalCard?.id === cardId
+        ? { ...value, approvalCard: { ...value.approvalCard, answer: { choice, outcome: null } } } : value);
+    } catch (error) { setError((error as Error).message); }
+    finally { setAnsweringApproval(current => current === cardId ? null : current); }
+  };
   function updateDraft(value: string): void {
     draftRef.current = value;
     setDraft(value);
@@ -537,6 +548,27 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           <div className="step-actions"><button type="button" disabled={answeringSteps.includes(step.id)} onClick={() => { void answerStep(selected, step.id, 'done'); }}>Mark as done</button>
             <button type="button" disabled={answeringSteps.includes(step.id)} onClick={() => { void answerStep(selected, step.id, 'skipped'); }}>Skip</button></div>
         </section>)}
+        {selected && currentDetail?.approvalCard && (() => {
+          const card = currentDetail.approvalCard;
+          const pending = answeringApproval === card.id || (card.answer !== null && card.answer.outcome === null);
+          const canAlways = card.always === true;
+          const outcome = card.answer?.outcome;
+          const statusText = pending ? 'Sending your answer to the browser…'
+            : outcome === 'card_changed' ? 'The provider showed a different card by then. Nothing was pressed; answer the new one.'
+              : outcome === 'unavailable' ? 'That choice is no longer available on the card. Nothing was pressed.'
+                : outcome === 'expired' ? 'The browser tab did not take your answer in time. Open it in the browser to answer there.'
+                  : !card.allow && !canAlways ? 'This chat only allows denying this tool call.' : '';
+          return <section className="remote-approval-card" key={card.id} aria-label="Tool approval">
+            <strong>Tool approval</strong>
+            <div className="approval-lines">{card.lines.map((line, idx) => <p key={idx}>{idx === 1 ? <strong>{line}</strong> : line}</p>)}</div>
+            <div className="step-actions approval-actions">
+              <button type="button" disabled={pending || !connected} onClick={() => { void answerApproval(selected, card.id, 'deny'); }}>Deny</button>
+              {(card.allow || !canAlways) && <button type="button" className="primary" disabled={pending || !connected || !card.allow} onClick={() => { void answerApproval(selected, card.id, 'allow'); }}>Allow once</button>}
+              {canAlways && <button type="button" className="primary" disabled={pending || !connected} onClick={() => { void answerApproval(selected, card.id, 'always'); }}>Always allow</button>}
+            </div>
+            {statusText && <p className="muted" role="status">{statusText}</p>}
+          </section>;
+        })()}
         {currentDetail?.providerReadiness && currentDetail.providerReadiness.phase !== 'ready' && <p className="status" role="status">{
           currentDetail.providerReadiness.phase === 'history-wait' ? `Waiting for provider history until ${new Date(currentDetail.providerReadiness.retryAt ?? Date.now()).toLocaleTimeString()}…`
             : currentDetail.providerReadiness.phase === 'refused' ? currentDetail.providerReadiness.reason ?? 'Provider tab is unavailable.'

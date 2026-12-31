@@ -2683,6 +2683,8 @@ async function recordChatObservationsNow(
         activity.startedAt = Math.max(activity.startedAt ?? 0, item.time);
         activity.meaningful = true; activity.at = Math.max(activity.at ?? 0, item.time);
         activity.working = true;
+        activity.terminal = false;
+        activity.endedTurnId = undefined;
         break;
       case 'turn_end': {
         // An unnamed end closes nothing durable and, worse, used to clear whichever named

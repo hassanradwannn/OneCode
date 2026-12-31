@@ -2170,7 +2170,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return conversationId ? approvalCardView(conversationId) : null;
   });
   handle('sessions:answerApproval', async (payload) => {
-    const { id, cardId, choice } = sessionIdArg.extend({ cardId: z.string().min(8).max(64), choice: z.enum(['allow', 'deny']) })
+    const { id, cardId, choice } = sessionIdArg.extend({ cardId: z.string().min(8).max(64), choice: z.enum(['allow', 'always', 'deny']) })
       .strict().parse(payload);
     const conversationId = (await getSession(id))?.conversationId;
     if (!conversationId) return { ok: false as const, error: 'no_card' as const };

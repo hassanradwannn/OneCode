@@ -18,6 +18,8 @@ import { runTaskRequest, cancelTaskRequest } from '../task-request.js';
 import { getProject, moveChatToProject } from '../projects.js';
 import { answerUserRequest } from '../session/store.js';
 import { userRequestAnswerSchema } from '../../shared/user-requests.js';
+import { requestApprovalAnswer } from '../approval-wait.js';
+import { logInfo } from '../logger.js';
 
 const sessionId = z.string().regex(/^[0-9a-z-]{8,64}$/);
 const send = z.object({ action: z.literal('send'), id: z.string().uuid(), sessionId: sessionId.nullable(), provider: z.enum(CHAT_PROVIDERS),
@@ -30,6 +32,7 @@ const send = z.object({ action: z.literal('send'), id: z.string().uuid(), sessio
   plan: z.array(z.string().trim().min(1).max(16000)).min(1).max(12).refine(stages => JSON.stringify(stages).length <= 12000).optional() }).strict();
 export const remoteActionSchema = z.discriminatedUnion('action', [send,
   z.object({ action: z.literal('answerUserRequest'), id: z.string().uuid(), sessionId, requestId: z.string().uuid(), answer: userRequestAnswerSchema }).strict(),
+  z.object({ action: z.literal('answerApproval'), id: z.string().uuid(), sessionId, cardId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/u), choice: z.enum(['allow', 'always', 'deny']) }).strict(),
   z.object({ action: z.literal('moveChatToProject'), id: z.string().uuid(), sessionId, projectId: z.string().uuid().nullable(),
     expectedProjectId: z.string().uuid().nullable() }).strict(),
   z.object({ action: z.literal('selectChat'), id: z.string().uuid(), sessionId }).strict(),
@@ -82,6 +85,17 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   if (body.action === 'selectChat') return session?.conversationId && ['openrouter', 'ollama', 'strata'].includes(chatProviderForConversation(session.conversationId))
     ? { ready: true, sessionId: body.sessionId, conversationId: session.conversationId }
     : ensureSelectedChatReady(body.sessionId);
+  if (body.action === 'answerApproval') {
+    const answer = requestApprovalAnswer(session!.conversationId!, body.cardId, body.choice);
+    if (!answer.ok) throw new Error(
+      answer.error === 'card_changed' ? 'The provider showed a different approval card. Refresh and answer the current one.'
+        : answer.error === 'allow_unavailable' ? 'That approval choice is not available on this card.'
+          : answer.error === 'answer_pending' ? 'An answer is already being sent to the browser.'
+            : 'No active approval card is waiting in this chat.'
+    );
+    logInfo(`approval card: remote user chose ${body.choice} for ${session!.conversationId}`);
+    return { ok: true };
+  }
   if (body.action === 'rename') { await renameSession(body.sessionId, body.title, 'manual', undefined, body.expectedTitle); return { title: body.title }; }
   if (body.action === 'stop') return stopSessionTurn(body.sessionId, body.expectedTurnId);
   if (body.action === 'sendQueuedNow') {
