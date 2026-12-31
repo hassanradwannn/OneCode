@@ -57,7 +57,7 @@ export function workbenchLoopbackPort(value: string): number | null {
 }
 
 export function workbenchSearchUrl(query: string): string {
-  return `https://www.google.com/search?q=${encodeURIComponent(query.trim())}`;
+  return `https://www.bing.com/search?q=${encodeURIComponent(query.trim())}`;
 }
 
 /** The human address bar uses hostnames and ordinary search queries. */
