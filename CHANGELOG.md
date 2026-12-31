@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.10] — 2026-12-31
+
+Restore the OneCode Core provider handshake by registering Workbench browser tools once. The Tailscale connector probe and tool discovery can complete with Workbench enabled. See [1.8.10 notes](docs/release-notes/v1.8.10.md).
+
 ## [1.8.9] — 2026-12-31
 
 Add an agent-controlled Workbench browser with web search, local HTML and PDF viewing, and page feedback. Keep supported file links inside Remote and restore older chats in message order. Continue verified provider tool cutoffs in the same session, retain Gemini approval handling, and add native Windows administrator approval requests. OneCode reuses an installed CUA Driver and includes a bundled fallback. See [1.8.9 notes](docs/release-notes/v1.8.9.md).

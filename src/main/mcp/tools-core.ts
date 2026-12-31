@@ -5,7 +5,7 @@ import { registerUserRequestTools } from './user-request-tools.js';
 import { registerHandoffTool } from './handoff-tool.js';
 import { registerArtifactTool } from './artifact-tool.js';
 import { registerPluginBridge } from './plugin-bridge-tool.js';
-import { registerBrowserTools } from './tools-browser.js';
+import { registerDesktopTools } from './tools-desktop.js';
 import { registerSkillsTool } from './skills-tool.js';
 import { readSkillCatalog, SKILL_CATALOG_PATH } from '../skill-library.js';
 import { readSessionHistoryFile } from '../session/history-files.js';
@@ -264,13 +264,12 @@ function execPrincipal(): string | null {
   return executionPrincipal(caller.requestId, caller.sessionId ?? null);
 }
 
-export function registerCoreTools(reg: SurfaceRegistrar, includePairedBrowser = false): void {
+export function registerCoreTools(reg: SurfaceRegistrar): void {
   const { ctx, caps, exposedCaps } = reg;
   registerPluginBridge(reg);
   registerSkillsTool(reg);
   registerAutomationsTool(reg);
   registerArtifactTool(reg);
-  registerBrowserTools(reg, !includePairedBrowser);
   // Named from the live roots, never from a `/project` that may not exist: a worked example the
   // model cannot act on costs a refused call and a retry. What followed the root had the same
   // problem and cost more of them. `/<root>/src/main.ts` is a project's shape, so it read as a
@@ -1225,6 +1224,7 @@ export function registerCoreTools(reg: SurfaceRegistrar, includePairedBrowser = 
   // ----------------------------------------------------------------- agents
 
   if (reg.agentToolsExposed) registerAgentsTool(reg);
+  registerDesktopTools(reg);
 }
 
 

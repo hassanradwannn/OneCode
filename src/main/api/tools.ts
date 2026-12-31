@@ -5,7 +5,6 @@ import { listInputs } from "../session/input.js";
 import { withMcpProvider } from "../mcp/provider-context.js";
 import { createRegistrar, type ToolContext } from "../mcp/kernel.js";
 import { registerCoreTools } from "../mcp/tools-core.js";
-import { registerDesktopTools } from "../mcp/tools-desktop.js";
 import { registerCodeMode } from "../mcp/code-mode-tool.js";
 import { emptyEvidence, type CallContext } from "../mcp/call-context.js";
 import { withManagedSkills } from "../skill-access.js";
@@ -86,8 +85,7 @@ export function apiTools(turn: OwnedTurn, observeWeb?: ApiWebObserver) {
       readOnly: config.readOnly, sessionTools: config.sessions.record, agentTools: config.multiAgent.enabled,
       privacyScreenshots: config.ui.privacyScreenshots });
     const reg = createRegistrar(null, ctx, "core");
-    registerCoreTools(reg, true);
-    registerDesktopTools(reg, false);
+    registerCoreTools(reg);
     registerCodeMode(reg, (name, args, parent) => registry().invokeNested(name, args, parent),
       { windowsDesktop: process.platform === 'win32', surface: 'core' });
     return reg;

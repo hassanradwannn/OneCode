@@ -39,14 +39,14 @@ export function buildServer(ctx: ToolContext, surface: SurfaceId, observe?: (con
     const schema = geminiRoutingSchemaJson(toolSchemaJson(config.inputSchema));
     tools.push({ name, description: config.description, inputSchema: { type: 'object', ...schema }, ...(config.annotations ? { annotations: { ...config.annotations } } : {}) });
   } : undefined);
-  if (surface === 'core') { registerCoreTools(registrar); registerDesktopTools(registrar); }
+  if (surface === 'core') registerCoreTools(registrar);
   else registerDesktopTools(registrar);
   registerCodeMode(registrar, (name, args, parent) => {
     // Reuse the same registration/validation/handler authority, refreshed for every child
     // so a permission or approved-root change during an awaited script takes effect.
     const live = liveContext();
     const nested = createRegistrar(null, surface === 'core' ? withManagedSkills(live) : live, surface);
-    if (surface === 'core') { registerCoreTools(nested); registerDesktopTools(nested); }
+    if (surface === 'core') registerCoreTools(nested);
     else registerDesktopTools(nested);
     return nested.invokeNested(name, args, parent);
   }, { windowsDesktop: process.platform === 'win32', surface });

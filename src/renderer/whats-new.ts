@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.10': {
+    lead: () => 'Restore provider connections with Workbench enabled.',
+    highlights: [
+      { icon: 'i-globe', title: () => 'Connect OneCode Core again', text: () => 'Core registers Workbench browser tools once. The provider handshake and tool discovery now complete through Tailscale.' }
+    ]
+  },
   '1.8.9': {
     lead: () => 'Use the Workbench browser from your chat, open files inside Remote, and keep tool-using sessions moving.',
     highlights: [
