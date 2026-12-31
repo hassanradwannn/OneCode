@@ -14,6 +14,9 @@ export interface InputAttachment {
   dimensions?: { width: number; height: number };
 }
 export const MAX_INPUT_IMAGES = 10;
+export const MAX_MESSAGE_ATTACHMENTS = 500;
+export const MAX_MESSAGE_ATTACHMENT_BYTES = 2 * 1024 * 1024 * 1024;
+export const GEMINI_NATIVE_ATTACHMENT_BATCH = 10;
 export function injectableAttachments(files: Array<InputImage | InputAttachment>): boolean {
   return files.length > 0 && files.length <= MAX_INPUT_IMAGES && files.every(file => 'dataUrl' in file ||
     ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.mimeType));

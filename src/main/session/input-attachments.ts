@@ -6,11 +6,36 @@ import { loadNativePackage } from '../native-package.js';
 const sharp = loadNativePackage('sharp');
 import { sessionsRoot } from './store.js';
 import type { InputAttachment } from '../../shared/input.js';
-import { injectableAttachments, MAX_INPUT_IMAGES } from '../../shared/input.js';
+import { injectableAttachments, MAX_INPUT_IMAGES, MAX_MESSAGE_ATTACHMENTS, MAX_MESSAGE_ATTACHMENT_BYTES } from '../../shared/input.js';
 import { normalizeInputImage } from './input-images.js';
 
 export const MAX_ATTACHMENT_BYTES = 512 * 1024 * 1024;
 export const ATTACHMENT_CHUNK_BYTES = 512 * 1024;
+const EXTENSION_MIME_TYPES: Record<string, string> = {
+  '.md': 'text/markdown', '.markdown': 'text/markdown', '.txt': 'text/plain', '.log': 'text/plain',
+  '.csv': 'text/csv', '.tsv': 'text/tab-separated-values', '.json': 'application/json', '.jsonl': 'application/x-ndjson',
+  '.xml': 'application/xml', '.yaml': 'application/x-yaml', '.yml': 'application/x-yaml', '.toml': 'application/toml',
+  '.ini': 'text/plain', '.cfg': 'text/plain', '.conf': 'text/plain', '.env': 'text/plain', '.rtf': 'application/rtf',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.odt': 'application/vnd.oasis.opendocument.text', '.ods': 'application/vnd.oasis.opendocument.spreadsheet', '.odp': 'application/vnd.oasis.opendocument.presentation',
+  '.html': 'text/html', '.htm': 'text/html', '.css': 'text/css', '.scss': 'text/x-scss',
+  '.js': 'text/javascript', '.mjs': 'text/javascript', '.cjs': 'text/javascript', '.jsx': 'text/javascript',
+  '.ts': 'text/typescript', '.tsx': 'text/typescript', '.py': 'text/x-python', '.java': 'text/x-java-source',
+  '.c': 'text/x-c', '.h': 'text/x-c', '.cc': 'text/x-c++', '.cpp': 'text/x-c++', '.hpp': 'text/x-c++',
+  '.cs': 'text/x-csharp', '.go': 'text/x-go', '.rs': 'text/x-rust', '.rb': 'text/x-ruby', '.php': 'application/x-httpd-php',
+  '.swift': 'text/x-swift', '.kt': 'text/x-kotlin', '.sql': 'application/sql', '.sh': 'application/x-sh',
+  '.bash': 'application/x-sh', '.ps1': 'text/plain', '.bat': 'text/plain', '.tex': 'application/x-tex', '.r': 'text/x-r',
+  '.zip': 'application/zip', '.tar': 'application/x-tar', '.gz': 'application/gzip', '.tgz': 'application/gzip',
+  '.7z': 'application/x-7z-compressed', '.rar': 'application/vnd.rar',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
+  '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon', '.tif': 'image/tiff', '.tiff': 'image/tiff',
+  '.heic': 'image/heic', '.heif': 'image/heif', '.avif': 'image/avif',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo', '.m4v': 'video/x-m4v',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.opus': 'audio/opus', '.flac': 'audio/flac', '.aac': 'audio/aac'
+};
 export const attachmentSchema = z.object({ id: z.string().uuid(), name: z.string().min(1).max(255),
   size: z.number().int().nonnegative().max(MAX_ATTACHMENT_BYTES), mimeType: z.string().max(120).regex(/^[\w.+-]+\/[\w.+-]+$/),
   preview: z.string().max(32768).regex(/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/).optional(),
@@ -59,8 +84,7 @@ async function stageOne(source: AttachmentSource, used: number): Promise<InputAt
   if (size > MAX_ATTACHMENT_BYTES) throw new Error('Each attachment must be 512 MB or smaller');
   if (used + size > 2 * 1024 * 1024 * 1024) throw new Error('Attachment storage is full; finish or remove pending messages first');
   const name = typeof source === 'string' ? path.basename(source) : 'text' in source ? 'Attached text.txt' : path.basename(source.name);
-  const types: Record<string, string> = { '.md': 'text/markdown', '.txt': 'text/plain', '.csv': 'text/csv', '.json': 'application/json', '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav' };
-  const attachment = attachmentSchema.parse({ id: randomUUID(), name, size, mimeType: types[path.extname(name).toLowerCase()] ?? 'application/octet-stream' });
+  const attachment = attachmentSchema.parse({ id: randomUUID(), name, size, mimeType: EXTENSION_MIME_TYPES[path.extname(name).toLowerCase()] ?? 'application/octet-stream' });
   const destination = fileFor(attachment.id);
   try {
     if (typeof source === 'string') {
@@ -166,7 +190,9 @@ async function readAttachmentBytes(attachment: InputAttachment, limit: number): 
   } finally { await handle.close(); }
 }
 async function validate(attachments: InputAttachment[]): Promise<void> {
-  if (attachments.length > 20 || attachments.reduce((sum, file) => sum + file.size, 0) > MAX_ATTACHMENT_BYTES) throw new Error('Attach up to 20 files and 512 MB per message');
+  if (attachments.length > MAX_MESSAGE_ATTACHMENTS || attachments.reduce((sum, file) => sum + file.size, 0) > MAX_MESSAGE_ATTACHMENT_BYTES) {
+    throw new Error(`Attach up to ${MAX_MESSAGE_ATTACHMENTS} files and 2 GB per message`);
+  }
   for (const attachment of attachments) {
     const file = fileFor(attachment.id);
     const stored = attachmentSchema.parse(JSON.parse(await fs.readFile(file + '.json', 'utf8')));

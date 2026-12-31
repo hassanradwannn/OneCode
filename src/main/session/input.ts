@@ -5,7 +5,7 @@ import { REASONING_EFFORTS, workSequence } from '../../shared/session.js';
  * Tool delivery repeats under a stable message id until a later request proves receipt.
  */
 import { z } from 'zod';
-import { browserInputModel, canSendQueuedNow, manualInput, queuedFollowup, MAX_INPUT_IMAGES, INPUT_RECEIPT_WAIT_MS, type InputImage, type QueuedInputNowIntent } from '../../shared/input.js';
+import { browserInputModel, canSendQueuedNow, manualInput, queuedFollowup, MAX_INPUT_IMAGES, MAX_MESSAGE_ATTACHMENTS, GEMINI_NATIVE_ATTACHMENT_BATCH, INPUT_RECEIPT_WAIT_MS, type InputAttachment, type InputImage, type QueuedInputNowIntent } from '../../shared/input.js';
 import type { SessionSummary } from '../../shared/session.js';
 import { getConfig } from '../config.js';
 import { geminiBindingsEnabled, type GeminiBindingInput, type GeminiInputTurn } from '../gemini/bindings.js';
@@ -50,7 +50,7 @@ export const inputArgs = z.object({
   authoredSource: z.enum(['text', 'objective', 'none']).optional(),
   stages: z.array(z.string().trim().min(1).max(16000)).max(11).optional(),
   images: z.array(z.object({ name: z.string().min(1).max(110), dataUrl: z.string().max(512100).regex(/^data:image\/webp;base64,[A-Za-z0-9+/]+={0,2}$/) })).max(MAX_INPUT_IMAGES).optional(),
-  attachments: z.array(attachmentSchema).max(20).optional(),
+  attachments: z.array(attachmentSchema).max(MAX_MESSAGE_ATTACHMENTS).optional(),
   /** User selected the next exact local-tool response, even before the first call. */
   delivery: z.literal('tool').optional(),
   attachmentDelivery: z.literal('tool').optional(),
@@ -227,6 +227,7 @@ const entrySchema = inputArgs.extend({
   /** Store origin proving the canonical row was committed; never a wall-clock guess. */
   historySeq: z.number().int().positive().optional(),
   completedTurnId: z.string().max(256).optional(),
+  openingTitleText: z.string().min(1).max(2000).optional(),
   queueOrder: z.number().int().nonnegative().optional()
 });
 export type InputEntry = z.infer<typeof entrySchema>;
@@ -1037,7 +1038,7 @@ async function materializeOpening(entry: InputEntry): Promise<void> {
     existing.conversationId === entry.conversationId &&
     existing.origin?.kind !== 'worker' && existing.origin?.kind !== 'helper';
   const session = recoveredExactOwner ? existing : await createSession({ reservedId: entry.sessionId,
-    title: userTitle(entry.text, entry.text), titleSource: 'fallback',
+    title: userTitle(entry.openingTitleText ?? entry.text, entry.openingTitleText ?? entry.text), titleSource: 'fallback',
     origin: { kind: 'desktop', fromSessionId: null, agentId: null, task: '' } });
   if (session.conversationId && session.conversationId !== entry.conversationId)
     throw new Error('Reserved opening session belongs to another provider conversation');
@@ -1090,12 +1091,17 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     const prior = current.find((entry) => entry.id === input.id);
     if (prior) {
       if (prior.scheduleId !== scheduleId) throw new Error('Message id already belongs to different scheduling authority');
-      if (JSON.stringify(inputArgs.parse({ ...prior, modelSurface: prior.requestedModelSurface, sessionId: prior.opening ? prior.requestedSessionId ?? null : prior.sessionId, mode: prior.requestedMode ?? prior.mode })) !== JSON.stringify(input)) throw new Error('Message id already belongs to different input');
+      const matchesPrior = prior.openingTitleText
+        ? prior.openingTitleText === input.text.slice(0, 2000) &&
+          (prior.opening ? prior.requestedSessionId ?? null : prior.sessionId) === input.sessionId
+        : JSON.stringify(inputArgs.parse({ ...prior, modelSurface: prior.requestedModelSurface, sessionId: prior.opening ? prior.requestedSessionId ?? null : prior.sessionId, mode: prior.requestedMode ?? prior.mode })) === JSON.stringify(input);
+      if (!matchesPrior) throw new Error('Message id already belongs to different input');
       if (!terminal(prior)) await materializeOpening(prior);
       return { ...prior };
     }
-    if ((input.images?.length ?? 0) + (input.attachments?.length ?? 0) > 20)
-      throw new Error('Attach up to 20 files per message');
+    const totalFiles = (input.images?.length ?? 0) + (input.attachments?.length ?? 0);
+    if (totalFiles > MAX_MESSAGE_ATTACHMENTS)
+      throw new Error(`Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message`);
     const requestedSession = input.sessionId ? await getSession(input.sessionId) : null;
     if (immediateSteerConversation && (requestedSession?.conversationId !== immediateSteerConversation ||
         chatProviderForConversation(immediateSteerConversation) !== 'chatgpt' || !input.steerTurnId ||
@@ -1161,6 +1167,8 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       if (policy?.canInject) policy = { ...policy, canInject: false };
     }
     const toolDelivery = input.delivery === 'tool' || input.attachmentDelivery === 'tool';
+    if (!toolDelivery && (inputProvider === 'chatgpt' || inputProvider === 'claude') && totalFiles > 20)
+      throw new Error('Attach up to 20 files per message');
     if (toolDelivery) {
       const turnId = policy?.directTurn?.id ?? policy?.injectionTurnId;
       if (!input.sessionId || input.mode !== 'auto' || finishOwner || input.stages?.length || !turnId ||
@@ -1240,19 +1248,87 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
       ? { ...row, state: 'cancelled' as const, error: 'Replaced by your new instruction before delivery.' } : row) : current;
     const stackDirect = entry.sendNowAt !== undefined ||
       (input.mode === 'auto' && !finishOwner && policy?.canInject === true);
-    let next = append(prioritized, entry, stackDirect);
+    const geminiBatches = entry.chatProvider === 'gemini' && !toolDelivery && !finishOwner
+      ? splitGeminiAttachmentBatches(entry)
+      : null;
+    const primaryEntry = geminiBatches ? geminiBatches.first : entry;
+    let next = append(prioritized, primaryEntry, stackDirect);
+    if (geminiBatches) {
+      for (const followup of geminiBatches.followups) next = append(next, followup, false);
+    }
     // A finish plan belongs to an existing session now. Publish every editable
     // checkpoint atomically; no composer text or first-send receipt owns its life.
-    if (entry.mode === 'finish') next = materializeStages(next, entry);
+    if (primaryEntry.mode === 'finish') next = materializeStages(next, primaryEntry);
     await commit(next);
-    try { await materializeOpening(entry); }
+    try { await materializeOpening(primaryEntry); }
     catch (error) {
-      const failed = { ...entry, error: ('Local chat setup failed: ' + (error as Error).message).slice(0, 200) };
-      await commit(next.map(row => row.id === entry.id ? failed : row));
+      const failed = { ...primaryEntry, error: ('Local chat setup failed: ' + (error as Error).message).slice(0, 200) };
+      await commit(next.map(row => row.id === primaryEntry.id ? failed : row));
       throw error;
     }
-    return { ...next.find(row => row.id === entry.id)! };
+    return { ...next.find(row => row.id === primaryEntry.id)! };
   });
+}
+function splitGeminiAttachmentBatches(entry: InputEntry): { first: InputEntry; followups: InputEntry[] } | null {
+  type Item = { kind: 'image'; item: InputImage } | { kind: 'attachment'; item: InputAttachment };
+  const allItems: Item[] = [
+    ...(entry.images ?? []).map(item => ({ kind: 'image' as const, item })),
+    ...(entry.attachments ?? []).map(item => ({ kind: 'attachment' as const, item }))
+  ];
+  if (allItems.length <= GEMINI_NATIVE_ATTACHMENT_BATCH) return null;
+  const chunks: Item[][] = [];
+  for (let offset = 0; offset < allItems.length; offset += GEMINI_NATIVE_ATTACHMENT_BATCH) {
+    chunks.push(allItems.slice(offset, offset + GEMINI_NATIVE_ATTACHMENT_BATCH));
+  }
+  const toMedia = (chunk: Item[]) => {
+    const images = chunk.filter(x => x.kind === 'image').map(x => x.item);
+    const attachments = chunk.filter(x => x.kind === 'attachment').map(x => x.item);
+    return {
+      ...(images.length ? { images } : {}),
+      ...(attachments.length ? { attachments } : {})
+    };
+  };
+  const totalFiles = allItems.length;
+  const totalBatches = chunks.length;
+  const originalText = entry.text;
+  const { images: _i, attachments: _a, autoSkills, automation, loopAfterTurn, objective, stages, ...firstBase } = entry;
+  const first: InputEntry = {
+    ...firstBase,
+    ...toMedia(chunks[0]!),
+    openingTitleText: originalText.slice(0, 2000),
+    text: `Uploaded files (batch 1 of ${totalBatches} — ${chunks[0]!.length} of ${totalFiles} files). Reply "Received batch 1/${totalBatches}" only and wait for the remaining batches before answering.`
+  };
+  const followups: InputEntry[] = [];
+  for (let index = 1; index < totalBatches; index++) {
+    const chunk = chunks[index]!;
+    const isFinal = index === totalBatches - 1;
+    const text = isFinal
+      ? `All ${totalFiles} attached files are now uploaded across ${totalBatches} batches (final batch ${totalBatches}/${totalBatches}).\n\n${originalText}`
+      : `Uploaded files (batch ${index + 1} of ${totalBatches} — ${chunk.length} of ${totalFiles} files). Reply "Received batch ${index + 1}/${totalBatches}" only and wait for the remaining batches before answering.`;
+    followups.push({
+      id: randomUUID(),
+      sessionId: entry.sessionId,
+      projectId: entry.projectId,
+      chatProvider: 'gemini',
+      text,
+      ...toMedia(chunk),
+      mode: 'after-turn',
+      dueAt: entry.createdAt,
+      createdAt: entry.createdAt,
+      model: null,
+      reasoningEffort: null,
+      state: 'queued',
+      owner: null,
+      conversationId: entry.conversationId,
+      transportIntent: 'browser',
+      ...(isFinal && autoSkills ? { autoSkills } : {}),
+      ...(isFinal && automation ? { automation } : {}),
+      ...(isFinal && loopAfterTurn !== undefined ? { loopAfterTurn } : {}),
+      ...(isFinal && objective ? { objective } : {}),
+      ...(isFinal && stages ? { stages } : {})
+    });
+  }
+  return { first, followups };
 }
 function materializeStages(current: InputEntry[], entry: InputEntry): InputEntry[] {
   const sessionId = entry.sessionId ?? entry.deliveredSessionId;

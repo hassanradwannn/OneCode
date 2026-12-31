@@ -73,7 +73,7 @@ var CLF_USER_IMAGE_CAPTURE = (() => {
   function create(eventName, hosts = [], readUpload) {
     const captures = new WeakMap();
     const notify = image => { if (image.isConnected) document.dispatchEvent(new Event(eventName)); };
-    return (images) => images.slice(0, 4).flatMap(image => {
+    return (images) => images.slice(0, 10).flatMap(image => {
       const src = image.currentSrc || image.src;
       let entry = captures.get(image);
       if (!entry || entry.src !== src) {

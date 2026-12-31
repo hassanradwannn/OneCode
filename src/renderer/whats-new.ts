@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.6': {
+    lead: () => 'Full Gemini Neon file upload support across all file types and automatic multi-batch delivery for large attachment sets.',
+    highlights: [
+      { icon: 'i-file-text', title: () => 'All file types on Gemini Neon', text: () => 'Uploads images, PDFs, Office docs, CSVs, code, archives, and media natively via Gemini Neon’s multi-file input and confirms every tile after its upload finishes.' },
+      { icon: 'i-retry', title: () => 'Unlimited Gemini upload batches', text: () => 'Lifted the 20-file limit across Desktop and Remote; sending more than 10 files to Gemini automatically delivers sequential 10-file batches in the same chat.' }
+    ]
+  },
   '1.8.5': {
     lead: () => 'Dedicated local Strata provider plus deep local-model context and overnight compaction optimizations.',
     highlights: [

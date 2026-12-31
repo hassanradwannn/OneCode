@@ -59,7 +59,7 @@ import { summarizeTurnChanges, type RecordedChangeCall } from '../shared/turn-ch
 import { renderTurnChangeSummary, renderTurnReview, renderWorkspaceDeliverables, renderWorkspaceDocument, restoreProviderFileLinks, restoreWorkspaceLinks } from './workspace-deliverables.js';
 import './workspace-deliverables.css';
 import type { InputImage, InputAttachment, InputAutomation } from '../shared/input.js';
-import { canSendQueuedNow, injectableAttachments, queuedFollowup, MAX_INPUT_IMAGES, automaticInput, inputNoticeVisible, AUTOMATIC_INPUT_NOTICE_MS } from '../shared/input.js';
+import { canSendQueuedNow, injectableAttachments, queuedFollowup, MAX_INPUT_IMAGES, MAX_MESSAGE_ATTACHMENTS, MAX_MESSAGE_ATTACHMENT_BYTES, automaticInput, inputNoticeVisible, AUTOMATIC_INPUT_NOTICE_MS } from '../shared/input.js';
 import type { InputArgs, InputEntry } from '../main/session/input.js';
 import type { DictationEvent } from '../shared/dictation.js';
 import { PROJECT_COLORS, type LocalProject, type ProjectColor } from '../shared/projects.js';
@@ -7573,7 +7573,7 @@ export function initChat(next: Deps): void {
     if (!chosen?.length) return false;
     if (!ownsComposerDraft(owner)) { toast(t("Files were not added because the draft changed.")); return false; }
     const combined = [...(imageDrafts.get(owner.key) ?? []), ...chosen];
-    if (combined.length > 20 || combined.reduce((sum, file) => sum + ('size' in file ? file.size : 0), 0) > 512 * 1024 * 1024) { toast(t("Attach up to 20 files and 512 MB per message")); return false; }
+    if (combined.length > MAX_MESSAGE_ATTACHMENTS || combined.reduce((sum, file) => sum + ('size' in file ? file.size : 0), 0) > MAX_MESSAGE_ATTACHMENT_BYTES) { toast(t("Attach up to {0} files and 2 GB per message", [String(MAX_MESSAGE_ATTACHMENTS)])); return false; }
     imageDrafts.set(owner.key, combined); paintComposerImages();
     return true;
   };
@@ -7684,11 +7684,11 @@ export function initChat(next: Deps): void {
     if (text) { const file = await run(api.attachText(text)); if (file) appendImages(owner, [file]); }
   });
   window.addEventListener('paste', async event => {
-    const files = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith('image/'));
+    const files = Array.from(event.clipboardData?.files ?? []);
     if (!files.length) return;
     event.preventDefault();
     const owner = composerDraftOwner();
-    if (files.length + (imageDrafts.get(owner.key)?.length ?? 0) > 20) { toast(t('Attach up to 20 files per message')); return; }
+    if (files.length + (imageDrafts.get(owner.key)?.length ?? 0) > MAX_MESSAGE_ATTACHMENTS) { toast(t('Attach up to {0} files per message', [String(MAX_MESSAGE_ATTACHMENTS)])); return; }
     appendImages(owner, await run(api.dropFiles(files)));
   });
   window.addEventListener('dragover', event => {
@@ -7700,7 +7700,7 @@ export function initChat(next: Deps): void {
     event.preventDefault();
     const files = Array.from(event.dataTransfer.files), owner = composerDraftOwner();
     if (!files.length) return;
-    if (files.length + (imageDrafts.get(owner.key)?.length ?? 0) > 20) { toast(t('Attach up to 20 files per message')); return; }
+    if (files.length + (imageDrafts.get(owner.key)?.length ?? 0) > MAX_MESSAGE_ATTACHMENTS) { toast(t('Attach up to {0} files per message', [String(MAX_MESSAGE_ATTACHMENTS)])); return; }
     appendImages(owner, await run(api.dropFiles(files)));
   });
   api.onWriteSession?.(id => { selectSession(id); $<HTMLTextAreaElement>('chatInput').focus(); });

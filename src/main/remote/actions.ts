@@ -12,6 +12,7 @@ import { resolveChatModel } from '../../shared/chat-models.js';
 import { projectInput } from '../control-reads.js';
 import { saveRemotePreferences } from './preferences.js';
 import { attachmentSchema } from '../session/input-attachments.js';
+import { MAX_MESSAGE_ATTACHMENTS } from '../../shared/input.js';
 import { draftTaskPlan, goalBackendFor } from '../goal.js';
 import { runTaskRequest, cancelTaskRequest } from '../task-request.js';
 import { getProject, moveChatToProject } from '../projects.js';
@@ -24,7 +25,7 @@ const send = z.object({ action: z.literal('send'), id: z.string().uuid(), sessio
   modelSurface: z.enum(['chat', 'work']).optional(),
   expectedConversationId: z.string().min(1).max(256).optional(),
   expectedTurnId: z.string().min(1).max(256).nullable(), afterTurn: z.boolean().optional(), automation: z.enum(['off', 'goal', 'loop']).optional(),
-  attachments: z.array(attachmentSchema).max(20).optional(),
+  attachments: z.array(attachmentSchema).max(MAX_MESSAGE_ATTACHMENTS).optional(),
   projectId: z.string().uuid().nullable().optional(),
   plan: z.array(z.string().trim().min(1).max(16000)).min(1).max(12).refine(stages => JSON.stringify(stages).length <= 12000).optional() }).strict();
 export const remoteActionSchema = z.discriminatedUnion('action', [send,

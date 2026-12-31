@@ -11,6 +11,7 @@ var CLF_DOM = (() => {
   const RESPONSE = 'model-response,' + MODERN_RESPONSE;
   const TURN = USER + ',' + RESPONSE;
   const MODERN_EDITOR = 'div[data-test-id="prompt-input"][data-lexical-editor="true"][contenteditable="true"][role="textbox"]';
+  const MODERN_ATTACHMENT_TILE = '[data-test-id="attachment-tile"]';
   const BOX = 'rich-textarea [contenteditable="true"][role="textbox"],form ' + MODERN_EDITOR;
   const MENTION = '[data-mention-id],[data-mention-name],.mention-chip,[contenteditable="false"][data-type="mention"]';
   const INLINE_MENTION = '.inline-chip[data-chip-raw-text]';
@@ -89,7 +90,7 @@ var CLF_DOM = (() => {
   const enabled = node => shown(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
   const unique = nodes => { const list = [...nodes].filter(shown); return list.length === 1 ? list[0] : null; };
   const all = (selector, root = document) => [...root.querySelectorAll(selector)];
-  const uploadPreview = 'user-query-file-preview button.preview-image-button img[data-test-id="uploaded-img"]';
+  const uploadPreview = 'user-query-file-preview button.preview-image-button img[data-test-id="uploaded-img"],section[data-test-id="user-query"] img[src^="https://lh3.googleusercontent.com/gg/"],section[data-test-id="user-query"] img[src^="https://contribution.usercontent.google.com/"]';
   async function readUpload(image, src) {
     if (!image.matches(uploadPreview) || !src.startsWith('https://lh3.googleusercontent.com/gg/') ||
         typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return null;
@@ -1699,7 +1700,7 @@ var CLF_DOM = (() => {
       if (!event.isTrusted) return;
       const target = event.target;
       const editorEdit = event.type !== 'click' && target?.closest?.(BOX) === box;
-      const composerControl = composerHost?.contains(target) && target?.closest?.('uploader-file-preview,button');
+      const composerControl = composerHost?.contains(target) && target?.closest?.(`uploader-file-preview,${MODERN_ATTACHMENT_TILE},button`);
       if (editorEdit || composerControl || target?.matches?.('input[type="file"]')) sendDraftEdited = true;
     };
     const ownsSendDraft = () => {
@@ -1969,8 +1970,42 @@ var CLF_DOM = (() => {
   }
   const generating = () => stopButton() !== null || approvalWaiting() || responseThinking(all(RESPONSE).filter(shown).at(-1));
   const stopGeneration = current => { const stop = stopButton(); if (!current() || !enabled(stop)) return false; stop.click(); return true; };
-  const attachmentRows = () => composerBox() ? all('uploader-file-preview', composerBox()).filter(shown) : [];
+  const attachmentRows = () => composerBox() ? all(`uploader-file-preview,${MODERN_ATTACHMENT_TILE}`, composerBox()).filter(shown) : [];
+  function modernAttachmentRemoveButton(row) {
+    return all('button', row).find(button => {
+      const label = clean(button.getAttribute('aria-label') || '');
+      const glyph = clean(button.textContent || '').toLowerCase();
+      return /^Remove\s+/i.test(label) || glyph === 'close';
+    }) || null;
+  }
+  function modernAttachmentReady(row) {
+    if (!row?.matches?.(MODERN_ATTACHMENT_TILE)) return true;
+    if (row.querySelector('[role="progressbar"],progress')) return false;
+    return Boolean(modernAttachmentRemoveButton(row));
+  }
   function attachmentName(row) {
+    if (row?.matches?.(MODERN_ATTACHMENT_TILE)) {
+      if (!modernAttachmentReady(row)) return null;
+      const buttons = all('button[aria-label]', row);
+      // Image tiles expose a tooltip trigger button whose aria-label is the exact filename.
+      const namedTrigger = buttons.find(button => {
+        const label = clean(button.getAttribute('aria-label') || '');
+        const glyph = clean(button.textContent || '').toLowerCase();
+        return button.hasAttribute('data-base-ui-tooltip-trigger') && label && label.length <= 512 &&
+          !/^(?:edit image|remove\s)/i.test(label) && glyph !== 'edit' && glyph !== 'close';
+      });
+      if (namedTrigger) return clean(namedTrigger.getAttribute('aria-label'));
+      // Document, code, archive, and image tiles all expose "Remove <filename>" once uploaded.
+      for (const button of buttons) {
+        const label = clean(button.getAttribute('aria-label') || '');
+        const match = /^Remove\s+(.+)$/i.exec(label);
+        if (match?.[1] && match[1].trim().length <= 512) return match[1].trim();
+      }
+      // Locale-independent fallback: read the visible filename line rendered inside the tile.
+      const lines = String(row.innerText || row.textContent || '').split(/\r?\n/).map(clean)
+        .filter(line => line && line.length <= 512 && !/^(?:edit|close)$/i.test(line));
+      return lines.find(line => line.includes('.')) || lines.at(-1) || null;
+    }
     const containers = all('.file-preview-container[aria-describedby]', row);
     if (containers.length !== 1) return null;
     const names = containers[0].getAttribute('aria-describedby').split(/\s+/).filter(Boolean).map(id => document.getElementById(id))
@@ -1985,24 +2020,37 @@ var CLF_DOM = (() => {
   function attachmentsMatch(rows, files) {
     if (rows.length !== files.length) return false;
     const unmatched = files.slice(), renamed = [];
+    let modernAny = false;
     for (const row of rows) {
+      const modern = Boolean(row?.matches?.(MODERN_ATTACHMENT_TILE));
+      if (modern) {
+        modernAny = true;
+        if (!modernAttachmentReady(row)) return false;
+      }
       const name = attachmentName(row);
-      if (!name) continue; // A native tile can appear before its tooltip hydrates.
+      if (!name) {
+        if (modern) return false;
+        continue; // A legacy native tile can appear before its tooltip hydrates.
+      }
       const index = unmatched.findIndex(file => file.name === name);
       if (index >= 0) unmatched.splice(index, 1);
       else renamed.push(row);
     }
-    // A pasted image's native tooltip can be renamed as its preview hydrates.
-    // Match those new image tiles to the pasted image files, never to documents.
-    return renamed.every(row => {
+    // A pasted/uploaded image's native label can be renamed as its preview hydrates
+    // (for example image_77986f.png). Match those renamed image tiles to image files only.
+    if (!renamed.every(row => {
       const index = unmatched.findIndex(file => file.type.startsWith('image/'));
       if (index < 0 || !attachmentPreview(row)) return false;
       unmatched.splice(index, 1);
       return true;
-    });
+    })) return false;
+    return modernAny ? unmatched.length === 0 : true;
   }
   function attachmentPreview(row) {
-    const src = row.querySelector('.file-preview-container img')?.getAttribute('src');
+    const img = row?.matches?.(MODERN_ATTACHMENT_TILE)
+      ? all('img', row).find(node => (node.getAttribute('src') || '').startsWith('blob:'))
+      : row.querySelector('.file-preview-container img');
+    const src = img?.getAttribute('src');
     return src?.startsWith('blob:') ? src : null;
   }
   function ownsAttachments({ nodes, files, host, previews }) {
@@ -2025,11 +2073,13 @@ var CLF_DOM = (() => {
   }
   async function uploadImages(images = [], current = () => true, draft = null, extraFiles = [], { explain } = {}) {
     const refuse = stage => { explain?.(stage); return false; };
-    // Gemini's CSV loader requires a text filename. The bytes and the
-    // attachment name stored in OneCode stay unchanged.
+    const box = composer(), host = composerBox(), route = location.href;
+    const modern = Boolean(box?.matches?.(MODERN_EDITOR));
+    // Legacy Angular Gemini's CSV loader requires a .txt filename; Gemini Neon
+    // natively accepts .csv with its real filename via the multi-file input.
     const reservedNames = new Set(extraFiles.map(file => file.name.toLowerCase()));
     const files = extraFiles.map(file => {
-      if (!/\.csv$/i.test(file.name)) return file;
+      if (modern || !/\.csv$/i.test(file.name)) return file;
       let name = file.name + '.txt', suffix = 2;
       while (reservedNames.has(name.toLowerCase())) name = file.name + ' (' + suffix++ + ').txt';
       reservedNames.add(name.toLowerCase());
@@ -2043,7 +2093,6 @@ var CLF_DOM = (() => {
       }
     } catch { return refuse('image-format-invalid'); }
     if (!files.length) return true;
-    const box = composer(), host = composerBox(), route = location.href;
     if (!host || !box || files.length > 20 || !current() || !draft?.current() || hasComposerAttachments()) return refuse('entry-not-owned');
     if (files.some(file => !file.name || file.name.length > 512)) return refuse('filename-unconfirmed');
     const priorAlerts = new Set(all('[role="alert"]').filter(shown));
@@ -2054,23 +2103,35 @@ var CLF_DOM = (() => {
     const onTarget = () => !revoked && current() && draft.current() && location.href === route && composer() === box && composerBox() === host;
     const editEvents = ['beforeinput', 'input', 'change', 'paste', 'drop', 'pointerdown', 'keydown'];
     for (const type of editEvents) document.addEventListener(type, interrupt, true);
+    let usedFileInput = false;
     try {
       if (!onTarget()) return refuse('entry-not-owned');
       const transfer = new DataTransfer();
       for (const file of files) transfer.items.add(file);
-      // Give the existing native composer the files in one clipboard event.
-      // No menu action or second upload is needed.
-      box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true, composed: true }));
+      const fileInput = modern ? all('input[type="file"]').find(node =>
+        node.multiple && !node.disabled && !node.hasAttribute('webkitdirectory') && !node.accept
+      ) : null;
+      if (fileInput) {
+        usedFileInput = true;
+        fileInput.files = transfer.files;
+        fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        // Legacy Angular composer (or modern fallback when no file input is mounted):
+        // give the existing native composer the files in one clipboard event.
+        box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true, composed: true }));
+      }
+      const timeoutMs = modern ? Math.min(180000, 30000 + (files.length - 1) * 5000) : 15000 + (files.length - 1) * 1000;
       const staged = await waitFor(() => {
         if (all('[role="alert"]').some(node => shown(node) && !priorAlerts.has(node))) return { error: 'new-alert' };
         const rows = attachmentRows();
         if (rows.length > files.length) return { error: 'extra-preview' };
         return attachmentsMatch(rows, files) ? { rows } : null;
-      }, onTarget, 15000 + (files.length - 1) * 1000);
-      if (!staged?.rows || !onTarget()) return refuse(staged?.error || (onTarget() ? 'paste-not-staged' : 'lease-withdrawn'));
+      }, onTarget, timeoutMs);
+      if (!staged?.rows || !onTarget()) return refuse(staged?.error || (onTarget() ? (usedFileInput ? 'upload-not-staged' : 'paste-not-staged') : 'lease-withdrawn'));
       draft.attachments(staged.rows, files.map(({ name, type }) => ({ name, type })));
       return draft.current();
-    } catch { return refuse('paste-unavailable'); }
+    } catch { return refuse(usedFileInput ? 'upload-unavailable' : 'paste-unavailable'); }
     finally { for (const type of editEvents) document.removeEventListener(type, interrupt, true); }
   }
 

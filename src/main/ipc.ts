@@ -46,6 +46,7 @@ import { getChatModels, startChatModelDiscovery, configureChatModelDiscovery, se
 import { releaseSessionFinish, requestSessionFinishGoal } from './session/finish.js';
 import { GOAL_MARKER_INSTRUCTION } from '../shared/goal-templates.js';
 import { validateInputImages } from './session/input-images.js';
+import { MAX_MESSAGE_ATTACHMENTS } from '../shared/input.js';
 import { previewInputAttachment, stageInputAttachment, stageInputAttachments, type AttachmentSource } from './session/input-attachments.js';
 import { approveFolder, applyWrittenFolderApproval } from './root-approval.js';
 import { recordedProviderFileLink } from './provider-file-links.js';
@@ -1950,14 +1951,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('sessions:files', async () => {
     const chosen = await dialog.showOpenDialog({ title: 'Attach files', properties: ['openFile', 'multiSelections'] });
     if (chosen.canceled) return [];
-    if (chosen.filePaths.length > 20) throw new Error('Attach up to 20 files per message');
+    if (chosen.filePaths.length > MAX_MESSAGE_ATTACHMENTS) throw new Error(`Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message`);
     return stageFiles(chosen.filePaths);
   });
   handle('sessions:dropFiles', async payload => {
     const { files } = z.object({ files: z.array(z.union([
       z.string().min(1).max(32768),
-      z.object({ name: z.string().min(1).max(255), bytes: z.instanceof(Uint8Array).refine(bytes => bytes.byteLength > 0 && bytes.byteLength <= 12 * 1024 * 1024) }).strict()
-    ])).min(1).max(20) }).strict().parse(payload);
+      z.object({ name: z.string().min(1).max(255), bytes: z.instanceof(Uint8Array).refine(bytes => bytes.byteLength > 0 && bytes.byteLength <= 50 * 1024 * 1024) }).strict()
+    ])).min(1).max(MAX_MESSAGE_ATTACHMENTS) }).strict().parse(payload);
     return stageFiles(files);
   });
   handle('sessions:attachText', async payload => {

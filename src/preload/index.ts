@@ -12,7 +12,7 @@ import type { GoalModel } from '../shared/goal-reasoning.js';
 import type { TaskProgress } from '../shared/task-progress.js';
 import type { BrowserPreferences } from '../shared/browser-preferences.js';
 import type { SessionControlsView } from '../main/bridge.js';
-import type { InputAttachment } from '../shared/input.js';
+import { MAX_MESSAGE_ATTACHMENTS, type InputAttachment } from '../shared/input.js';
 import type { OpenRouterUsage, UsageOverview } from '../shared/usage.js';
 import type { ProviderUsage } from '../shared/provider-usage.js';
 import type { InputArgs, InputEntry } from '../main/session/input.js';
@@ -196,14 +196,14 @@ const api = {
   skillsRemove: (id: string) => call<ManagedSkill[]>('skills:remove', { id }),
   skillLibrary: (scope: SkillsDraftScope) => call<SkillLibrary>('skills:library', scope),
   dropFiles: async (files: File[]): Promise<Reply<InputAttachment[]>> => {
-    if (!files.length || files.length > 20) return { ok: false, error: 'Attach up to 20 files per message' };
+    if (!files.length || files.length > MAX_MESSAGE_ATTACHMENTS) return { ok: false, error: `Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message` };
     try {
       const staged: Array<InputAttachment | undefined> = new Array(files.length);
       const paths: Array<{ index: number; path: string }> = [];
       const memory: Array<{ index: number; file: File }> = [];
       for (const [index, file] of files.entries()) {
         const path = webUtils.getPathForFile(file);
-        if (!path && file.size > 12 * 1024 * 1024) return { ok: false, error: 'Pasted images must be 12 MB or smaller' };
+        if (!path && file.size > 50 * 1024 * 1024) return { ok: false, error: 'Pasted files must be 50 MB or smaller' };
         if (path) paths.push({ index, path });
         else memory.push({ index, file });
       }

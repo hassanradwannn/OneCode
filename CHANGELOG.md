@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.6] — 2026-12-31
+
+Fix Gemini Neon attachment staging (`[data-test-id="attachment-tile"]` and native multi-file `<input type="file" multiple>` upload), support all file types with expanded MIME detection, lift OneCode’s 20-file attachment cap (up to 500 files / 2 GB per message), and automatically split Gemini messages with more than 10 attachments into sequential 10-file batches. See [1.8.6 notes](docs/release-notes/v1.8.6.md).
+
 ## [1.8.5] — 2026-12-31
 
 Add a dedicated local Strata provider (tools, vision, thinking levels, single-slot FIFO lease, 8K–1M context slider) and optimize OneCode’s local API harness with lean prompts, compacted tool schemas, head+tail tool budgeting, stale-tool micro-compaction, and resilient overnight compaction. See [1.8.5 notes](docs/release-notes/v1.8.5.md).

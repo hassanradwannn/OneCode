@@ -15,7 +15,7 @@ import { Transcript, CurrentPlan, AuthoredText } from './transcript.js';
 import { useComposerCompletion } from './composer-completion.js';
 import { resolveChatModel, currentModelChoiceLabel, nativeReasoningControl, type NativeModelSurface } from '../shared/chat-models.js';
 import '../renderer/icons.css';
-import type { InputAttachment } from '../shared/input.js';
+import { MAX_MESSAGE_ATTACHMENTS, type InputAttachment } from '../shared/input.js';
 import { historyRoute, mergeHistory } from './history.js';
 import { CONTROL_EVENTS_PAGE_SIZE } from '../shared/control-limits.js';
 import { deliveryNoticeExpiresAt, inputDeliveryInProgress, pendingMessages, pendingMessageStatus, retireSubmittedDraft, type OptimisticMessage } from './pending-messages.js';
@@ -436,7 +436,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     if (addMenu.current) addMenu.current.open = false;
     const targetKey = composerKey; setUploading(true); setError('');
     try {
-      if (attachments.length + chosen.length > 20) throw new Error('Attach up to 20 files per message');
+      if (attachments.length + chosen.length > MAX_MESSAGE_ATTACHMENTS) throw new Error(`Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message`);
       const uploaded: InputAttachment[] = [];
       for (const file of [...chosen]) {
         if (file.size > 16 * 1024 * 1024) throw new Error('Remote attachments must be 16 MB or smaller');

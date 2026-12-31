@@ -2076,9 +2076,9 @@ function parseObservations(input: unknown, expectedConversationId?: string): Cha
       }
     }
     if (kind === 'user_message' && Array.isArray(item['attachments'])) {
-      observation.attachments = item['attachments'].slice(0, 4).filter(file => file && typeof file === 'object' &&
+      observation.attachments = item['attachments'].slice(0, 10).filter(file => file && typeof file === 'object' &&
         typeof file.id === 'string' && file.id.length > 0 && file.id.length <= 100 && typeof file.name === 'string' && file.name.length > 0 && file.name.length <= 200 &&
-        /^image\/[a-z0-9.+-]{1,80}$/i.test(file.mimeType) && Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= 512 * 1024 * 1024)
+        /^[\w.+-]+\/[\w.+-]+$/i.test(file.mimeType) && file.mimeType.length <= 120 && Number.isSafeInteger(file.size) && file.size >= 0 && file.size <= 512 * 1024 * 1024)
         .map(file => ({ id: file.id, name: file.name, size: file.size, mimeType: file.mimeType,
           // Native captured user images ride as bounded webp preview bytes;
           // the recorder retains them as session assets. Anything else is
