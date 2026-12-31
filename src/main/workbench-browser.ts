@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { app, session, BrowserWindow, WebContentsView, type Rectangle, type Session } from 'electron';
+import { app, screen, session, BrowserWindow, WebContentsView, type Rectangle, type Session } from 'electron';
 import { BROWSER_LIMITS, type BrowserCommand, type BrowserResult } from '../shared/browser-control.js';
 import { localWorkbenchUrl, workbenchAddress, workbenchBrowserContentBounds, workbenchLoopbackPort, type WorkbenchBrowserBounds, type WorkbenchBrowserContext, type WorkbenchBrowserPreview, type WorkbenchBrowserState, type WorkbenchBrowserTab } from '../shared/workbench-browser.js';
 import { browserControl, type InternalBrowserClient } from './browser-control.js';
@@ -91,11 +91,31 @@ export class WorkbenchBrowserController {
   private readonly restored = new Map<string, Array<{ url: string; active: boolean; managed?: boolean }>>();
   private readonly restorePromise: Promise<void>;
   private parkingWindow: BrowserWindow | null = null;
+  private readonly positionParkingWindow = (): void => {
+    const window = this.parkingWindow;
+    if (!window || window.isDestroyed() || !this.x11Parking()) return;
+    const displays = screen.getAllDisplays();
+    if (!displays.length) { window.hide(); return; }
+    const left = Math.min(...displays.map(display => display.bounds.x));
+    window.setPosition(left - Math.max(10_000, window.getBounds().width + 32), 0);
+    const bounds = window.getBounds();
+    // X11 must map the surface for Chromium to supply frames. If the window
+    // manager relocates it onto a monitor, keep it hidden instead.
+    if (bounds.x + bounds.width > left) { window.hide(); return; }
+    if (!window.isVisible()) window.showInactive();
+    const placed = window.getBounds();
+    if (placed.x + placed.width > left) window.hide();
+  };
   private disposing = false;
 
   constructor(private readonly getWindow: () => BrowserWindow | null) {
     this.restorePromise = this.restoreMetadata();
     this.ensureClient();
+    if (this.x11Parking()) {
+      screen.on('display-added', this.positionParkingWindow);
+      screen.on('display-removed', this.positionParkingWindow);
+      screen.on('display-metrics-changed', this.positionParkingWindow);
+    }
     app.once('before-quit', () => this.dispose());
   }
 
@@ -265,15 +285,28 @@ export class WorkbenchBrowserController {
 
   dispose(): void {
     this.presentation = null; this.disposing = true;
+    if (this.x11Parking()) {
+      screen.off('display-added', this.positionParkingWindow);
+      screen.off('display-removed', this.positionParkingWindow);
+      screen.off('display-metrics-changed', this.positionParkingWindow);
+    }
     for (const tab of [...this.tabs.values()]) this.destroyTab(tab);
     this.unregisterClient?.(); this.unregisterClient = null; this.listeners.clear();
+  }
+
+  private x11Parking(): boolean {
+    return process.platform === 'linux' && !!process.env.DISPLAY && process.env.XDG_SESSION_TYPE !== 'wayland' && !process.env.WAYLAND_DISPLAY;
   }
 
   private backgroundWindow(): BrowserWindow {
     if (this.parkingWindow && !this.parkingWindow.isDestroyed()) return this.parkingWindow;
     this.parkingWindow = new BrowserWindow({ width: BACKGROUND_VIEWPORT.width, height: BACKGROUND_VIEWPORT.height,
-      show: false, focusable: false, skipTaskbar: true, paintWhenInitiallyHidden: true,
+      show: false, frame: false, focusable: false, skipTaskbar: true, paintWhenInitiallyHidden: true,
       webPreferences: { sandbox: true, backgroundThrottling: false } });
+    if (this.x11Parking()) {
+      this.parkingWindow.setIgnoreMouseEvents(true);
+      this.positionParkingWindow();
+    }
     return this.parkingWindow;
   }
 
@@ -359,11 +392,16 @@ export class WorkbenchBrowserController {
     const url = tab.view.webContents.getURL();
     if (tab.view.webContents.isLoading() || !/^https?:/.test(url)) throw new Error('Wait for the page to finish loading.');
     this.requireOwnPreview(sessionId, url);
-    const selection = await tab.view.webContents.executeJavaScriptInIsolatedWorld(1003, [{
-      code: 'String(globalThis.getSelection() ?? "").trim().slice(0, 6000)'
+    const pageText = await tab.view.webContents.executeJavaScriptInIsolatedWorld(1003, [{
+      code: `(() => {
+        const selection = String(globalThis.getSelection() ?? '').trim().slice(0, 6000);
+        if (selection) return { selection };
+        const body = document.querySelector('main, [role="main"]') ?? document.body;
+        return { selection: '', excerpt: (body?.innerText ?? '').trim().slice(0, 6000) };
+      })()`
     }]);
     if (this.tabs.get(tabId) !== tab || tab.pageId !== pageId) throw new Error('The page changed. Add its context again.');
-    return { title: tab.view.webContents.getTitle().slice(0, 300), url, selection };
+    return { title: tab.view.webContents.getTitle().slice(0, 300), url, ...pageText };
   }
 
   async preview(sessionId: string): Promise<WorkbenchBrowserPreview> {

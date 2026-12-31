@@ -23,13 +23,14 @@ export interface WorkbenchBrowserBounds {
   height: number;
 }
 
-export interface WorkbenchBrowserContext { title: string; url: string; selection: string }
+export interface WorkbenchBrowserContext { title: string; url: string; selection: string; excerpt?: string }
 export interface WorkbenchBrowserPreview extends WorkbenchBrowserState {
   image: { tabId: number; src: string } | null;
 }
 
 export function workbenchContextText(page: WorkbenchBrowserContext): string {
-  return ['Workbench browser context', page.title, page.url, page.selection ? `Selected page text:\n${page.selection}` : '']
+  return ['Workbench browser context', page.title, page.url,
+    page.selection ? `Selected page text:\n${page.selection}` : page.excerpt ? `Page excerpt:\n${page.excerpt}` : '']
     .filter(Boolean).join('\n');
 }
 
