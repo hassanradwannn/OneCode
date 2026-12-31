@@ -14,6 +14,10 @@ const browserCredentialFile = /(?:^|\/)(?:Cookies(?:-journal)?|Login Data(?:-jou
 const isPrivate = (label, isDirectory) => privatePath.test(label) || !isDirectory && browserCredentialFile.test(label);
 const skillFiles = new Set(['skills/onecode-gemini/SKILL.md', 'skills/onecode-chatgpt/SKILL.md', 'skills/onecode-claude/SKILL.md']);
 const skillDirectories = new Set(['skills', ...[...skillFiles].map(file => path.posix.dirname(file))]);
+const cuaDirectories = new Set(['cua-driver', 'cua-driver/skills', 'cua-driver/skills/cua-driver']);
+const cuaFiles = new Set(['cua-driver/cua-driver.exe', 'cua-driver/cua-driver-uia.exe', 'cua-driver/LICENSE', 'cua-driver/VERSION',
+  ...['SKILL', 'README', 'RECORDING', 'BROWSER', 'MACOS', 'LINUX', 'RUNTIME', 'EMBEDDING', 'VISUAL', 'WINDOWS', 'WORKFLOW']
+    .map(name => `cua-driver/skills/cua-driver/${name}.md`)]);
 const developerPath = /(?:[A-Z]:(?:\\+|\/+)(?:Gemini Code|OneCode|chat-on-steroids)(?:\\+|\/+)|[A-Z]:(?:\\+|\/+)Users(?:\\+|\/+)(?!(?:you|example|Public|Default)(?:\\+|\/+))[^\\/\r\n"'<>]+(?:\\+|\/+))/i;
 function inspectText(bytes, label) {
   if (developerPath.test(bytes.toString('utf8'))) throw new Error(`Developer-specific path in packaged ${label}`);
@@ -37,7 +41,7 @@ export function assertWindowsPackageIsolation(resources) {
       inspectText(extractFile(archive, file.split('/').join(path.sep)), file); ownedFiles++;
     }
   }
-  const allowed = new Set(['app.asar', 'app.asar.unpacked', 'app-update.yml', 'extension', 'node', 'pets', 'rg', 'tunnel', 'skills', 'updater',
+  const allowed = new Set(['app.asar', 'app.asar.unpacked', 'app-update.yml', 'extension', 'node', 'pets', 'rg', 'tunnel', 'skills', 'updater', 'cua-driver',
     'LICENSE', 'LICENSE.electron.txt', 'LICENSES.chromium.html', 'THIRD-PARTY-NOTICES.txt', 'WINDOWS-SETUP.md', 'runtime-icon.png', 'runtime-icon.ico']);
   for (const name of readdirSync(resources)) if (!allowed.has(name) && !/^THIRD-PARTY-NOTICES-sharp-win32-(?:x64|arm64)\.md$/.test(name))
     throw new Error(`Unapproved resource input: ${name}`);
@@ -56,6 +60,9 @@ export function assertWindowsPackageIsolation(resources) {
       if ((label === 'skills' || label.startsWith('skills/')) && !(stat.isDirectory()
         ? skillDirectories.has(label)
         : skillFiles.has(label))) throw new Error(`Unapproved skill resource input: ${label}`);
+      if ((label === 'cua-driver' || label.startsWith('cua-driver/')) && !(stat.isDirectory()
+        ? cuaDirectories.has(label)
+        : cuaFiles.has(label))) throw new Error(`Unapproved CUA Driver resource input: ${label}`);
       if (label.startsWith('updater/') && (stat.isDirectory() || !['updater/windows-update-helper.cjs', 'updater/hotfix-contract.cjs', 'updater/runtime.json', 'updater/legacy-relaunch.ps1', 'updater/app-update.yml'].includes(label)))
         throw new Error(`Unapproved updater resource input: ${label}`);
       if (label === 'updater/runtime.json') hotfixContract.runtime(JSON.parse(readFileSync(file, 'utf8')));
