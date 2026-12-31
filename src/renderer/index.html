@@ -248,7 +248,7 @@
               <header class="settings-section-head"><div><h2>Agent Client Protocol (ACP)</h2><p>Use OneCode as a coding agent in a compatible IDE.</p></div></header>
               <div class="settings-surface pane appearance-settings-card">
                 <label class="setting"><span class="setting-text"><b>Enable ACP <small class="beta-badge">Preview</small></b><em>Requires Local control API, Allow actions and session recording. Only use a trusted local IDE. The adapter uses a dedicated ACP credential restricted to ACP routes; this is not OS process isolation.</em></span><input id="acpEnabled" type="checkbox" disabled /></label>
-                <label class="setting"><span class="setting-text"><b>Provider for IDE configuration</b><em>New IDE sessions use this provider when you launch with the copied configuration.</em></span><select id="acpProvider"><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option><option value="openrouter">OpenRouter</option><option value="ollama">Ollama</option></select></label>
+                <label class="setting"><span class="setting-text"><b>Provider for IDE configuration</b><em>New IDE sessions use this provider when you launch with the copied configuration.</em></span><select id="acpProvider"><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option><option value="openrouter">OpenRouter</option><option value="ollama">Ollama</option><option value="strata">Strata</option></select></label>
                 <label class="setting"><span class="setting-text"><b>IDE pairing</b><em>Select a pairing when you export its configuration. Each pairing has its own sessions and can be revoked independently.</em></span><select id="acpClient" disabled><option value="">Shared local client</option></select></label>
                 <div class="setting"><label class="setting-text" for="acpClientName"><b>Pair an IDE</b><em>Use a name you can recognize, such as OpenIDEA.</em></label><div class="remote-link-row"><input id="acpClientName" type="text" maxlength="80" disabled /><button class="btn" id="acpPairClient" type="button" disabled>Pair</button><button class="btn" id="acpRevokeClient" type="button" disabled>Revoke selected pairing</button></div></div>
                 <div class="setting"><span class="setting-text"><b>ACP configuration</b><em>Copy or open the generated acp.json for a custom agent, or reveal its location. Uses the bundled Node runtime and the folder open in your IDE. Keep OneCode running. No API key is included.</em></span><div class="remote-link-row"><button class="btn btn-solid" id="acpCopyConfig" type="button" disabled>Copy acp.json</button><button class="btn" id="acpOpenConfig" type="button" disabled>Open acp.json</button><button class="btn" id="acpRevealConfig" type="button" disabled>Open file location</button></div></div>
@@ -775,6 +775,10 @@
                     <h3>Local Ollama</h3>
                     <p class="step-lead">Ollama runs on this computer. No provider account, API key or browser connection is required. Configure local models in Settings → Models &amp; providers.</p>
                   </section>
+                  <section id="strataSetup" class="openrouter-setup" hidden>
+                    <h3>Local Strata</h3>
+                    <p class="step-lead">Strata runs on this computer (default 127.0.0.1:8080). No provider account, API key or browser connection is required. Configure Strata in Settings → Models &amp; providers.</p>
+                  </section>
                   <div id="browserExecutablePicker" hidden><button class="btn btn-quiet" id="pickBrowserExecutable" type="button">Locate browser executable…</button><p class="hint" id="browserExecutableHint">For portable browsers or an installation in another folder or drive.</p></div>
                   <section id="browserExtensionStage" class="browser-stage" aria-labelledby="browserExtensionTitle">
                     <div class="browser-stage-copy">
@@ -1252,6 +1256,16 @@
                 <label class="setting"><span class="setting-text"><b>Maximum context</b><em>Caps the runtime context by each model's advertised limit. Larger windows use more RAM and VRAM.</em></span><select id="ollamaContext"><option value="4096">4K</option><option value="8192">8K</option><option value="16384">16K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option><option value="262144">256K</option></select></label>
                 <div class="setting"><span class="setting-text"><b>Detected local models</b><em id="ollamaStatus" role="status">Enable Ollama to check for installed models.</em></span><button id="ollamaRefresh" class="btn" type="button">Detect models</button></div>
                 <div id="ollamaModelDetails" class="setting" style="display:block" hidden></div>
+              </div>
+            </details>
+            <details class="settings-advanced" id="strataOptions">
+              <summary>Local models · Strata</summary>
+              <div class="settings-surface pane">
+                <label class="setting"><span class="setting-text"><b>Enable Strata</b><em>Connect directly to your local Strata inference server (tools, vision, thinking levels, and compact local context).</em></span><input type="checkbox" id="strataEnabled"></label>
+                <label class="setting"><span class="setting-text"><b>Local server port</b><em>Connect to 127.0.0.1 on this computer (default 8080).</em></span><input id="strataPort" type="number" min="1" max="65535" value="8080"></label>
+                <label class="setting"><span class="setting-text"><b>Maximum context</b><em>Drag to cap runtime context up to 1M tokens (bounded by Strata’s loaded context limit).</em></span><div style="display:flex;align-items:center;gap:10px;min-width:210px"><input id="strataContext" type="range" min="8192" max="1048576" step="8192" value="131072" style="flex:1;accent-color:var(--accent)" /><output id="strataContextValue" for="strataContext" style="min-width:44px;text-align:right;font-variant-numeric:tabular-nums">128K</output></div></label>
+                <div class="setting"><span class="setting-text"><b>Detected Strata model</b><em id="strataStatus" role="status">Enable Strata to detect your running local server.</em></span><button id="strataRefresh" class="btn" type="button">Detect models</button></div>
+                <div id="strataModelDetails" class="setting" style="display:block" hidden></div>
               </div>
             </details>
             <details class="settings-advanced" id="automationApiOptions">

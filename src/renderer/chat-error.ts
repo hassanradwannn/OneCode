@@ -48,6 +48,10 @@ export function chatErrorPresentation(error: ChatError, history: readonly Sessio
     return { title: t('Ollama response did not complete'), message: text, resolved: false, reloaded: false,
       next: t('Your message is saved. Check the local Ollama server for details, then send a follow-up to continue.') };
   }
+  if (provider === 'strata' && error.source === 'app' && error.turnId?.startsWith('api-')) {
+    return { title: t('Strata response did not complete'), message: text, resolved: false, reloaded: false,
+      next: t('Your message is saved. Check the local Strata server for details, then send a follow-up to continue.') };
+  }
   if (error.source === 'app' && error.turnId?.startsWith('or-')) {
     const truncated = text === 'TRUNCATED_COMPLETION' || text.includes('(TRUNCATED_COMPLETION)');
     return {

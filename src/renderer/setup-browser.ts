@@ -119,15 +119,17 @@ export function initBrowserSetup(actions: {
     const browser = state.config.ui.chatBrowser ?? 'chrome';
     const provider = state.config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
     const providerName = chatProviderLabel(provider);
-    const apiOnly = provider === 'openrouter' || provider === 'ollama';
+    const apiOnly = provider === 'openrouter' || provider === 'ollama' || provider === 'strata';
     $('openRouterSetup').hidden = provider !== 'openrouter';
     $('ollamaSetup').hidden = provider !== 'ollama';
+    $('strataSetup').hidden = provider !== 'strata';
     for (const id of ['browserPhases', 'browserPicker', 'browserExtensionTitle', 'browserExecutablePicker'])
       $(id).hidden = apiOnly;
     if (apiOnly) {
       $('browserExtensionStage').hidden = true;
       $('browserLocationStage').hidden = true;
       if (provider === 'ollama') return { ready: state.config.ui.ollama?.enabled === true, choosingLocation: false };
+      if (provider === 'strata') return { ready: state.config.ui.strata?.enabled === true, choosingLocation: false };
       const secure = state.secureStorage?.available ?? true;
       const key = $<HTMLInputElement>('openRouterSetupKey');
       key.disabled = !secure || savingKey;

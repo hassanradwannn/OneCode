@@ -256,6 +256,7 @@ const settingsPatch = z.object({
     defaultChatReasoning: z.enum(REASONING_EFFORTS).optional(),
     chatProvider: z.enum(CHAT_PROVIDERS).optional(),
     ollama: z.object({ enabled: z.boolean(), port: z.number().int().min(1).max(65535), contextTokens: z.number().int().min(4096).max(262144) }).strict().optional(),
+    strata: z.object({ enabled: z.boolean(), port: z.number().int().min(1).max(65535), contextTokens: z.number().int().min(4096).max(1048576) }).strict().optional(),
     chatBrowser: z.enum(CHAT_BROWSERS).optional(),
     browserExecutables: z.object({ chrome: z.string().max(4096).optional(), edge: z.string().max(4096).optional(), brave: z.string().max(4096).optional(), firefox: z.string().max(4096).optional() }).strict().optional(),
     cosBrowserMinimize: z.enum(['taskbar', 'tray']).optional(),
@@ -479,6 +480,7 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       defaultChatReasoning: pick(current.ui.defaultChatReasoning, base.ui.defaultChatReasoning, wanted.ui.defaultChatReasoning),
       chatProvider,
       ollama: JSON.stringify(base.ui.ollama) === JSON.stringify(wanted.ui.ollama) ? current.ui.ollama : wanted.ui.ollama,
+      strata: JSON.stringify(base.ui.strata) === JSON.stringify(wanted.ui.strata) ? current.ui.strata : wanted.ui.strata,
       chatBrowser: pick(current.ui.chatBrowser, base.ui.chatBrowser, wanted.ui.chatBrowser),
       // Only the local file picker owns these paths; a stale settings snapshot cannot erase them.
       browserExecutables: current.ui.browserExecutables,
@@ -852,6 +854,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       if (proposed.ui.chatProvider === 'ollama' && !proposed.ui.ollama?.enabled) {
         proposed.ui = { ...proposed.ui, chatProvider: 'gemini', defaultChatModel: undefined, defaultChatReasoning: undefined, defaultChatModelAffinity: undefined };
       }
+      if (proposed.ui.chatProvider === 'strata' && !proposed.ui.strata?.enabled) {
+        proposed.ui = { ...proposed.ui, chatProvider: 'gemini', defaultChatModel: undefined, defaultChatReasoning: undefined, defaultChatModelAffinity: undefined };
+      }
       if (!config.agentApi.enabled && proposed.agentApi.enabled && !(await isEncryptionAvailable())) {
         throw new Error('Secure operating-system credential storage is required before enabling the OneCode API.');
       }
@@ -935,6 +940,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       const { invalidateOllamaModels, startOllamaModelDiscovery } = await import('./ollama/catalog.js');
       invalidateOllamaModels();
       if (next.ui.ollama?.enabled) void startOllamaModelDiscovery(true);
+    }
+    if (JSON.stringify(before.ui.strata) !== JSON.stringify(next.ui.strata)) {
+      const { invalidateStrataModels, startStrataModelDiscovery } = await import('./strata/catalog.js');
+      invalidateStrataModels();
+      if (next.ui.strata?.enabled) void startStrataModelDiscovery(true);
     }
     if ((before.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER) !== (next.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER)) {
       await setChatModelProvider(next.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
@@ -1662,7 +1672,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return true;
   }, getWindow);
   handle('acp:copyConfig', async payload => {
-    const { provider, clientId } = z.object({ provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']),
+    const { provider, clientId } = z.object({ provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama', 'strata']),
       clientId: z.string().uuid().optional() }).strict().parse(payload);
     const { json } = await saveAcpConfiguration(app.getPath('userData'), provider, clientId);
     await clipboard.writeText(json);
@@ -1670,7 +1680,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   }, getWindow);
   handle('acp:configFile', async payload => {
     const { provider, action, clientId } = z.object({
-      provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama']),
+      provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama', 'strata']),
       clientId: z.string().uuid().optional(),
       action: z.enum(['save', 'open', 'reveal'])
     }).strict().parse(payload);
@@ -1976,6 +1986,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('chatModels:rememberOllama', async payload => {
     const model = z.string().min(1).max(200).parse(payload);
     await (await import('./ollama/catalog.js')).rememberOllamaModel(model);
+    return true;
+  });
+  handle('chatModels:rememberStrata', async payload => {
+    const model = z.string().min(1).max(200).parse(payload);
+    await (await import('./strata/catalog.js')).rememberStrataModel(model);
     return true;
   });
   handle('browser:preferences', async (payload) => requestBrowserPreferences(payload));

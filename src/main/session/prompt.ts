@@ -4,7 +4,7 @@ import { effectiveCapabilities, getConfig } from '../config.js';
 import { currentCoreInstructions, USER_STEP_INSTRUCTIONS } from '../mcp/instructions.js';
 import { withMcpProvider } from '../mcp/provider-context.js';
 import { geminiBindingsEnabled } from '../gemini/bindings.js';
-import { chatProviderForConversation, DEFAULT_CHAT_PROVIDER, type ChatProvider } from '../../shared/chat-provider.js';
+import { chatProviderForConversation, DEFAULT_CHAT_PROVIDER, isLocalApiProvider, type ChatProvider } from '../../shared/chat-provider.js';
 import { getSession } from './store.js';
 import { getSessionProject, projectWorkspace, relatedFolderContext } from '../projects.js';
 import { resolvePath } from '../sandbox.js';
@@ -35,7 +35,7 @@ const promptFolder = (scope: PromptScope) => scope.sessionId ? getSessionProject
   : scope.projectId ? projectWorkspace(scope.projectId) : Promise.resolve(null);
 
 function userStepInstructions(provider: ChatProvider): string {
-  return provider === 'openrouter' || provider === 'ollama'
+  return provider === 'openrouter' || isLocalApiProvider(provider)
     ? 'For a step only the person can do, use ask_user_to_run if exposed. Check their answer with user_request_status before continuing dependent work.'
     : `Current Core connector: ${JSON.stringify(configuredConnectorName('core'))}. ${USER_STEP_INSTRUCTIONS}`;
 }
@@ -78,6 +78,16 @@ function claudeOpeningInstructions(): string {
     ...(effectiveCapabilities(config).read ? ['Live local references: /skills/.catalog.json and /sessions/.catalog.json; read only relevant entries.'] : []),
     'Recurring checks: Core automations; set interval_minutes and message, verify the returned schedule id.',
     ...(config.mcp.instructions.trim() ? ["The user's current standing instructions:", config.mcp.instructions.trim()] : [])
+  ].join('\n\n');
+}
+/** Lean opening context for local models (Strata/Ollama): live roots & pointers only, zero duplication with LOCAL_SYSTEM. */
+function localApiOpeningInstructions(): string {
+  const config = getConfig();
+  return [
+    `Platform: ${process.platform}. Approved roots: ${config.roots.map(root => `/${root.name} (${root.path})`).join(', ') || 'none'}.`,
+    ...(effectiveCapabilities(config).read ? ['Local catalogs (read only when needed): /skills/.catalog.json, /sessions/.catalog.json.'] : []),
+    ...(pluginManager.tools().length ? ['Discover missing integrations with plugins {action:"list",query:"..."}.'] : []),
+    ...(config.mcp.instructions.trim() ? ["User standing instructions:", config.mcp.instructions.trim()] : [])
   ].join('\n\n');
 }
 /** API-only provider; no browser mention, native skill or extension prerequisite. */
@@ -205,16 +215,17 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   const related = effectiveCapabilities(config).read ? await relatedFolderContext(scope.sessionId ? session?.projectId : scope.projectId) : null;
   const provider = chatProviderForConversation(session?.conversationId, scope.chatProvider ?? config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
   const chatgptSkill = provider === 'chatgpt' && config.mcp.useChatgptWebSkill === true;
-  const compact = provider === 'claude' || provider === 'openrouter' || provider === 'ollama' || chatgptSkill || provider === 'gemini' && (geminiBindingsEnabled() || config.mcp.useGeminiWebSkill === true);
+  const localApi = isLocalApiProvider(provider);
+  const compact = provider === 'claude' || provider === 'openrouter' || localApi || chatgptSkill || provider === 'gemini' && (geminiBindingsEnabled() || config.mcp.useGeminiWebSkill === true);
   // Gemini does not need an unselected local catalog in every opening. Explicit
   // selections still resolve through the same scoped library and revision checks.
   const library = compact ? undefined : await listSkillLibrary(scope.autoSkills !== undefined ? { ...skillScope, managedFromCatalog: true } : skillScope);
   const greeting = /^(?:hi|hello|hey|thanks|thank you)[!.?]*$/i.test(authored.trim());
   const core = [provider === 'chatgpt' ? scope.routingInstructions : null,
-    compact ? (provider === 'claude' ? claudeOpeningInstructions() : provider === 'openrouter' || provider === 'ollama' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions(!scope.opening && config.mcp.useGeminiWebSkill === true, greeting)) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
-    ...(compact ? [provider === 'openrouter' || provider === 'ollama' ? null : FIRST_TURN_TOOLS, WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record && !greeting ? userStepInstructions(provider) : null] : []), related,
+    compact ? (provider === 'claude' ? claudeOpeningInstructions() : localApi ? localApiOpeningInstructions() : provider === 'openrouter' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions(!scope.opening && config.mcp.useGeminiWebSkill === true, greeting)) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
+    ...(compact ? [provider === 'openrouter' || localApi ? null : FIRST_TURN_TOOLS, localApi ? null : WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record && !greeting && !localApi ? userStepInstructions(provider) : null] : []), related,
     provider !== 'chatgpt' ? scope.routingInstructions : null].filter(Boolean).join('\n\n');
-  const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills, provider === 'ollama');
+  const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills, localApi);
   fitSessionPrompt(text, core, null, budget, [], scope.workingDirectory, compact); // Only Core/task overflow is mandatory.
   const agents = await projectInstructions(scope);
   if ((await promptFolder(scope))?.real !== folder?.real) throw new Error('The selected project changed during Skill preparation');
@@ -226,17 +237,27 @@ export async function prepareSkillFollowup(text: string, authored: string, budge
   const folder = await promptFolder(scope);
   const session = scope.sessionId ? await getSession(scope.sessionId) : null;
   const provider = chatProviderForConversation(session?.conversationId, scope.chatProvider ?? getConfig().ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
-  const skills = await selectedSkillInstructions(authored, { projectPath: folder?.real ?? null }, undefined, scope.autoSkills, provider === 'ollama');
+  const localApi = isLocalApiProvider(provider);
+  const skills = await selectedSkillInstructions(authored, { projectPath: folder?.real ?? null }, undefined, scope.autoSkills, localApi);
   if ((await promptFolder(scope))?.real !== folder?.real) throw new Error('The selected project changed during Skill preparation');
   const related = effectiveCapabilities(getConfig()).read ? await relatedFolderContext(scope.sessionId ? session?.projectId : scope.projectId) : null;
-  const compactSkill = provider === 'chatgpt' && getConfig().mcp.useChatgptWebSkill === true || provider === 'claude' || provider === 'openrouter' || provider === 'ollama';
+  // Local API models keep LOCAL_SYSTEM on every turn; never bloat follow-up user
+  // messages with repeated boilerplate when no new skill or routing context applies.
+  if (localApi) {
+    const localExtra = [
+      ...(scope.routingInstructions ? [scope.routingInstructions] : []),
+      ...(related ? [related] : [])
+    ].join('\n\n');
+    return skills.length || localExtra ? fitSessionPrompt(text, localExtra, null, budget, skills) : text;
+  }
+  const compactSkill = provider === 'chatgpt' && getConfig().mcp.useChatgptWebSkill === true || provider === 'claude' || provider === 'openrouter';
   const discovery = [
     ...(scope.routingInstructions ? [scope.routingInstructions] : []),
-    ...(provider === 'openrouter' || provider === 'ollama' ? [] : [TOOL_USE_GUIDANCE]),
+    ...(provider === 'openrouter' ? [] : [TOOL_USE_GUIDANCE]),
     ...(related ? [related] : []),
     WORKSPACE_OUTPUT_INSTRUCTIONS,
     ...(getConfig().sessions.record ? [userStepInstructions(provider)] : []),
-    ...((provider === 'gemini' || provider === 'claude' || provider === 'openrouter' || provider === 'ollama') && effectiveCapabilities(getConfig()).create ? [ARTIFACT_FLOW_REMINDER] : []),
+    ...((provider === 'gemini' || provider === 'claude' || provider === 'openrouter') && effectiveCapabilities(getConfig()).create ? [ARTIFACT_FLOW_REMINDER] : []),
     ...(effectiveCapabilities(getConfig()).read ? compactSkill
       ? [`${provider === 'chatgpt' ? 'Use the installed onecode-chatgpt skill. ' : ''}Live references: /skills/.catalog.json and /sessions/.catalog.json; read only relevant entries.`]
       : [SKILL_DISCOVERY_INSTRUCTIONS, SESSION_HISTORY_INSTRUCTIONS] : []),

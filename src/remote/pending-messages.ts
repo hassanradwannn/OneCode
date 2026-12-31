@@ -42,7 +42,7 @@ export function pendingMessageStatus(row: OptimisticMessage): string {
   if (receipt.delivery === 'sent') return 'Sent ✓';
   if (receipt.delivery === 'not_sent') return receipt.error || 'Not sent';
   if (receipt.state === 'browser') {
-    if (receipt.provider === 'ollama') return receipt.error || 'Model loading…';
+    if (receipt.provider === 'ollama' || receipt.provider === 'strata') return receipt.error || 'Model loading…';
     if (receipt.provider === 'openrouter') return receipt.error || 'Waiting for OpenRouter…';
     if (receipt.provider === 'gemini' && receipt.providerStartedAt !== undefined) return 'Gemini is thinking…';
     if (receipt.delivery === 'unconfirmed') return receipt.error || 'Awaiting provider confirmation…';

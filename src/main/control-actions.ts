@@ -242,7 +242,7 @@ async function cancel(id: string, rawBody: unknown, acp = false, clientId?: stri
       throw new RequestError(409, 'acp_session_changed');
     requireAcpEnabled();
     if (row.state === 'browser' && deliveryProof(row) === 'unconfirmed' &&
-        (owner.provider === 'ollama' || owner.provider === 'openrouter') && cancelAcpApiInput(id, owner.id))
+        (owner.provider === 'ollama' || owner.provider === 'strata' || owner.provider === 'openrouter') && cancelAcpApiInput(id, owner.id))
       return { status: 202, body: { input: projectInput(row), cancelled: false, stopping: true } };
   }
 

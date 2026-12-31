@@ -44,6 +44,7 @@ export const remoteActionSchema = z.discriminatedUnion('action', [send,
   z.object({ action: z.literal('refreshModels'), id: z.string().uuid(), provider: z.enum(CHAT_PROVIDERS),
     model: z.string().min(1).max(200).regex(/^[^\u0000-\u001f\u007f]+$/).optional() }).strict(),
   z.object({ action: z.literal('rememberOllamaModel'), id: z.string().uuid(), model: z.string().min(1).max(200) }).strict(),
+  z.object({ action: z.literal('rememberStrataModel'), id: z.string().uuid(), model: z.string().min(1).max(200) }).strict(),
   z.object({ action: z.literal('preferences'), id: z.string().uuid(), expectedRevision: z.string().regex(/^[0-9a-f]{64}$/), changes: z.unknown() }).strict()
 ]);
 export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Promise<unknown> {
@@ -64,6 +65,10 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
     await (await import('../ollama/catalog.js')).rememberOllamaModel(body.model);
     return { remembered: true };
   }
+  if (body.action === 'rememberStrataModel') {
+    await (await import('../strata/catalog.js')).rememberStrataModel(body.model);
+    return { remembered: true };
+  }
   if (body.action === 'refreshModels') return body.model === undefined ? startChatModelDiscovery(true, body.provider)
     : startChatModelDiscovery(true, body.provider, body.model);
   if (body.action === 'cancel') return { cancelled: await cancelDesktopInput(body.inputId) };
@@ -73,7 +78,7 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   }
   const session = body.sessionId ? await getSession(body.sessionId) : null;
   if (body.sessionId && !session?.conversationId) throw new Error('This task has no attached provider chat.');
-  if (body.action === 'selectChat') return session?.conversationId && ['openrouter', 'ollama'].includes(chatProviderForConversation(session.conversationId))
+  if (body.action === 'selectChat') return session?.conversationId && ['openrouter', 'ollama', 'strata'].includes(chatProviderForConversation(session.conversationId))
     ? { ready: true, sessionId: body.sessionId, conversationId: session.conversationId }
     : ensureSelectedChatReady(body.sessionId);
   if (body.action === 'rename') { await renameSession(body.sessionId, body.title, 'manual', undefined, body.expectedTitle); return { title: body.title }; }

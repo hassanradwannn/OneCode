@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.5': {
+    lead: () => 'Dedicated local Strata provider plus deep local-model context and overnight compaction optimizations.',
+    highlights: [
+      { icon: 'i-gear', title: () => 'Connect directly to local Strata', text: () => 'Enable Strata in Settings → Models & providers (default 127.0.0.1:8080, 8K–1M context slider) with live tool calling, vision, thinking levels (Off/Low/Medium/High), and single-slot FIFO queuing.' },
+      { icon: 'i-file-text', title: () => 'Keep local context lean and sharp', text: () => 'Local Strata and Ollama chats use a concise system prompt, compacted tool schemas, zero follow-up boilerplate, head+tail tool output excerpts, and active-turn-only reasoning retention.' },
+      { icon: 'i-retry', title: () => 'Reliable overnight compaction', text: () => 'Stale verbose tool outputs are micro-compacted before full LLM summarization, huge opening prompts never trigger CONTEXT_PINNED_TOO_LARGE, and compaction summaries run fast with thinking disabled.' }
+    ]
+  },
   '1.8.4': {
     lead: () => 'Thinking level choices (Low, Medium, High) for Gemini Neon and Helium models.',
     highlights: [

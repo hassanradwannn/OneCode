@@ -294,7 +294,7 @@ export function liveSurfaceToolNames(id: SurfaceId, provider?: ChatProvider): st
   // Use the endpoint's real exposure projection, not the pre-connection preview
   // catalog. New tools such as save_handoff must enter approval policy with
   // exactly the same enabled declarations that the provider receives.
-  const owner = provider === 'ollama' ? undefined : provider ? endpoint?.providers[provider] : endpoint;
+  const owner = provider === 'ollama' || provider === 'strata' ? undefined : provider ? endpoint?.providers[provider] : endpoint;
   owner?.publication?.(id, (_name, _version, _instructions, tools) => names.push(...tools.map(tool => tool.name)));
   return [...new Set(names)];
 }

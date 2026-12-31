@@ -9,7 +9,7 @@ const invalid = message => new RpcError(-32602, message);
 const failed = message => new RpcError(-32603, message);
 const providers = new Map([
   ['chatgpt', 'ChatGPT'], ['gemini', 'Gemini'], ['claude', 'Claude'],
-  ['openrouter', 'OpenRouter'], ['ollama', 'Ollama']
+  ['openrouter', 'OpenRouter'], ['ollama', 'Ollama'], ['strata', 'Strata']
 ]);
 const commands = [
   { name: 'provider', description: 'Show providers or select one before the first prompt', input: { hint: '[provider ID]' } },
@@ -44,7 +44,7 @@ function configOptions(session) {
   const catalogs = session.ideCatalog && !session.runtimeId ? session.ideCatalog : new Map([[session.provider, catalog]]);
   const choices = [...catalogs].flatMap(([id, list]) => {
     const label = providers.get(id);
-    return [{ value: currentModel(id), name: id === 'ollama' ? 'Select an Ollama model' : label + ' default' },
+    return [{ value: currentModel(id), name: id === 'ollama' ? 'Select an Ollama model' : id === 'strata' ? 'Select a Strata model' : label + ' default' },
       ...list.models.map(m => ({ value: modelValue(session, id, m.id), name: session.ideCatalog ? label + ' · ' + m.name : m.name }))];
   });
   options.push({ id: optionId(session, 'model'), name: 'Model', type: 'select', category: 'model',

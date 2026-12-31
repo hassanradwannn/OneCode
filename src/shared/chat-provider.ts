@@ -60,6 +60,21 @@ export const CHAT_PROVIDER_DEFINITIONS = {
       receipt: 'native-question' as const
     }
   },
+  strata: {
+    transport: 'api',
+    label: 'Strata',
+    homeUrl: '',
+    conversationPrefix: '',
+    conversationId: /^strata:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i,
+    capabilities: {
+      maxMessageChars: 96_000,
+      nativeProjects: false,
+      nativePluginRefresh: false,
+      generatedImageExport: false,
+      handoff: 'markdown-tool' as const,
+      receipt: 'native-question' as const
+    }
+  },
   openrouter: {
     transport: 'api',
     label: 'OpenRouter',
@@ -87,6 +102,12 @@ export const BROWSER_CHAT_PROVIDERS = ['gemini', 'chatgpt', 'claude'] as const;
 export type BrowserChatProvider = typeof BROWSER_CHAT_PROVIDERS[number];
 export function isBrowserChatProvider(provider: ChatProvider): provider is BrowserChatProvider {
   return providerDefinition(provider).transport === 'browser';
+}
+export function isLocalApiProvider(provider: ChatProvider): provider is 'ollama' | 'strata' {
+  return provider === 'ollama' || provider === 'strata';
+}
+export function isApiChatProvider(provider: ChatProvider): boolean {
+  return providerDefinition(provider).transport === 'api';
 }
 export const DEFAULT_CHAT_PROVIDER: ChatProvider = 'gemini';
 
@@ -137,7 +158,8 @@ export function chatProviderConnectionsUrl(provider: ChatProvider): string {
     chatgpt: 'https://chatgpt.com/plugins',
     claude: 'https://claude.ai/customize/connectors',
     openrouter: 'https://openrouter.ai/settings/keys',
-    ollama: ''
+    ollama: '',
+    strata: ''
   }[provider];
 }
 

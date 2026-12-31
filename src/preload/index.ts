@@ -414,6 +414,7 @@ const api = {
   generateFinishGoal: (id: string, expectedTurnId: string) => call<string>('sessions:generateFinishGoal', { id, expectedTurnId }),
   getChatModels: (provider?: import('../shared/chat-provider.js').ChatProvider) => call<ChatModelCatalog>('chatModels:get', provider),
   rememberOllamaModel: (model: string) => call<boolean>('chatModels:rememberOllama', model),
+  rememberStrataModel: (model: string) => call<boolean>('chatModels:rememberStrata', model),
   browserPreferences: (patch: Partial<BrowserPreferences> = {}) => call<BrowserPreferences>('browser:preferences', patch),
   companionDiagnostics: () => call<CompanionDiagnostics | null>('bridge:diagnostics'),
   requestChatModels: (provider?: import('../shared/chat-provider.js').ChatProvider, model?: string) =>

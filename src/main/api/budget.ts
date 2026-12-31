@@ -13,18 +13,27 @@ export function apiTextProjection(message: ApiMessage): ApiMessage {
 
 export function apiMessageTokens(messages: ApiMessage[]): number {
   let mediaTokens = 0;
-  for (const message of messages) {
-    if (message.role !== 'user' || typeof message.content === 'string') continue;
+  let lastUser = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]!.role === 'user') { lastUser = i; break; }
+  }
+  const projected = messages.map((message, index) => {
+    if (message.role === 'assistant' && index < lastUser && message.reasoning_details) {
+      const { reasoning_details: _dropped, ...rest } = message;
+      return rest;
+    }
+    if (message.role !== 'user' || typeof message.content === 'string') return message;
     for (const part of message.content) {
       if (part.type !== 'text') mediaTokens += part.type === 'image_url' ? 1024 : 2048;
     }
-  }
-  return estimateTokens(JSON.stringify(messages.map(apiTextProjection))) + mediaTokens;
+    return apiTextProjection(message);
+  });
+  return estimateTokens(JSON.stringify(projected)) + mediaTokens;
 }
 
-/** Reserve room for local tokenizer variance and model templates. */
+/** Reserve room for local tokenizer variance and model templates without over-penalizing JSON syntax. */
 export function apiContextInputCost(model: ApiModel, raw: number): number {
-  return model.localContext ? Math.ceil(raw * 1.25) + 1024 : raw;
+  return model.localContext ? Math.ceil(raw * 1.12) + 512 : raw;
 }
 
 /** Respect the selected model and the remaining context, rather than a fixed 16K ceiling. */

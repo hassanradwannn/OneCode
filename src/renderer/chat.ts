@@ -6631,7 +6631,7 @@ function apiPendingInputStatus(entry: InputEntry): string | null {
   if (!activity && entry.steerTurnId && controlledUnfinishedTurnId === entry.steerTurnId) return t('Waiting for the current step to finish');
   if (activity?.phase === 'catalog') return t('Loading model information…');
   if (activity?.phase === 'requesting') {
-    if (entry.chatProvider === 'ollama') return 'Model loading…';
+    if (entry.chatProvider === 'ollama' || entry.chatProvider === 'strata') return 'Model loading…';
     const free = activity.freeRequests;
     return t('Waiting for provider acceptance…') +
       (free ? t(' {0} free requests left ({1} of {2} used)', [String(free.remaining), String(free.used), String(free.limit)]) : '');

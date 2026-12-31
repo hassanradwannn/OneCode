@@ -309,7 +309,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     if (modelEdited || !catalog) return;
     const observed = currentDetail?.selection;
     const saved = !selected && actualProvider === bootstrap?.preferences.chatProvider ? bootstrap.preferences : null;
-    const preferredLocal = !selected && actualProvider === 'ollama' ? catalog.models.preferredModel : undefined;
+    const preferredLocal = !selected && (actualProvider === 'ollama' || actualProvider === 'strata') ? catalog.models.preferredModel : undefined;
     const nextModel = observed?.model ?? preferredLocal ?? saved?.defaultChatModel ?? '';
     const affinity = saved?.defaultChatModelAffinity;
     setModel(nextModel); setEffort(observed?.reasoningEffort ?? (preferredLocal ? '' : saved?.defaultChatReasoning ?? ''));
@@ -329,7 +329,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   }, [nextNoticeExpiry]);
   const delivering = visiblePending.find(row => row.receipt && inputDeliveryInProgress(row.receipt) && !queuedFollowups.includes(row.receipt));
   const verifyModelSurface = actualProvider === 'chatgpt' && !!model && !!modelSurface && currentModel?.nativeSurface !== modelSurface;
-  const modelProblem = verifyModelSurface ? '' : actualProvider === 'ollama' && !model ? 'Choose a detected local model.' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
+  const modelProblem = verifyModelSurface ? '' : (actualProvider === 'ollama' || actualProvider === 'strata') && !model ? 'Choose a detected local model.' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
     : effort && currentModel?.effortsObserved !== false && !currentModel?.efforts.includes(effort as ReasoningEffort) ? 'Choose a supported thinking effort.' : '';
   const send = async (event: FormEvent) => {
     event.preventDefault();
@@ -554,8 +554,8 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
               const observed = resolveChatModel(catalog?.models.models ?? [], nextModel);
               setModelSurface(observed?.nativeSurface ?? (nextModel === model ? modelSurface : undefined));
               setModel(nextModel); setEffort(nextEffort); setModelEdited(true);
-              if (actualProvider === 'ollama' && observed && nextModel !== model)
-                void mutate({ action: 'rememberOllamaModel', model: nextModel }).catch(error => setError((error as Error).message));
+              if ((actualProvider === 'ollama' || actualProvider === 'strata') && observed && nextModel !== model)
+                void mutate({ action: actualProvider === 'strata' ? 'rememberStrataModel' : 'rememberOllamaModel', model: nextModel }).catch(error => setError((error as Error).message));
             }} refresh={async () => { await mutate({ action: 'refreshModels', provider: actualProvider }); await refreshBootstrap(); }}
               requestEfforts={async model => { await mutate({ action: 'refreshModels', provider: actualProvider, model }); await refreshBootstrap(); }} loadingEfforts={catalog?.models.state === 'pending'} />
             {verifyModelSurface && <small role="status">This previously observed choice will be checked in the browser.</small>}

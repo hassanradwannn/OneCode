@@ -10,7 +10,7 @@ import { registerCodeMode } from "../mcp/code-mode-tool.js";
 import { emptyEvidence, type CallContext } from "../mcp/call-context.js";
 import { withManagedSkills } from "../skill-access.js";
 import { apiInputOwner } from "./providers.js";
-import type { ChatProvider } from "../../shared/chat-provider.js";
+import { isLocalApiProvider, type ChatProvider } from "../../shared/chat-provider.js";
 import type { ApiTool } from "./types.js";
 import type { OutputPublication } from '../codex/unified-exec.js';
 import type { ApiWebObserver } from './web-preview.js';
@@ -32,27 +32,73 @@ export async function currentApiTurn(turn: OwnedTurn): Promise<boolean> {
   return !turn.signal.aborted && latest?.messageId === turn.messageId && latest.inputId === turn.inputId;
 }
 
+function compactText(value: unknown, limit: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= limit) return cleaned;
+  const sentence = cleaned.slice(0, limit);
+  const dot = sentence.lastIndexOf('. ');
+  if (dot >= Math.floor(limit * 0.55)) return sentence.slice(0, dot + 1);
+  return sentence.slice(0, limit - 1).trimEnd() + '…';
+}
+
+function compactSchemaNode(node: unknown, depth = 0): unknown {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(item => compactSchemaNode(item, depth + 1));
+  const src = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(src)) {
+    if (key === 'title' || key === '$schema') continue;
+    if (key === 'description') {
+      const short = compactText(value, depth === 0 ? 180 : 120);
+      if (short) out[key] = short;
+      continue;
+    }
+    out[key] = compactSchemaNode(value, depth + 1);
+  }
+  return out;
+}
+
+/** Trim verbose multi-paragraph prose from tool schemas for local 32K models while
+ * keeping every tool name, parameter, type, enum, and required field intact. */
+export function compactLocalToolDeclaration(tool: ApiTool): ApiTool {
+  const description = tool.function.name === 'exec'
+    ? 'Run short isolated JS composing tools via await tools.<name>(args) and emitting output with text(v)/image(v). Inspect ALL_TOOLS for schemas. Fresh runtime, no Node/fs/net.'
+    : compactText(tool.function.description, 240) ?? tool.function.description;
+  return {
+    type: 'function',
+    function: {
+      name: tool.function.name,
+      description,
+      parameters: compactSchemaNode(tool.function.parameters) as object
+    }
+  };
+}
+
 export function apiTools(turn: OwnedTurn, observeWeb?: ApiWebObserver) {
   const provider = turn.provider ?? 'openrouter';
+  const local = isLocalApiProvider(provider);
   const current = () => currentApiTurn(turn);
   const registry = () => withMcpProvider(provider, () => {
     const config = getConfig();
     const ctx: ToolContext = withManagedSkills({ roots: config.roots, caps: effectiveCapabilities(config),
       readOnly: config.readOnly, sessionTools: config.sessions.record, agentTools: config.multiAgent.enabled,
       privacyScreenshots: config.ui.privacyScreenshots });
-    const local = createRegistrar(null, ctx, "core");
-    registerCoreTools(local);
-    registerDesktopTools(local);
-    registerCodeMode(local, (name, args, parent) => registry().invokeNested(name, args, parent),
+    const reg = createRegistrar(null, ctx, "core");
+    registerCoreTools(reg);
+    registerDesktopTools(reg);
+    registerCodeMode(reg, (name, args, parent) => registry().invokeNested(name, args, parent),
       { windowsDesktop: process.platform === 'win32', surface: 'core' });
-    return local;
+    return reg;
   });
   return {
     // Rebuild on every API request and every call: newly approved roots/tools are live immediately.
     get declarations(): ApiTool[] {
-      return registry().descriptions().filter(item => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(item.name))
-        .map(item => ({ type: "function", function: { name: item.name,
+      const list = registry().descriptions().filter(item => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(item.name))
+        .map(item => ({ type: "function" as const, function: { name: item.name,
           description: item.description, parameters: item.inputSchema } }));
+      return local ? list.map(compactLocalToolDeclaration) : list;
     },
     async invoke(name: string, args: unknown, publication?: OutputPublication) {
       const receipt = publication ?? { completedAt: null, failed: false };

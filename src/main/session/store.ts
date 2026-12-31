@@ -3669,7 +3669,7 @@ export async function clearSessionName(id: string): Promise<void> {
 
 function validSessionModel(model: unknown, conversationId: string): model is string {
   const provider = chatProviderForConversation(conversationId);
-  return provider === 'claude' || provider === 'openrouter' || provider === 'ollama'
+  return provider === 'claude' || provider === 'openrouter' || provider === 'ollama' || provider === 'strata'
     ? isNativeModelId(model, provider)
     : typeof model === 'string' && /^[a-zA-Z0-9 ._-]{1,80}$/.test(model);
 }
@@ -3698,7 +3698,7 @@ export async function observeSessionModel(
 /** Recover older API selections from the latest accepted authored input. */
 function restoreApiModelSelection(summary: SessionSummary, events: Iterable<CanonicalEvent>): boolean {
   const conversationId = summary.conversationId;
-  if (!conversationId || !['openrouter', 'ollama'].includes(chatProviderForConversation(conversationId)) ||
+  if (!conversationId || !['openrouter', 'ollama', 'strata'].includes(chatProviderForConversation(conversationId)) ||
       summary.selectedModel?.conversationId === conversationId) return false;
   let latest: Extract<SessionEvent, { kind: 'user_message' }> | undefined;
   for (const event of events) {

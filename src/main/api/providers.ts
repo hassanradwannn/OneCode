@@ -9,6 +9,9 @@ import { getConfig } from '../config.js';
 import { DEFAULT_OLLAMA } from '../../shared/ollama.js';
 import { OllamaClient } from '../ollama/client.js';
 import { cachedOllamaModel } from '../ollama/catalog.js';
+import { DEFAULT_STRATA } from '../../shared/strata.js';
+import { StrataClient } from '../strata/client.js';
+import { cachedStrataModel } from '../strata/catalog.js';
 export type { OpenRouterFreeRequests };
 
 export interface ApiProvider {
@@ -93,6 +96,26 @@ export function apiProvider(provider: ChatProvider): ApiProvider | null {
         '. When asked for your model name, use that ID verbatim, including its tag. Use only the OneCode tools declared for this request. ' +
         'If a desktop Skill describes a CLI you cannot call, use the available desktop tools for the same UI steps. ' +
         'Never claim Internet access or tool results that were not actually obtained.'
+    };
+  }
+  if (provider === 'strata') {
+    const settings = { ...DEFAULT_STRATA, ...getConfig().ui.strata };
+    const client = new StrataClient(settings);
+    return {
+      id: provider,
+      // No fabricated default model; admission requires a detected explicit Strata model.
+      defaultModel: { id: '', name: '', contextLength: settings.contextTokens, maxCompletionTokens: 32_768,
+        supportsTools: false, inputModalities: ['text'], supportedParameters: [], pricing: { prompt: '0', completion: '0' }, localContext: true },
+      cachedModel: cachedStrataModel,
+      models: signal => client.models(signal),
+      complete: input => {
+        const current = { ...DEFAULT_STRATA, ...getConfig().ui.strata };
+        if (!current.enabled) throw new ApiError('STRATA_DISABLED');
+        if (current.port !== settings.port || current.contextTokens !== settings.contextTokens) throw new ApiError('MODEL_CATALOG_CHANGED');
+        return client.complete(input);
+      },
+      modelInstruction: model => 'Model: local Strata ' + JSON.stringify(model) +
+        '. Use only declared tools; never claim unverified tool results or external network access.'
     };
   }
   if (provider !== 'openrouter') return null;

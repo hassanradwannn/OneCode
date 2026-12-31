@@ -206,7 +206,7 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
     const cancelledBeforeInsertion = owner && acpCancelledBeforeInsertion(row);
     const empty = { input, turnId: null, canStop: false, endOrigin: null, events: [], nextFrom: from,
       canCancel: row.state === "queued" || row.state === "browser" &&
-        (deliveryProof(row) === "pending" || owner?.provider === "ollama" || owner?.provider === "openrouter"),
+        (deliveryProof(row) === "pending" || owner?.provider === "ollama" || owner?.provider === "strata" || owner?.provider === "openrouter"),
       cancelledBeforeInsertion: Boolean(cancelledBeforeInsertion),
       reusableAfterCancel: Boolean(cancelledBeforeInsertion && (owner.previousInputId || row.conversationId)) };
     const sessionId = row.deliveredSessionId ?? row.sessionId;
@@ -231,7 +231,7 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
     let diffBudget = 96 * 1024;
     const events = [];
     const provider = chatProviderForStoredConversation(after.conversationId);
-    const api = provider === "openrouter" || provider === "ollama";
+    const api = provider === "openrouter" || provider === "ollama" || provider === "strata";
     for (const e of page.events.filter(e => e.turnId === turnId && positionOf(e) >= turn.origin)) {
       const projected = projectReadableEvent(e);
       if (e.kind === "assistant_message" && !projected.unreadable) {

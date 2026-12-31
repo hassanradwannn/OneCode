@@ -3,8 +3,9 @@ import { displayBuildVersion } from '../shared/release-version.js';
 import { PRODUCT_LABEL } from '../shared/build-channel.js';
 document.title = PRODUCT_LABEL;
 document.querySelector('.sidebar-brand strong')?.replaceChildren(PRODUCT_LABEL);
-import { initProviderCopy, initProviderSettings, setOllamaPickerAvailability } from './provider-settings.js';
+import { initProviderCopy, initProviderSettings, setOllamaPickerAvailability, setStrataPickerAvailability } from './provider-settings.js';
 import { DEFAULT_OLLAMA } from '../shared/ollama.js';
+import { DEFAULT_STRATA } from '../shared/strata.js';
 import { initRemoteSettings } from './remote-settings.js';
 import { providerCopy } from '../shared/provider-copy.js';
 import { initBrowserSetup } from './setup-browser.js';
@@ -775,8 +776,12 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; appearance?:
   const ollama = { enabled: $<HTMLInputElement>('ollamaEnabled').checked,
     port: Number($<HTMLInputElement>('ollamaPort').value), contextTokens: Number($<HTMLSelectElement>('ollamaContext').value) };
   if (!Number.isInteger(ollama.port) || ollama.port < 1 || ollama.port > 65535) { toast('Enter a valid local Ollama port.'); return Promise.resolve(); }
+  const strata = { enabled: $<HTMLInputElement>('strataEnabled').checked,
+    port: Number($<HTMLInputElement>('strataPort').value), contextTokens: Number($<HTMLInputElement>('strataContext').value) };
+  if (!Number.isInteger(strata.port) || strata.port < 1 || strata.port > 65535) { toast('Enter a valid local Strata port.'); return Promise.resolve(); }
   const requestedProvider = $<HTMLSelectElement>('chatProvider').value as ChatProvider;
-  const chatProvider = requestedProvider === 'ollama' && !ollama.enabled ? DEFAULT_CHAT_PROVIDER : requestedProvider;
+  const chatProvider = (requestedProvider === 'ollama' && !ollama.enabled) || (requestedProvider === 'strata' && !strata.enabled)
+    ? DEFAULT_CHAT_PROVIDER : requestedProvider;
   const defaultChatModel = $<HTMLSelectElement>('defaultChatModel').value || undefined;
   const chatPatch = chatSettingsPatch(previous, chatProvider);
   const selectedBridgePort = $<HTMLSelectElement>('browserBridgePort').value;
@@ -801,6 +806,7 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; appearance?:
       defaultChatReasoning: ($<HTMLSelectElement>('defaultChatReasoning').value || undefined) as Config['ui']['defaultChatReasoning'],
       chatProvider,
       ollama,
+      strata,
       chatBrowser: $<HTMLSelectElement>('chatBrowser').value as ChatBrowser,
       cosBrowserMinimize: $<HTMLSelectElement>('cosBrowserMinimize').value === 'tray' ? 'tray' : 'taskbar',
       finishTool: $<HTMLInputElement>('finishTool').checked,
@@ -986,6 +992,7 @@ function missingStep(
     return { step: 'folder', text: t("Choose a folder to share — step {0}.", [setupStepNumber('folder')]) };
   }
   if (config.ui.chatProvider === 'ollama') return config.ui.ollama?.enabled ? null : { step: 'browser', text: 'Enable local Ollama in Models & providers.' };
+  if (config.ui.chatProvider === 'strata') return config.ui.strata?.enabled ? null : { step: 'browser', text: 'Enable local Strata in Models & providers.' };
   if ((config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER) === 'openrouter') {
     if (next.secureStorage?.available === false) return { step: 'browser', text: next.secureStorage.detail || t('Secure credential storage is unavailable.') };
     return next.hasGoalKey ? null : { step: 'browser', text: t('Add an OpenRouter API key.') };
@@ -1852,6 +1859,15 @@ function apply(next: AppState): void {
   applyValue($<HTMLSelectElement>('ollamaContext'), String(ollama.contextTokens), String(previousOllama.contextTokens));
   $<HTMLButtonElement>('ollamaRefresh').disabled = !ollama.enabled;
   if (!ollama.enabled) paintOllamaCatalog(null);
+  const strata = { ...DEFAULT_STRATA, ...config.ui.strata };
+  const previousStrata = { ...DEFAULT_STRATA, ...previousState?.config.ui.strata };
+  setStrataPickerAvailability(strata.enabled);
+  applyChecked($<HTMLInputElement>('strataEnabled'), strata.enabled, previousStrata.enabled);
+  applyValue($<HTMLInputElement>('strataPort'), String(strata.port), String(previousStrata.port));
+  applyValue($<HTMLInputElement>('strataContext'), String(strata.contextTokens), String(previousStrata.contextTokens));
+  paintStrataContextLabel(Number($<HTMLInputElement>('strataContext').value) || strata.contextTokens);
+  $<HTMLButtonElement>('strataRefresh').disabled = !strata.enabled;
+  if (!strata.enabled) paintStrataCatalog(null);
   applyValue($<HTMLSelectElement>('chatProvider'), provider, previousProvider);
   applyValue($<HTMLSelectElement>('setupChatProvider'), provider, previousProvider);
   applyValue($<HTMLSelectElement>('chatBrowser'), requestedSettings?.ui.chatBrowser ?? config.ui.chatBrowser ?? 'chrome', previousState?.config.ui.chatBrowser ?? 'chrome');
@@ -1971,7 +1987,7 @@ function apply(next: AppState): void {
   }
 
   const openai = config.tunnel.kind === 'openai';
-  const apiOnly = provider === 'openrouter' || provider === 'ollama';
+  const apiOnly = provider === 'openrouter' || provider === 'ollama' || provider === 'strata';
   step('tunnel').hidden = apiOnly || !openai;
   step('key').hidden = apiOnly || !openai;
   // This step also owns the provider picker and API-key form. It remains
@@ -1980,7 +1996,7 @@ function apply(next: AppState): void {
   step('connect').hidden = apiOnly;
   step('chatgpt').hidden = apiOnly;
   const browserRail = document.querySelector<HTMLElement>('[data-rail-step="browser"] .setup-rail-label');
-  if (browserRail) browserRail.textContent = provider === 'ollama' ? 'Local models' : provider === 'openrouter' ? 'API key' : 'Browser';
+  if (browserRail) browserRail.textContent = (provider === 'ollama' || provider === 'strata') ? 'Local models' : provider === 'openrouter' ? 'API key' : 'Browser';
   const cosBrowser = (config.ui.chatBrowser ?? 'chrome') === 'cos';
   const browserProgress = browserSetup.render(next);
   if (apiOnly) $('browserBack').hidden = true;
@@ -2935,13 +2951,42 @@ function paintOllamaCatalog(catalog: import('../shared/chat-models.js').ChatMode
     row.append(name, info); details.append(row);
   }
 }
-api.onChatModelsChanged(catalog => { if (catalog.provider === 'ollama') paintOllamaCatalog(catalog); });
+api.onChatModelsChanged(catalog => {
+  if (catalog.provider === 'ollama') paintOllamaCatalog(catalog);
+  if (catalog.provider === 'strata') paintStrataCatalog(catalog);
+});
 $('ollamaRefresh').addEventListener('click', async () => {
   await save();
   const result = await api.requestChatModels('ollama');
   if (result.ok && result.data) paintOllamaCatalog(result.data);
 });
 for (const id of ['ollamaEnabled', 'ollamaPort', 'ollamaContext']) $(id).addEventListener('change', () => void save());
+function paintStrataContextLabel(tokens: number): void {
+  const out = document.getElementById('strataContextValue');
+  if (!out) return;
+  out.textContent = tokens >= 1048576 ? '1M' : `${Math.round(tokens / 1024)}K`;
+}
+function paintStrataCatalog(catalog: import('../shared/chat-models.js').ChatModelCatalog | null): void {
+  const status = $('strataStatus'), details = $('strataModelDetails');
+  details.replaceChildren();
+  if (!catalog) { status.textContent = 'Enable Strata to detect your running local server.'; details.hidden = true; return; }
+  status.textContent = catalog.state === 'pending' ? 'Checking the local Strata server…' :
+    catalog.state === 'ready' ? `${catalog.models.length} local Strata model(s) ready.` :
+    catalog.error ?? 'Strata could not be reached. Start Strata and retry.';
+  details.hidden = catalog.models.length === 0;
+  for (const model of catalog.models) {
+    const row = document.createElement('div'), name = document.createElement('b'), info = document.createElement('p');
+    name.textContent = model.label; info.className = 'hint'; info.textContent = model.description ?? '';
+    row.append(name, info); details.append(row);
+  }
+}
+$('strataRefresh').addEventListener('click', async () => {
+  await save();
+  const result = await api.requestChatModels('strata');
+  if (result.ok && result.data) paintStrataCatalog(result.data);
+});
+$('strataContext').addEventListener('input', () => paintStrataContextLabel(Number($<HTMLInputElement>('strataContext').value)));
+for (const id of ['strataEnabled', 'strataPort', 'strataContext']) $(id).addEventListener('change', () => void save());
 initRemoteSettings();
 initChatSchedules();
 $('pickBinary').addEventListener('click', async () => {

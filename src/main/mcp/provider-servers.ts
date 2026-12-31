@@ -96,7 +96,7 @@ export async function startProviderMcpServers(
     gateway.once('error', reject); gateway.listen(0, '127.0.0.1', () => { gateway.off('error', reject); resolve(); });
   }); } catch (error) { await Promise.allSettled(started.map(endpoint => endpoint.stop())); throw error; }
   const port = (gateway.address() as AddressInfo).port;
-  const selectedConnector = (): McpChatProvider => { const provider = selected(); return provider === 'ollama' ? 'gemini' : provider; };
+  const selectedConnector = (): McpChatProvider => { const provider = selected(); return provider === 'ollama' || provider === 'strata' ? 'gemini' : provider; };
   const urls = (provider: McpChatProvider) => Object.fromEntries(SURFACE_IDS.map(id =>
     [id, `http://127.0.0.1:${port}${new URL(providers[provider].urls[id]).pathname}`])) as Record<SurfaceId, string>;
   let stopped: Promise<void> | null = null;

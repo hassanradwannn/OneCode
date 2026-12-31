@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.5] — 2026-12-31
+
+Add a dedicated local Strata provider (tools, vision, thinking levels, single-slot FIFO lease, 8K–1M context slider) and optimize OneCode’s local API harness with lean prompts, compacted tool schemas, head+tail tool budgeting, stale-tool micro-compaction, and resilient overnight compaction. See [1.8.5 notes](docs/release-notes/v1.8.5.md).
+
 ## [1.8.4] — 2026-12-31
 
 Restore Thinking level (`Low`, `Medium`, `High`) discovery and selection for Gemini’s Base-UI header model picker across both wide portalled submenus and narrow in-place drilldown menus. See [1.8.4 notes](docs/release-notes/v1.8.4.md).

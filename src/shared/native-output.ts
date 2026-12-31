@@ -70,6 +70,10 @@ export const NATIVE_OUTPUT_ADAPTERS = {
     message: () => false, mediaAsset: () => false, artifact: () => false, revision: () => false,
     roles: [], exports: { image: false, video: false }, snapshotSurfaces: []
   },
+  strata: {
+    message: () => false, mediaAsset: () => false, artifact: () => false, revision: () => false,
+    roles: [], exports: { image: false, video: false }, snapshotSurfaces: []
+  },
   openrouter: {
     // API-generated text is recorded by OneCode itself. There is no provider DOM,
     // native asset picker, browser artifact surface or authenticated remote file URL.

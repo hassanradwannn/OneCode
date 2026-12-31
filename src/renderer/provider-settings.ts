@@ -3,6 +3,7 @@ import { providerCopy } from '../shared/provider-copy.js';
 import { t, ui } from './i18n.js';
 
 let ollamaAvailable = false;
+let strataAvailable = false;
 export function setOllamaPickerAvailability(enabled: boolean): void {
   if (enabled === ollamaAvailable) return;
   ollamaAvailable = enabled;
@@ -11,9 +12,17 @@ export function setOllamaPickerAvailability(enabled: boolean): void {
     if (select) populateProviderPicker(select);
   }
 }
+export function setStrataPickerAvailability(enabled: boolean): void {
+  if (enabled === strataAvailable) return;
+  strataAvailable = enabled;
+  for (const id of ['chatProvider', 'setupChatProvider', 'newChatProvider']) {
+    const select = document.getElementById(id) as HTMLSelectElement | null;
+    if (select) populateProviderPicker(select);
+  }
+}
 export function populateProviderPicker(select: HTMLSelectElement): void {
   const selected = select.value;
-  select.replaceChildren(...CHAT_PROVIDERS.filter(provider => provider !== 'ollama' || ollamaAvailable).map(provider => {
+  select.replaceChildren(...CHAT_PROVIDERS.filter(provider => (provider !== 'ollama' || ollamaAvailable) && (provider !== 'strata' || strataAvailable)).map(provider => {
     const option = document.createElement('option'); option.value = provider; option.textContent = chatProviderLabel(provider); return option;
   }));
   if ([...select.options].some(option => option.value === selected)) select.value = selected;

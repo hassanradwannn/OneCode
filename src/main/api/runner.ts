@@ -1,6 +1,6 @@
 /** OneCode-owned API turns: durable Send receipt, bounded model loop and no browser. */
 import { randomUUID } from "node:crypto";
-import { chatProviderForConversation } from '../../shared/chat-provider.js';
+import { chatProviderForConversation, isLocalApiProvider } from '../../shared/chat-provider.js';
 import { setTimeout as wait } from 'node:timers/promises';
 import { getConfig } from "../config.js";
 import { flushDurableName, readDurable, writeDurableNow } from "../durable.js";
@@ -25,7 +25,7 @@ import { ApiRefusalWatch } from './refusals.js';
 import { TOOL_USE_GUIDANCE, toolInventoryOnly, toolWorkFailed, FailedToolRounds } from '../mcp/tool-guidance.js';
 import type { OutputPublication } from '../codex/unified-exec.js';
 import { logInfo } from '../logger.js';
-import { compactApiContext, apiContextNeedsCompaction, contextTokens, type ApiThread } from './compaction.js';
+import { compactApiContext, pruneStaleLocalToolOutputs, apiContextNeedsCompaction, contextTokens, type ApiThread } from './compaction.js';
 import { apiCompactionProgress } from './compaction-progress.js';
 import { apiUserMessage, assertApiInputSupported, validApiUserParts } from './attachments.js';
 export { apiTurnStatus } from './activity.js';
@@ -38,6 +38,8 @@ const MAX_HISTORY_BYTES = 32 * 1024 * 1024;
 // that complete rendering plus recovery pages instead of silently cutting it to 12K chars.
 const MAX_TOOL_RESULT_CHARS = 64_000;
 const SYSTEM = "You are an assistant in OneCode. The tools supplied with this request are available on the first user message, not only on follow-ups. For requested local work, use the provided tool functions rather than claiming you cannot access the approved workspace or can only draft a mockup. If no relevant tool is actually supplied or a call is refused, say so without inventing work. Tool calls are requests to OneCode, never executed by the model provider. Respect refused permissions and do not invent tool results, completed operations, receipts, or user authorizations. Unknown tool outcomes are not permission to repeat a mutation. For build, edit, inspection or repair requests, inspect the actual workspace or saved artifact with tools, then carry out the requested work. A code example in prose is not a created or changed file. Resolve the current project and approved roots before choosing a working directory; never assume an index.html exists. EXEC_RESULTS_UNREAD means completed command output must be collected, not that command permission was revoked. Following tool responses include bounded retained pages; read them and use write_stdin on the listed exact owned process IDs. Do not issue PING loops or ask the user to reset or discard pending results. A live command is separate from completed results. When an owned test is hung and stopping it is appropriate, write_stdin with chars set to the Ctrl-C character can interrupt it without launching another exec command. Never kill an arbitrary OS process based only on a port or a guessed PID. Complete requested verification and cleanup before handing work back; distinguish an intentional server from an unfinished test. Give brief public progress updates at useful milestones and report only work supported by tool results. Answer clearly once work is verified.";
+/** Lean system prompt for local models (Strata/Ollama): keeps 32K context focused on the task and KV-cache stable. */
+const LOCAL_SYSTEM = "You are a coding and local-workspace assistant in OneCode. Supplied tool functions are live on the first turn—use them to inspect files, edit code, and run commands rather than guessing or pasting unverified mockups. Never invent tool results, receipts, or file edits; respect refused permissions and never repeat an uncertain mutation. Check approved roots/project directory before running commands. If EXEC_RESULTS_UNREAD appears, collect completed output via write_stdin on the listed owned process IDs rather than polling. For standalone HTML/web previews, import the built file with artifact action=import instead of transcribing it. Verify changes with real tool output before concluding, and keep progress updates brief.";
 
 type Thread = ApiThread;
 const stateName = (id: string): string => "or-" + id.replaceAll("-", "");
@@ -54,7 +56,7 @@ function threadValid(value: unknown, sessionId: string, conversationId: string):
   if (data.version !== 1 || data.sessionId !== sessionId || data.conversationId !== conversationId ||
       !Array.isArray(data.messages) || data.messages.length > MAX_HISTORY_MESSAGES) return false;
   if(data.toolContextTokens!==undefined && (!Number.isSafeInteger(data.toolContextTokens)||data.toolContextTokens<0||data.toolContextTokens>4_000_000))return false;
-  if([data.systemContextTokens,data.contextWindow].some(value=>value!==undefined && (!Number.isSafeInteger(value)||value<0||value>100_000_000)))return false;
+  if([data.systemContextTokens,data.contextWindow,data.lastPromptTokens].some(value=>value!==undefined && (!Number.isSafeInteger(value)||value<0||value>100_000_000)))return false;
   if(data.checkpoint && (!/^ac-[a-f0-9]{32}$/.test(data.checkpoint.archive)||!/^[a-f0-9]{64}$/.test(data.checkpoint.digest)||
       ![data.checkpoint.createdAt,data.checkpoint.beforeTokens,data.checkpoint.afterTokens].every(value=>Number.isFinite(value)&&value>=0)))return false;
   if(data.checkpoint && (data.checkpoint.workflowId!==undefined && (typeof data.checkpoint.workflowId!=='string'||!/^api-[a-f0-9-]{36}$/i.test(data.checkpoint.workflowId)) ||
@@ -113,13 +115,22 @@ async function saveThread(thread: Thread): Promise<void> {
   await writeDurableNow(stateName(thread.sessionId), thread);
 }
 
-function toolOutput(result: { content: Array<{ type: string; text?: string }> }, failed: boolean): { text: string; clipped: boolean } {
+function toolOutput(result: { content: Array<{ type: string; text?: string }> }, failed: boolean, maxChars = MAX_TOOL_RESULT_CHARS): { text: string; clipped: boolean } {
   const pieces = result.content.map(part => part.type === "text" ? part.text ?? "" :
     "[Non-text tool output recorded in OneCode; see session artifact or media]");
   const text = pieces.join("\n");
-  const clipped = text.length > MAX_TOOL_RESULT_CHARS ? text.slice(0, MAX_TOOL_RESULT_CHARS) +
-    "\n[Tool response shortened for model context; full local record retained]" : text;
-  return { text: failed ? "TOOL_ERROR: " + clipped : clipped, clipped: text.length > MAX_TOOL_RESULT_CHARS };
+  let clippedText = text;
+  if (text.length > maxChars) {
+    if (maxChars < MAX_TOOL_RESULT_CHARS) {
+      // Preserve head + tail on tight local windows so exit codes and error summaries stay visible.
+      const head = Math.floor(maxChars * 0.6);
+      const tail = maxChars - head;
+      clippedText = `${text.slice(0, head)}\n[… ${text.length - maxChars} chars omitted for local context; full output retained locally …]\n${text.slice(-tail)}`;
+    } else {
+      clippedText = text.slice(0, maxChars) + "\n[Tool response shortened for model context; full local record retained]";
+    }
+  }
+  return { text: failed ? "TOOL_ERROR: " + clippedText : clippedText, clipped: text.length > maxChars };
 }
 
 function assistantRow(text: string, id: string, replyTo: string, turnId: string, model: string, final: boolean) {
@@ -177,7 +188,7 @@ export function scheduleApiInput(entry: InputEntry): void {
  * an HTTP response stream cannot accept extra input while it is being generated. */
 export async function steerApiInput(entry: InputEntry): Promise<void> {
   scheduleApiInput(entry);
-  if (entry.chatProvider === 'ollama' && entry.steerReady && entry.steerTurnId) {
+  if (entry.chatProvider && isLocalApiProvider(entry.chatProvider) && entry.steerReady && entry.steerTurnId) {
     const active = [...controllers.values()].find(item => item.sessionId === entry.sessionId &&
       item.turnId === entry.steerTurnId && !item.controller.signal.aborted);
     active?.interruptInference?.(entry);
@@ -217,15 +228,16 @@ export async function requestApiCompaction(sessionId: string, expectedConversati
       const thread=await loadThread(sessionId,expectedConversation);
       const current=async()=>!controller.signal.aborted && !isChatBlocked(expectedConversation) &&
         !await conversationWasSuperseded(expectedConversation) && (await getSession(sessionId))?.conversationId===expectedConversation;
-      const result=await compactApiContext({thread,provider,model,system:SYSTEM,tools:[],reserveTokens:thread.toolContextTokens,signal:controller.signal,current,
+      const compactSystem = isLocalApiProvider(provider.id) ? LOCAL_SYSTEM : SYSTEM;
+      const result=await compactApiContext({thread,provider,model,system:compactSystem,tools:[],reserveTokens:thread.toolContextTokens,signal:controller.signal,current,
         progress:async(reason,update)=>{active.activity={phase:'compacting',since:Date.now(),reason};await progress(reason,update??{state:'summarizing'});}});
       if(result){
         if(!await current())throw new ApiError('API_TURN_NOT_CURRENT');
         await progress('Saving the reduced working context.',{state:'saving'});
         controller.signal.throwIfAborted();
         const checkpoint={...result.checkpoint,workflowId,summary:result.summary,manual:true};
-        await saveThread({...thread,messages:result.messages,checkpoint,contextWindow:model.contextLength,
-          systemContextTokens:contextTokens([{role:'system',content:SYSTEM}])-contextTokens([])});
+        await saveThread({...thread,messages:result.messages,checkpoint,contextWindow:model.contextLength,lastPromptTokens:undefined,
+          systemContextTokens:contextTokens([{role:'system',content:compactSystem}])-contextTokens([])});
         await progress('Summary saved — ready to continue in this chat.',{state:'saved',beforeTokens:checkpoint.beforeTokens,afterTokens:checkpoint.afterTokens,
           summary:{text:result.summary,chars:result.summary.length,truncated:false}});
       }else await progress('Context already fits; no history was replaced.',{state:'unchanged'});
@@ -325,14 +337,17 @@ async function perform(entry: InputEntry): Promise<void> {
     if (inventory) declarations = [];
     const reasoning = model.reasoningEfforts?.find(effort => effort === entry.reasoningEffort);
     if (entry.reasoningEffort && !reasoning) throw new ApiError('MODEL_REASONING_UNAVAILABLE');
-    let desiredOutput = provider.id === 'ollama' ? 8192 : 65_536, truncatedRounds = 0;
+    const localApi = isLocalApiProvider(provider.id);
+    let desiredOutput = provider.id === 'ollama' ? 8192 : provider.id === 'strata' ? Math.min(model.maxCompletionTokens ?? 32_768, 32_768) : 65_536, truncatedRounds = 0;
     const refusals = new ApiRefusalWatch();
     const failedRounds = new FailedToolRounds();
-    const desktopInstructions = provider.id === 'ollama' && process.platform === 'win32' && declarations.some(tool => tool.function.name === 'click')
-      ? '\nFor OneCode Windows desktop tools, copy the app, id and title from list_windows. After launch_app or a UI change, observe the live window again. Get controls with get_window_state and include_text:true. OneCode click takes element_index from that result or screenshot x/y; element_token belongs to CUA Driver CLI.'
+    const desktopInstructions = localApi && process.platform === 'win32' && declarations.some(tool => tool.function.name === 'click')
+      ? '\nFor Windows desktop tools: copy app/id/title from list_windows, re-observe after UI changes, call get_window_state(include_text:true), and pass element_index or x/y to click.'
       : '';
-    const system = SYSTEM + "\n" + TOOL_USE_GUIDANCE + inventoryText + desktopInstructions + "\n" + WORKSPACE_OUTPUT_INSTRUCTIONS + "\nPresent interactive web deliverables in OneCode by default. " + ARTIFACT_IMPORT_INSTRUCTIONS +
-      " Follow this workflow over older saved artifact guidance that asks you to copy a file into create. After compaction, resume from the exact source path and pending presentation ID. For a new independent project with no assigned directory, inspect the workspace and create an unused directory even when another project has the same name. Build and start the app with exec_command workdir set to that actual project folder. Keep the server as an owned background command and use its actual bound loopback URL from startup output. For an explicitly requested Vite port use --strictPort and report a collision before switching ports. Confirm the owned process is still running and verify a project-specific page marker or response from the files you just built. An HTTP 200 by itself cannot prove that your server started. For a server-backed site, use browser_tabs action=new with the verified URL and test the returned Workbench tab. If Workbench reports a port conflict, use a different port for this chat’s server. For an offline artifact, import the actual HTML file or build with artifact action=import. Do not read, transcribe, simplify, or rewrite the build to fit tool output. Describe the presentation only when confirmed.\n" + provider.modelInstruction(model.id);
+    const system = localApi
+      ? LOCAL_SYSTEM + inventoryText + desktopInstructions + "\n" + provider.modelInstruction(model.id)
+      : SYSTEM + "\n" + TOOL_USE_GUIDANCE + inventoryText + desktopInstructions + "\n" + WORKSPACE_OUTPUT_INSTRUCTIONS + "\nPresent interactive web deliverables in OneCode by default. " + ARTIFACT_IMPORT_INSTRUCTIONS +
+        " Follow this workflow over older saved artifact guidance that asks you to copy a file into create. After compaction, resume from the exact source path and pending presentation ID. For a new independent project with no assigned directory, inspect the workspace and create an unused directory even when another project has the same name. Build and start the app with exec_command workdir set to that actual project folder. Keep the server as an owned background command and use its actual bound loopback URL from startup output. For an explicitly requested Vite port use --strictPort and report a collision before switching ports. Confirm the owned process is still running and verify a project-specific page marker or response from the files you just built. An HTTP 200 by itself cannot prove that your server started. For a server-backed site, use browser_tabs action=new with the verified URL and test the returned Workbench tab. If Workbench reports a port conflict, use a different port for this chat’s server. For an offline artifact, import the actual HTML file or build with artifact action=import. Do not read, transcribe, simplify, or rewrite the build to fit tool output. Describe the presentation only when confirmed.\n" + provider.modelInstruction(model.id);
     const prompt = entry.apiWorker ? entry.deliveryText ?? entry.text : thread.messages.length
       ? await prepareSkillFollowup(entry.text, entry.text, undefined, { sessionId: entry.sessionId, chatProvider: provider.id, autoSkills: entry.autoSkills })
       : await prepareSessionPrompt(entry.text, { sessionId: entry.sessionId, chatProvider: provider.id, autoSkills: entry.autoSkills });
@@ -405,10 +420,28 @@ async function perform(entry: InputEntry): Promise<void> {
       let saving = false;
       try{
       await progress('Preparing Compact & Resume.',{state:'archiving'});
+      const retained = new Set([...publications].flatMap(receipt=>publicationMessages.has(receipt)?[publicationMessages.get(receipt)!]:[]));
+      const reserveTokens = pending?contextTokens([pending])-contextTokens([]):0;
+      const reserveBytes = pending ? Buffer.byteLength(JSON.stringify(pending)) : 0;
+      if (!manual && !aggressive && model.localContext) {
+        const pruned = await pruneStaleLocalToolOutputs({ thread, model, system, tools: declarations, reserveTokens, reserveBytes, retainMessages: retained });
+        if (pruned) {
+          signal.throwIfAborted();
+          saving = true;
+          const checkpoint = { ...pruned.checkpoint, workflowId, manual: false };
+          const next = { ...thread, messages: pruned.messages, checkpoint, lastPromptTokens: undefined };
+          await saveThread(next);
+          thread.messages = next.messages; thread.checkpoint = next.checkpoint; thread.lastPromptTokens = undefined;
+          if (pending) messages = [...thread.messages, pending];
+          const text = `Trimmed ${pruned.trimmedCount} older tool output(s) (${pruned.checkpoint.beforeTokens} → ${pruned.checkpoint.afterTokens} est. tokens) to preserve full local reasoning continuity; originals archived.`;
+          await progress(text, { state: 'saved', beforeTokens: checkpoint.beforeTokens, afterTokens: checkpoint.afterTokens });
+          return true;
+        }
+      }
       const result = await compactApiContext({thread,provider,model,system,tools:declarations,signal,aggressive,
-        reserveTokens:pending?contextTokens([pending])-contextTokens([]):0,
-        reserveBytes: pending ? Buffer.byteLength(JSON.stringify(pending)) : 0,
-        retainMessages:new Set([...publications].flatMap(receipt=>publicationMessages.has(receipt)?[publicationMessages.get(receipt)!]:[])),
+        reserveTokens,
+        reserveBytes,
+        retainMessages:retained,
         current: async()=> {
           if (signal.aborted || isChatBlocked(turn.conversationId) || await conversationWasSuperseded(turn.conversationId)) return false;
           if (accepted) return currentApiTurn(turn);
@@ -427,11 +460,11 @@ async function perform(entry: InputEntry): Promise<void> {
       signal.throwIfAborted();
       saving = true;
       const checkpoint={...result.checkpoint,workflowId,summary:result.summary,manual:Boolean(manual)};
-      const next={...thread,messages:result.messages,checkpoint};
+      const next={...thread,messages:result.messages,checkpoint,lastPromptTokens:undefined};
       await saveThread(next);
       // Only the successful durable swap changes the active context. Tools and
       // all original messages remain in the archive/canonical history.
-      thread.messages=next.messages;thread.checkpoint=next.checkpoint;
+      thread.messages=next.messages;thread.checkpoint=next.checkpoint;thread.lastPromptTokens=undefined;
       if(pending)messages=[...thread.messages,pending];
       for(const receipt of publications)if(!thread.messages.includes(publicationMessages.get(receipt)!)){
         receipt.failed=true;publications.delete(receipt);publicationMessages.delete(receipt);
@@ -500,10 +533,10 @@ async function perform(entry: InputEntry): Promise<void> {
           }
           // A direction can be queued while the initial Send receipt is being
           // committed. Recheck it before consuming the response stream.
-          if (provider.id === 'ollama' && inference && await pendingDirection())
+          if (localApi && inference && await pendingDirection())
             inference.abort(new Error('Direction updated'));
         }, onText: paint,
-        ...(provider.id === 'ollama' ? { onThinking: (addition: string) => {
+        ...(localApi ? { onThinking: (addition: string) => {
           thinkingText += addition;
           if (Date.now() - lastThinkingAt >= 750) publishThinking();
         } } : {}),
@@ -534,7 +567,7 @@ async function perform(entry: InputEntry): Promise<void> {
         controller.signal.throwIfAborted();
         try {
           thinkingText = ''; lastThinkingAt = 0;
-          inference = provider.id === 'ollama' ? new AbortController() : null;
+          inference = localApi ? new AbortController() : null;
           const request = inference;
           if (request) {
             // An accepted, durable Steer for this exact question can preempt
@@ -623,6 +656,9 @@ async function perform(entry: InputEntry): Promise<void> {
       for (const receipt of publications) receipt.completedAt = Date.now();
       publications.clear();
       publicationMessages.clear();
+      if (response.usage?.promptTokens && response.usage.promptTokens > 0) {
+        thread.lastPromptTokens = response.usage.promptTokens;
+      }
       const resultContent = response.content;
       if (resultContent && !displayed.endsWith(resultContent)) {
         // Streaming already painted these deltas; non-streaming and post-tool prose may be new.
@@ -719,7 +755,10 @@ async function perform(entry: InputEntry): Promise<void> {
         const argumentsJson = JSON.parse(call.function.arguments) as unknown;
         active.activity = { phase: 'preparing-tool', tool: call.function.name };
         notifyChanged(turn.sessionId);
-        const publication: OutputPublication = { completedAt: null, failed: false, maxTextBytes: MAX_TOOL_RESULT_CHARS - 64 };
+        const maxToolChars = model.localContext
+          ? Math.min(MAX_TOOL_RESULT_CHARS, Math.max(8_000, Math.floor(model.contextLength * 0.40)))
+          : MAX_TOOL_RESULT_CHARS;
+        const publication: OutputPublication = { completedAt: null, failed: false, maxTextBytes: maxToolChars - 64 };
         publications.add(publication);
         const result = await tools.invoke(call.function.name, argumentsJson, publication);
         if (failedRounds.usefulResult(call.function.name, argumentsJson, result)) allFailed = false;
@@ -727,7 +766,7 @@ async function perform(entry: InputEntry): Promise<void> {
         invocations += 1;
         // The exact declarations are already supplied on every inference.
         // Repeating a potentially large schema on each refusal bloats history.
-        const rendered = toolOutput(result, toolWorkFailed(call.function.name, result));
+        const rendered = toolOutput(result, toolWorkFailed(call.function.name, result), maxToolChars);
         if (rendered.clipped) { publication.failed = true; publications.delete(publication); }
         const repeated = refusals.observe(rendered.text, round);
         const toolMessage:ApiMessage={ role: "tool", tool_call_id: call.id, content: rendered.text + repeated.guidance };
@@ -760,8 +799,8 @@ async function perform(entry: InputEntry): Promise<void> {
     clearPaintTimer();
     await painting.catch(() => undefined);
     const code = error instanceof ApiError ? error.code : controller.signal.aborted ? "STOPPED" : "LOCAL_EXECUTION_FAILED";
-    if (entry.chatProvider === 'ollama' && !controller.signal.aborted)
-      logInfo(`ollama request failed input=${entry.id} accepted=${accepted} code=${code}`);
+    if (entry.chatProvider && isLocalApiProvider(entry.chatProvider) && !controller.signal.aborted)
+      logInfo(`${entry.chatProvider} request failed input=${entry.id} accepted=${accepted} code=${code}`);
     const description = apiFailureDescription(error) + (retryCount >= API_RETRY_LIMIT
       ? ` Automatic recovery exhausted after ${retryCount} retries. Saved results and running processes are retained.` : '');
     // Only the inference operation above is retryable. Never replay a local tool or storage write.
