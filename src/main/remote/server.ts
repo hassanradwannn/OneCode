@@ -78,6 +78,24 @@ async function remoteStaticBody(file: string, bytes: Buffer, acceptEncoding: str
   }
   return { body: await encoded, gzip: true };
 }
+const REMOTE_MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
+const REMOTE_MAX_ATTACHMENT_BASE64_CHARS = Math.ceil(REMOTE_MAX_ATTACHMENT_BYTES / 3) * 4;
+/** Validate strict padded base64 in O(n) time and O(1) stack so multi-MB uploads never overflow V8's regex engine. */
+export function isStrictBase64(value: string): boolean {
+  if (!value.length || value.length % 4 !== 0) return false;
+  let end = value.length;
+  if (value.charCodeAt(end - 1) === 61) {
+    end--;
+    if (value.charCodeAt(end - 1) === 61) end--;
+  }
+  for (let i = 0; i < end; i++) {
+    const code = value.charCodeAt(i);
+    if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 43 || code === 47)) {
+      return false;
+    }
+  }
+  return true;
+}
 function json(res: http.ServerResponse, status: number, body: unknown): void { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body)); }
 async function checkRoute(force = false): Promise<void> {
   if (!serve || !listener || !enabled || (!ready && !routeRetry)) throw new Error('Remote access is unavailable.');
@@ -236,8 +254,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       json(res, 200, (await listManagedSkills()).map(({ id, name, description }) => ({ id, name, description }))); return;
     }
     if (req.method === 'POST' && route.pathname === '/api/attachments') {
-      const file = z.object({ name: z.string().min(1).max(255).regex(/^[^\\/\x00-\x1f]+$/), data: z.string().max(22_369_624).regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/) }).strict().parse(await body(req, 23 * 1024 * 1024));
-      const bytes = Buffer.from(file.data, 'base64'); if (!bytes.length || bytes.length > 16 * 1024 * 1024) throw new RequestError(413, 'attachment_too_large');
+      const file = z.object({
+        name: z.string().min(1).max(255).regex(/^[^\\/\x00-\x1f]+$/),
+        data: z.string().min(4).max(REMOTE_MAX_ATTACHMENT_BASE64_CHARS).refine(isStrictBase64)
+      }).strict().parse(await body(req, REMOTE_MAX_ATTACHMENT_BASE64_CHARS + 1024 * 1024));
+      const bytes = Buffer.from(file.data, 'base64'); if (!bytes.length || bytes.length > REMOTE_MAX_ATTACHMENT_BYTES) throw new RequestError(413, 'attachment_too_large');
       await checkRoute(); if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
       const retained = new Set((await listInputs()).filter(row => !['sent', 'failed', 'cancelled'].includes(row.state)).flatMap(row => row.attachments?.map(file => file.id) ?? []));
       json(res, 200, await stageInputAttachment({ name: file.name, bytes }, retained)); return;
@@ -327,7 +348,7 @@ async function start(refreshLink = false): Promise<void> {
           transport !== 'tailscale' ? 'The remote request was refused. Open Settings → Remote on the host to check access.' : (cause as Error).message });
     });
   });
-  server.headersTimeout = 15_000; server.requestTimeout = 30_000; server.maxHeadersCount = 40;
+  server.headersTimeout = 15_000; server.requestTimeout = 120_000; server.maxHeadersCount = 40;
   server.on('checkContinue', (_req, res) => json(res, 417, { error: 'expect_not_supported' }));
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   listener = server; serve = transport === 'tailscale' ? new PrivateServe() : new RelayRemote(transport);

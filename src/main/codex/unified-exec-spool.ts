@@ -448,13 +448,30 @@ function validateRecord(value: unknown): CompletedExecSpoolRecord {
       row.acknowledgedOffset! > Buffer.from(row.pendingOutput ?? '', 'base64').length ||
       (row.initialOutputOffset !== undefined && (!Number.isSafeInteger(row.initialOutputOffset) || row.initialOutputOffset < 0 ||
         row.initialOutputOffset > Buffer.from(row.pendingOutput ?? '', 'base64').length)) ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(row.rawOutput ?? '') ||
-      (row.displayOutput !== undefined && !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(row.displayOutput)) ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(row.pendingOutput ?? ''))
+      !isBase64String(row.rawOutput ?? '') ||
+      (row.displayOutput !== undefined && !isBase64String(row.displayOutput)) ||
+      !isBase64String(row.pendingOutput ?? ''))
     throw new Error('invalid record');
   const digest = createHash('sha256').update(Buffer.from(row.rawOutput, 'base64')).digest('hex');
   if (digest !== row.outputSha256) throw new Error('digest mismatch');
   return { ...row, outputInterrupted: row.outputInterrupted === true, outputCaptureIncomplete: row.outputCaptureIncomplete === true } as CompletedExecSpoolRecord;
+}
+
+function isBase64String(value: string): boolean {
+  if (!value.length) return true;
+  if (value.length % 4 !== 0) return false;
+  let end = value.length;
+  if (value.charCodeAt(end - 1) === 61) {
+    end--;
+    if (value.charCodeAt(end - 1) === 61) end--;
+  }
+  for (let i = 0; i < end; i++) {
+    const code = value.charCodeAt(i);
+    if (!((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 43 || code === 47)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sameCompletion(a: CompletedExecSpoolRecord, b: CompletedExecSpoolRecord): boolean {
@@ -482,8 +499,8 @@ function validateLiveRecord(value: unknown): LiveExecSpoolRecord {
       typeof row.command !== 'string' || typeof row.cwd !== 'string' ||
       !Number.isFinite(row.startedAt) || typeof row.rawOutput !== 'string' || typeof row.rawOmittedBytes !== 'number' ||
       typeof row.displayOmittedBytes !== 'number' || !Number.isSafeInteger(row.rawOmittedBytes) || !Number.isSafeInteger(row.displayOmittedBytes) ||
-      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(row.rawOutput ?? '') ||
-      (row.displayOutput !== undefined && (typeof row.displayOutput !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(row.displayOutput))))
+      !isBase64String(row.rawOutput ?? '') ||
+      (row.displayOutput !== undefined && (typeof row.displayOutput !== 'string' || !isBase64String(row.displayOutput))))
     throw new Error('invalid live operation');
   return row as LiveExecSpoolRecord;
 }

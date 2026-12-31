@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.7] — 2026-12-31
+
+Fix `Maximum call stack size exceeded` on multi-megabyte Remote photo/file uploads by replacing V8 stack-overflowing grouped base64 regexes with `O(1)`-stack validation, raise Remote per-file upload limits to 50 MB with a 120 s server request timeout, and reduce mobile Safari base64 string overhead. See [1.8.7 notes](docs/release-notes/v1.8.7.md).
+
 ## [1.8.6] — 2026-12-31
 
 Fix Gemini Neon attachment staging (`[data-test-id="attachment-tile"]` and native multi-file `<input type="file" multiple>` upload), support all file types with expanded MIME detection, lift OneCode’s 20-file attachment cap (up to 500 files / 2 GB per message), and automatically split Gemini messages with more than 10 attachments into sequential 10-file batches. See [1.8.6 notes](docs/release-notes/v1.8.6.md).

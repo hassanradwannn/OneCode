@@ -439,8 +439,18 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
       if (attachments.length + chosen.length > MAX_MESSAGE_ATTACHMENTS) throw new Error(`Attach up to ${MAX_MESSAGE_ATTACHMENTS} files per message`);
       const uploaded: InputAttachment[] = [];
       for (const file of [...chosen]) {
-        if (file.size > 16 * 1024 * 1024) throw new Error('Remote attachments must be 16 MB or smaller');
-        const data = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]!); reader.onerror = () => reject(new Error('Could not read this file')); reader.readAsDataURL(file); });
+        if (file.size > 50 * 1024 * 1024) throw new Error('Remote attachments must be 50 MB or smaller');
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const raw = String(reader.result ?? '');
+            const comma = raw.indexOf(',');
+            if (comma < 0) { reject(new Error('Could not read this file')); return; }
+            resolve(raw.slice(comma + 1));
+          };
+          reader.onerror = () => reject(new Error('Could not read this file'));
+          reader.readAsDataURL(file);
+        });
         uploaded.push(await request<InputAttachment>('attachments', { name: file.name, data }));
       }
       if (composerKeyRef.current === targetKey) setAttachments(rows => [...rows, ...uploaded]);

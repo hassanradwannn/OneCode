@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.7': {
+    lead: () => 'Reliable large photo and file uploads from OneCode Remote.',
+    highlights: [
+      { icon: 'i-image', title: () => 'Fix Remote photo upload crash', text: () => 'Replaced the stack-overflowing base64 validation regex on Remote uploads, raised Remote per-file uploads to 50 MB, and extended server request timeouts to 120 seconds for mobile connections.' }
+    ]
+  },
   '1.8.6': {
     lead: () => 'Full Gemini Neon file upload support across all file types and automatic multi-batch delivery for large attachment sets.',
     highlights: [
