@@ -70,7 +70,7 @@ export const pluginCatalog: PluginCatalogEntry[] = [
     id: 'exa', name: 'Exa Web Search',
     description: 'Find sources with Exa, then read pages at specific URLs.',
     icon: 'fetch', color: '#498edb',
-    source: { kind: 'remote', url: 'https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa' },
+    source: { kind: 'remote', url: 'https://mcp.exa.ai/mcp' },
     homepage: 'https://exa.ai/docs/get-started/exa-mcp',
     license: 'Hosted service terms',
     fields: [{ key: 'x-api-key', label: 'Exa API key (optional)', secret: true }],
