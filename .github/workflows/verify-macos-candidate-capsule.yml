@@ -1,0 +1,75 @@
+name: Verify the signed macOS release capsules
+
+on:
+  push:
+    branches: [prep/macos-capsule-verification-2.0.0]
+
+jobs:
+  verify:
+    name: Signed macOS capsule ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: write # GitHub requires release write access to download draft assets.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 24.22.0
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+          cache: npm
+      - run: npm ci
+      - name: Download the exact verified draft assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+          SOURCE_COMMIT: 35b5d99a97b32a58ee0e0cd9b5c6ca169aa9a579
+        run: |
+          set -euo pipefail
+          mkdir draft
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == "v2.0.0" and .draft)' > draft/release.json
+          test "$(jq -r .target_commitish draft/release.json)" = "$SOURCE_COMMIT"
+          for asset in "OneCode-macOS-$ARCH.dmg" "OneCode-macOS-Hotfix-$ARCH.zip" "OneCode-macOS-Hotfix-$ARCH.json" "SHA256SUMS-darwin-$ARCH.txt"; do
+            asset_id="$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .id' draft/release.json)"
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > "draft/$asset"
+          done
+          node --input-type=module <<'JS'
+          import fs from 'node:fs/promises';
+          import { createReadStream } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import { pipeline } from 'node:stream/promises';
+          const arch = process.env.ARCH;
+          const { assets } = JSON.parse(await fs.readFile('draft/release.json', 'utf8'));
+          for (const name of [`OneCode-macOS-${arch}.dmg`, `OneCode-macOS-Hotfix-${arch}.zip`, `OneCode-macOS-Hotfix-${arch}.json`, `SHA256SUMS-darwin-${arch}.txt`]) {
+            const hash = createHash('sha256');
+            await pipeline(createReadStream(`draft/${name}`), hash);
+            if (assets.find(asset => asset.name === name)?.digest !== `sha256:${hash.digest('hex')}`) throw new Error(`${name} differs from its draft digest`);
+          }
+          JS
+      - name: Launch the sealed app with its signed capsule and refuse an invalid update
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          qa="$(mktemp -d "$RUNNER_TEMP/onecode-mac-capsule.XXXXXX")"
+          qa="$(cd "$qa" && pwd -P)"
+          mkdir "$qa/mount"
+          dmg="draft/OneCode-macOS-$ARCH.dmg"
+          hdiutil verify "$dmg" -quiet
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$qa/mount" -quiet
+          trap 'hdiutil detach "$qa/mount" -quiet || true' EXIT
+          ditto "$qa/mount/OneCode.app" "$qa/OneCode.app"
+          hdiutil detach "$qa/mount" -quiet
+          trap - EXIT
+          codesign --verify --deep --strict "$qa/OneCode.app"
+          node scripts/smoke-macos-capsule.mjs "$qa" "$PWD/draft" "$ARCH"
+          codesign --verify --deep --strict "$qa/OneCode.app"
