@@ -147,6 +147,6 @@ guard arguments.count == 3, let parent = pid_t(arguments[1]), parent > 1,
     fputs("Usage: macos-dictation <parent-pid> <stop-file>\n", stderr)
     exit(2)
 }
-let dictation = Dictation(parent: parent, stopFile: arguments[2])
+private let dictation = Dictation(parent: parent, stopFile: arguments[2])
 dictation.start()
 RunLoop.main.run()
