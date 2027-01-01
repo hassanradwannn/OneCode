@@ -17,6 +17,9 @@ export interface WorkbenchBrowserTab {
   modelControlled: boolean;
   viewport?: WorkbenchViewportMode;
   device?: WorkbenchViewportDevice;
+  hasPage?: boolean;
+  contextReady?: boolean;
+  loadError?: string;
   previewConflict?: true;
 }
 

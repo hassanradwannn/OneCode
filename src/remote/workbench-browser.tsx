@@ -86,7 +86,14 @@ export function RemoteWorkbench({ sessionId, initialUrl, close, addContext }: {
       if (!signal.aborted) setBusy(false);
     }
   }
-  const navigate = (event: FormEvent) => { event.preventDefault(); if (address.trim()) void post({ action: 'open', url: address.trim() }); };
+  const navigate = (event: FormEvent) => {
+    event.preventDefault();
+    const url = address.trim();
+    if (!url || busy) return;
+    addressEditing.current = false;
+    addressInput.current?.blur();
+    void post({ action: 'open', url });
+  };
   const history = (command: 'back' | 'forward' | 'reload' | 'stop') => {
     if (active) void post({ action: 'history', command, tabId: active.id });
   };
@@ -117,7 +124,7 @@ export function RemoteWorkbench({ sessionId, initialUrl, close, addContext }: {
         </div>)}
       </div>
       {active && <button type="button" className="remote-overlay-icon" aria-label="Comment on page" title="Comment on page"
-        disabled={busy || active.loading || !!active.previewConflict || !/^(?:https?|file):/.test(active.url)}
+        disabled={busy || active.loading || active.contextReady === false || !!active.previewConflict || !!active.loadError || !/^(?:https?|file):/.test(active.url)}
         onClick={() => { void post({ action: 'context', tabId: active.id }); }}><Icon name="link" /></button>}
       <button type="button" className="remote-overlay-icon" aria-label="New browser tab" title="New browser tab" disabled={busy}
         onClick={() => { void post({ action: 'new' }); }}><Icon name="plus" /></button>
@@ -128,8 +135,8 @@ export function RemoteWorkbench({ sessionId, initialUrl, close, addContext }: {
         onClick={() => history('back')}><Icon name="back" /></button>
       <button type="button" className="remote-overlay-icon" aria-label="Forward" title="Forward" disabled={busy || !active?.canGoForward}
         onClick={() => history('forward')}><Icon name="forward" /></button>
-      <button type="button" className="remote-overlay-icon" aria-label={active?.loading ? 'Stop loading' : 'Reload'}
-        title={active?.loading ? 'Stop loading' : 'Reload'} disabled={busy || !active}
+      <button type="button" className="remote-overlay-icon" aria-label={active?.loading ? 'Stop loading' : active?.loadError ? 'Retry loading page' : 'Reload'}
+        title={active?.loading ? 'Stop loading' : active?.loadError ? 'Retry loading page' : 'Reload'} disabled={busy || !active}
         onClick={() => history(active?.loading ? 'stop' : 'reload')}><Icon name={active?.loading ? 'stop' : 'refresh'} /></button>
       <input ref={addressInput} type="text" aria-label="Search or enter address" spellCheck={false} autoCapitalize="off"
         enterKeyHint="go" autoComplete="off" value={address} placeholder="Search or enter address"
@@ -139,9 +146,11 @@ export function RemoteWorkbench({ sessionId, initialUrl, close, addContext }: {
     </form>
     <div className="remote-browser-page">
       {error && <p role="status">{error}</p>}
-      {image ? <img src={image.src} alt={active?.title || 'Workbench page'} /> :
-        <p role="status">{active?.loading ? 'Loading page…' : active?.previewConflict ? 'Another chat owns this preview port.' :
-          active && active.url !== 'about:blank' ? 'Waiting for a page preview…' : 'Enter an address to open a page.'}</p>}
+      {active?.previewConflict ? <p role="status">Another chat owns this preview port.</p> : active?.loadError ?
+        <p role="status">Could not load the page ({active.loadError}).</p> : image ?
+          <img src={image.src} alt={active?.title || 'Workbench page'} /> :
+          <p role="status">{active?.loading ? 'Loading page…' :
+            active && active.url !== 'about:blank' ? 'Waiting for a page preview…' : 'Enter an address to open a page.'}</p>}
     </div>
   </aside>, document.body);
 }

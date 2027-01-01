@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { app, screen, session, nativeImage, BrowserWindow, WebContentsView, type NativeImage, type Rectangle, type Session } from 'electron';
 import { BROWSER_LIMITS, type BrowserCommand, type BrowserResult } from '../shared/browser-control.js';
@@ -29,6 +30,9 @@ interface BrowserTab {
   sessionId: string;
   requestedUrl: string;
   loadGeneration: number;
+  pendingLoad?: { url: string; started: boolean };
+  nativeLoad?: Promise<void>;
+  loadFailure?: { url: string; code: string };
   managed: boolean;
   presentedUrl?: string;
   view: WebContentsView;
@@ -40,6 +44,7 @@ interface BrowserTab {
   viewportVersion: number;
   desktopUserAgent: string;
   documentReady: boolean;
+  primaryDocumentReady: boolean;
   bootstrap?: Promise<void>;
   discardBlank?: boolean;
   viewportSetup?: Promise<void>;
@@ -190,11 +195,26 @@ export class WorkbenchBrowserController {
   private publicTab(tab: BrowserTab): WorkbenchBrowserTab {
     const contents = tab.view.webContents;
     const url = contents.getURL();
-    const displayed = tab.bootstrap || (tab.discardBlank && url === 'about:blank') ? tab.requestedUrl : url;
-    return { id: tab.id, sessionId: tab.sessionId, title: contents.getTitle() || displayed || 'New tab',
-      url: displayed || 'about:blank', loading: !!tab.bootstrap || contents.isLoading(), canGoBack: contents.navigationHistory.canGoBack(),
+    const displayed = tab.pendingLoad?.url ?? tab.loadFailure?.url ?? (url || 'about:blank');
+    const title = displayed === 'about:blank' ? 'New tab' : (displayed === url && !tab.loadFailure ? contents.getTitle() : '') || displayed;
+    const loading = this.loading(tab), hasPage = this.hasPage(tab);
+    return { id: tab.id, sessionId: tab.sessionId, title, url: displayed, loading,
+      canGoBack: contents.navigationHistory.canGoBack(),
       canGoForward: contents.navigationHistory.canGoForward(), modelControlled: tab.attached, viewport: tab.viewport, device: tab.device,
+      hasPage, contextReady: hasPage && !loading && !contents.isLoadingMainFrame(),
+      ...(tab.loadFailure ? { loadError: tab.loadFailure.code } : {}),
       ...(this.previewConflict(tab) ? { previewConflict: true } : {}) };
+  }
+
+  private hasPage(tab: BrowserTab): boolean {
+    return !tab.loadFailure && /^(?:https?|file):/.test(tab.view.webContents.getURL());
+  }
+
+  private loading(tab: BrowserTab): boolean {
+    // The toolbar and preview follow the usable top document. Embedded frames may stay open
+    // indefinitely after its DOM is ready.
+    return !tab.loadFailure && (!!tab.pendingLoad || !!tab.bootstrap ||
+      (!tab.primaryDocumentReady && tab.view.webContents.isLoadingMainFrame()));
   }
 
   private restoreSessionTabs(sessionId: string): void {
@@ -321,7 +341,6 @@ export class WorkbenchBrowserController {
   navigate(sessionId: string, tabId: number, value: string): WorkbenchBrowserState {
     const tab = this.requireTab(sessionId, tabId); const url = safeUrl(workbenchAddress(value));
     this.requireOwnPreview(sessionId, url);
-    tab.requestedUrl = url;
     this.load(tab, url); return this.state(sessionId);
   }
 
@@ -330,13 +349,25 @@ export class WorkbenchBrowserController {
     if (action !== 'stop') {
       const navigation = contents.navigationHistory;
       const index = navigation.getActiveIndex() + (action === 'back' ? -1 : action === 'forward' ? 1 : 0);
-      const url = navigation.getEntryAtIndex(index)?.url;
+      const url = action === 'reload' ? tab.loadFailure?.url ?? tab.pendingLoad?.url ?? navigation.getEntryAtIndex(index)?.url
+        : navigation.getEntryAtIndex(index)?.url;
       if (url) this.requireOwnPreview(sessionId, url);
     }
-    if (action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
-    else if (action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
-    else if (action === 'reload') contents.reload();
-    else if (action === 'stop') { tab.loadGeneration++; contents.stop(); }
+    const activeTarget = tab.loadFailure?.url ?? tab.pendingLoad?.url;
+    if (action === 'reload' && activeTarget) this.load(tab, activeTarget);
+    else if (action === 'reload' || action === 'stop' ||
+      (action === 'back' && contents.navigationHistory.canGoBack()) || (action === 'forward' && contents.navigationHistory.canGoForward())) {
+      tab.loadGeneration++;
+      tab.pendingLoad = undefined;
+      tab.loadFailure = undefined;
+      tab.requestedUrl = contents.getURL() || 'about:blank';
+      if (action === 'back') contents.navigationHistory.goBack();
+      else if (action === 'forward') contents.navigationHistory.goForward();
+      else if (action === 'reload') contents.reload();
+      else contents.stop();
+      this.syncPresentation();
+      this.notify(sessionId);
+    }
     return this.state(sessionId);
   }
 
@@ -390,7 +421,7 @@ export class WorkbenchBrowserController {
       nodeIntegration: false, sandbox: true, plugins: true, backgroundThrottling: false } });
     const tab: BrowserTab = { id: view.webContents.id, sessionId, requestedUrl: url, loadGeneration: 0, managed, view, parent: null, file,
       available: BACKGROUND_VIEWPORT, bounds: { x: 0, y: 0, width: 0, height: 0 }, viewport, device: 'desktop', viewportVersion: 0,
-      desktopUserAgent: view.webContents.getUserAgent(), documentReady: false,
+      desktopUserAgent: view.webContents.getUserAgent(), documentReady: false, primaryDocumentReady: false,
       pageId: randomUUID(), frameId: null, contextId: null, attached: false, debuggerOwned: false,
       seq: 0, console: [], network: new Map(), screenshot: null, dialog: null };
     this.tabs.set(tab.id, tab); if (activate || !this.active.has(sessionId)) this.active.set(sessionId, tab.id);
@@ -405,66 +436,127 @@ export class WorkbenchBrowserController {
       }
       return { action: 'deny' };
     });
-    const checkNavigation = (event: { preventDefault(): void }, next: string) => {
+    const checkNavigation = (event: { preventDefault(): void }, next: string, redirect = false) => {
       try {
         const target = tab.file?.url === next ? next : safeUrl(next);
         this.requireOwnPreview(sessionId, target);
-        tab.requestedUrl = target;
+        if (!tab.pendingLoad || tab.pendingLoad.started) tab.requestedUrl = target;
+        if (redirect && tab.pendingLoad?.started) tab.pendingLoad.url = target;
       } catch { event.preventDefault(); }
     };
-    view.webContents.on('will-navigate', checkNavigation);
-    view.webContents.on('will-redirect', (event, next, _same, main) => { if (main) checkNavigation(event, next); });
+    view.webContents.on('will-navigate', event => checkNavigation(event, event.url));
+    view.webContents.on('will-redirect', event => { if (event.isMainFrame) checkNavigation(event, event.url, true); });
     view.webContents.on('did-start-loading', () => this.notify(sessionId));
     view.webContents.on('dom-ready', () => {
-      if (tab.documentReady) return;
-      tab.documentReady = true;
-      tab.bounds = { ...tab.bounds, width: 0 };
-      this.syncPresentation();
-      if (tab.device === 'mobile' && !tab.viewportSetup && !tab.debuggerOwned) this.configureViewportEmulation(tab);
+      tab.primaryDocumentReady = true;
+      if (!tab.documentReady) {
+        tab.documentReady = true;
+        tab.bounds = { ...tab.bounds, width: 0 };
+        this.syncPresentation();
+        if (tab.device === 'mobile' && !tab.viewportSetup && !tab.debuggerOwned) this.configureViewportEmulation(tab);
+      }
+      this.removeInitialBlank(tab);
+      this.notify(sessionId);
     });
     view.webContents.on('did-stop-loading', () => {
       if (tab.bootstrap) return;
-      if (tab.discardBlank && view.webContents.getURL() !== 'about:blank') {
-        const history = view.webContents.navigationHistory;
-        if (history.getActiveIndex() > 0 && history.getEntryAtIndex(0)?.url === 'about:blank') history.removeEntryAtIndex(0);
-        tab.discardBlank = false;
-      }
+      this.removeInitialBlank(tab);
       this.persistMetadata(); this.syncPresentation(); this.notify(sessionId);
     });
-    view.webContents.on('did-navigate', (_event, url) => { if (!tab.bootstrap) tab.requestedUrl = url; });
-    view.webContents.on('did-fail-load', (_event, _code, _reason, url, main) => {
-      if (main && tab.requestedUrl === url) tab.requestedUrl = view.webContents.getURL();
+    const committed = (url: string): void => {
+      if (tab.bootstrap) return;
+      if (tab.pendingLoad?.started && tab.pendingLoad.url === url) tab.pendingLoad = undefined;
+      if (!tab.pendingLoad && !tab.loadFailure) tab.requestedUrl = url;
+      this.syncPresentation(); this.notify(sessionId);
+    };
+    view.webContents.on('did-navigate', (_event, url) => committed(url));
+    view.webContents.on('did-fail-load', (_event, code, reason, url, main) => {
+      if (!main || code === -3 || tab.bootstrap ||
+          (tab.pendingLoad ? !tab.pendingLoad.started || tab.pendingLoad.url !== url : tab.requestedUrl !== url)) return;
+      this.failLoad(tab, url, reason);
     });
     view.webContents.on('page-title-updated', () => this.notify(sessionId));
-    view.webContents.on('did-start-navigation', (_event, _url, _same, main) => { if (main) this.invalidate(tab); });
-    view.webContents.on('did-navigate-in-page', () => this.invalidate(tab));
-    view.webContents.on('render-process-gone', () => { tab.documentReady = false; this.invalidate(tab); this.notify(sessionId); });
+    view.webContents.on('did-start-navigation', event => {
+      if (!event.isMainFrame || event.isSameDocument) return;
+      tab.primaryDocumentReady = false;
+      if (!tab.bootstrap && !tab.pendingLoad) {
+        tab.requestedUrl = event.url;
+        tab.loadFailure = undefined;
+      }
+      this.invalidate(tab);
+    });
+    view.webContents.on('did-navigate-in-page', (_event, url, main) => { if (main) { this.invalidate(tab); committed(url); } });
+    view.webContents.on('render-process-gone', () => {
+      tab.documentReady = tab.primaryDocumentReady = false;
+      tab.loadGeneration++; this.invalidate(tab);
+      this.failLoad(tab, tab.pendingLoad?.url ?? tab.requestedUrl, 'ERR_RENDERER_GONE');
+    });
     view.webContents.debugger.on('message', (_event, method, params, childSessionId) => this.debuggerEvent(tab, method, params as Record<string, any>, childSessionId));
     view.webContents.debugger.on('detach', () => {
       tab.debuggerOwned = false;
       if (tab.attached) { tab.attached = false; tab.contextId = null; tab.frameId = null; this.notify(sessionId); }
     });
-    if (viewport === 'mobile' && url !== 'about:blank') {
-      // Configure the live target on a blank document before requesting the site.
+    if (viewport === 'mobile' || url === 'about:blank') {
+      // Start a fresh renderer for the blank tab and explicit mobile emulation. Address input
+      // arriving immediately after New must wait for this navigation to settle.
       tab.discardBlank = true;
       tab.bootstrap = Promise.resolve().then(async () => {
         if (this.tabs.get(tab.id) === tab) await view.webContents.loadURL('about:blank');
-      }).catch(() => undefined).finally(() => { tab.bootstrap = undefined; });
+      }).catch(() => undefined).finally(() => {
+        tab.bootstrap = undefined;
+        if (this.tabs.get(tab.id) === tab) this.notify(sessionId);
+      });
     }
-    this.ensureClient(); this.syncPresentation(); this.load(tab, url); this.persistMetadata(); this.notify(sessionId);
+    this.ensureClient(); this.syncPresentation();
+    if (url !== 'about:blank') this.load(tab, url);
+    this.persistMetadata(); this.notify(sessionId);
     return tab;
+  }
+
+  private removeInitialBlank(tab: BrowserTab): void {
+    if (!tab.discardBlank || tab.bootstrap || !this.hasPage(tab)) return;
+    const history = tab.view.webContents.navigationHistory;
+    if (history.getActiveIndex() > 0 && history.getEntryAtIndex(0)?.url === 'about:blank' && !history.removeEntryAtIndex(0)) return;
+    tab.discardBlank = false;
+  }
+
+  private failLoad(tab: BrowserTab, url: string, reason: string): void {
+    const code = /\bERR_[A-Z0-9_]+\b/.exec(reason)?.[0] ?? 'ERR_FAILED';
+    tab.loadFailure = { url, code };
+    tab.pendingLoad = undefined;
+    tab.requestedUrl = tab.view.webContents.getURL() || 'about:blank';
+    this.syncPresentation(); this.persistMetadata(); this.notify(tab.sessionId);
   }
 
   private load(tab: BrowserTab, url: string): void {
     const generation = ++tab.loadGeneration;
-    void (async () => {
+    const previous = tab.nativeLoad;
+    const intent = { url, started: false };
+    tab.pendingLoad = intent;
+    tab.requestedUrl = url;
+    tab.loadFailure = undefined;
+    this.notify(tab.sessionId);
+    const current = () => this.tabs.get(tab.id) === tab && tab.loadGeneration === generation;
+    const run = (async () => {
       await tab.bootstrap;
-      await tab.viewportSetup;
-      if (this.tabs.get(tab.id) !== tab || tab.loadGeneration !== generation) return;
+      if (!current()) return;
+      if (previous && tab.view.webContents.isLoadingMainFrame()) {
+        // Electron can abort a second loadURL while the previous navigation is committing.
+        tab.view.webContents.stop();
+        await Promise.race([previous, delay(600, undefined, { ref: false })]);
+      }
+      if (tab.viewportSetup) await Promise.race([tab.viewportSetup, delay(600, undefined, { ref: false })]);
+      if (!current()) return;
       this.requireOwnPreview(tab.sessionId, url);
-      tab.requestedUrl = url;
+      intent.started = true;
       await tab.view.webContents.loadURL(url);
-    })().catch(() => undefined);
+    })().catch(error => {
+      if (current() && tab.pendingLoad === intent) this.failLoad(tab, intent.url, String(error));
+    }).finally(() => {
+      if (tab.nativeLoad === run) tab.nativeLoad = undefined;
+      if (current() && tab.pendingLoad === intent) { tab.pendingLoad = undefined; this.notify(tab.sessionId); }
+    });
+    tab.nativeLoad = run;
   }
 
   private attachParent(tab: BrowserTab, window: BrowserWindow): void {
@@ -513,7 +605,7 @@ export class WorkbenchBrowserController {
     for (const tab of this.tabs.values()) {
       const visible = !!presentation?.visible && presentation.tabId === tab.id && presentation.sessionId === tab.sessionId &&
         this.active.get(tab.sessionId) === tab.id && !!window && !window.isDestroyed() && window.isVisible() &&
-        !window.isMinimized() && !this.previewConflict(tab);
+        !window.isMinimized() && this.hasPage(tab) && !this.previewConflict(tab);
       if (visible && window) {
         const area = boundedRect(presentation!.bounds, window);
         if (area.width > 0 && area.height > 0) tab.available = area;
@@ -576,10 +668,12 @@ export class WorkbenchBrowserController {
 
   async context(sessionId: string, tabId: number): Promise<WorkbenchBrowserContext> {
     const tab = this.requireTab(sessionId, tabId), pageId = tab.pageId;
-    const url = tab.view.webContents.getURL();
-    if (tab.view.webContents.isLoading() || (!/^https?:/.test(url) && tab.file?.url !== url.split('#', 1)[0])) throw new Error('Wait for the page to finish loading.');
+    const contents = tab.view.webContents, url = contents.getURL();
+    // Electron's isolated script API waits for loading to stop, even after the DOM is ready.
+    if (!this.hasPage(tab) || this.loading(tab) || contents.isLoadingMainFrame() ||
+      (!/^https?:/.test(url) && tab.file?.url !== url.split('#', 1)[0])) throw new Error('Wait for the page to finish loading.');
     this.requireOwnPreview(sessionId, url);
-    const pageText = await tab.view.webContents.executeJavaScriptInIsolatedWorld(1003, [{
+    const pageText = await contents.executeJavaScriptInIsolatedWorld(1003, [{
       code: `(() => {
         const selection = String(globalThis.getSelection() ?? '').trim().slice(0, 6000);
         if (selection) return { selection };
@@ -596,16 +690,16 @@ export class WorkbenchBrowserController {
     this.restoreSessionTabs(sessionId);
     const state = this.state(sessionId);
     const tab = state.activeId === null ? undefined : this.tabs.get(state.activeId);
-    if (!tab || tab.bootstrap || this.previewConflict(tab) || tab.view.webContents.isLoading()) return { ...state, image: null };
+    if (!tab || !this.hasPage(tab) || this.previewConflict(tab) || this.loading(tab)) return { ...state, image: null };
     const pageId = tab.pageId, viewportVersion = tab.viewportVersion;
     await tab.viewportSetup;
     const image = await this.capturePreview(tab);
     if (!image || image.isEmpty() || !this.tabs.has(tab.id) || this.active.get(sessionId) !== tab.id ||
-        tab.pageId !== pageId || tab.viewportVersion !== viewportVersion) {
+        tab.pageId !== pageId || tab.viewportVersion !== viewportVersion || this.loading(tab) || this.previewConflict(tab) || !this.hasPage(tab)) {
       return { ...this.state(sessionId), image: null };
     }
     const sized = image.getSize().width > 1000 ? image.resize({ width: 1000 }) : image;
-    return { ...state, image: { tabId: tab.id, src: `data:image/jpeg;base64,${sized.toJPEG(72).toString('base64')}` } };
+    return { ...this.state(sessionId), image: { tabId: tab.id, src: `data:image/jpeg;base64,${sized.toJPEG(72).toString('base64')}` } };
   }
 
   private async capturePreview(tab: BrowserTab): Promise<NativeImage | null> {
@@ -863,7 +957,8 @@ export class WorkbenchBrowserController {
     const owned = [...this.tabs.values()].filter(tab => tab.sessionId === sessionId).filter(tab => !filter || `${tab.view.webContents.getTitle()} ${tab.view.webContents.getURL()}`.toLowerCase().includes(filter));
     const values = owned.slice(offset, offset + limit).map(tab => ({ tabId: `${this.browserId}:${tab.id}`, title: this.publicTab(tab).title, url: this.publicTab(tab).url,
       viewport: tab.viewport, device: tab.device,
-      active: this.active.get(sessionId) === tab.id, pinned: false, status: tab.view.webContents.isLoading() ? 'loading' : 'complete', owned: tab.attached, claimed: tab.attached, protected: false,
+      active: this.active.get(sessionId) === tab.id, pinned: false, status: this.loading(tab) ? 'loading' : 'complete', owned: tab.attached, claimed: tab.attached, protected: false,
+      ...(tab.loadFailure ? { loadError: tab.loadFailure.code } : {}),
       access: { snapshot: tab.attached ? 'interactive' : 'attach-required', input: tab.attached ? 'available' : 'attach-required' } }));
     const nextOffset = offset + values.length; return { value: { browserId: this.browserId, tabs: values, total: owned.length, truncated: nextOffset < owned.length,
       nextOffset: nextOffset < owned.length ? nextOffset : null, guidance: 'These are app-owned Workbench browser tabs for this exact OneCode session.' } };
@@ -943,6 +1038,8 @@ export class WorkbenchBrowserController {
           const url = safeUrl(String(args.url ?? ''));
           this.requireOwnPreview(tab.sessionId, url);
           tab.loadGeneration++;
+          tab.pendingLoad = undefined;
+          tab.loadFailure = undefined;
           const prior = tab.requestedUrl;
           tab.requestedUrl = url;
           try {

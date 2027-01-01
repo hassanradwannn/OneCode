@@ -1,5 +1,5 @@
 import { workbenchContextText, type WorkbenchBrowserState } from '../shared/workbench-browser.js';
-import { el, icon, toast } from './dom.js';
+import { el, icon, setIcon, toast } from './dom.js';
 import { t, ui } from './i18n.js';
 import { WORK_PANEL_RESIZE_EVENT } from './work-panel-resize.js';
 
@@ -8,7 +8,8 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
   const toolbar = el('div', 'workbench-browser-toolbar');
   const back = el('button', 'btn btn-icon') as HTMLButtonElement; back.type = 'button'; back.append(icon('i-back')); ui(back, 'title', () => t('Back'));
   const forward = el('button', 'btn btn-icon') as HTMLButtonElement; forward.type = 'button'; forward.append(icon('i-arrow-right')); ui(forward, 'title', () => t('Forward'));
-  const reload = el('button', 'btn btn-icon') as HTMLButtonElement; reload.type = 'button'; reload.append(icon('i-retry')); ui(reload, 'title', () => t('Reload'));
+  const reload = el('button', 'btn btn-icon') as HTMLButtonElement; reload.type = 'button';
+  const reloadIcon = icon('i-retry'); reload.append(reloadIcon); ui(reload, 'title', () => t('Reload'));
   const address = document.createElement('input'); address.className = 'workbench-browser-address'; address.type = 'text'; address.spellcheck = false;
   address.autocomplete = 'off'; ui(address, 'aria-label', () => t('Search or enter address')); ui(address, 'placeholder', () => t('Search or enter address'));
   const agent = el('span', 'workbench-browser-agent'); agent.hidden = true; agent.append(icon('i-bolt'), el('span', '', () => t('Agent control')));
@@ -22,13 +23,20 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
   toolbar.append(back, forward, reload, address, actions);
   const viewport = el('div', 'workbench-browser-viewport');
   viewport.setAttribute('role', 'region'); viewport.setAttribute('aria-label', t('Browser page'));
-  const empty = el('div', 'workbench-browser-empty', () => t('Open a tab to browse a page here.')); viewport.append(empty);
+  const empty = el('div', 'workbench-browser-empty', () => t('Enter an address to open a page.'));
+  empty.setAttribute('role', 'status'); viewport.append(empty);
   const conflict = el('div', 'workbench-browser-empty', () => t('Another chat owns this preview port. Open a different URL.'));
   conflict.hidden = true; conflict.setAttribute('role', 'status'); viewport.append(conflict);
+  const failure = el('div', 'workbench-browser-empty');
+  const failedMessage = el('span'); failedMessage.setAttribute('role', 'status');
+  const retry = el('button', 'btn', () => t('Retry')) as HTMLButtonElement; retry.type = 'button';
+  failure.append(failedMessage, retry); failure.hidden = true; viewport.append(failure);
   pane.append(toolbar, viewport);
 
   let sessionId: string | null = null, state: WorkbenchBrowserState | null = null, shown = false, generation = 0, request = 0, frame = 0;
+  let addressEdited = false;
   const current = () => state?.tabs.find(tab => tab.id === state?.activeId) ?? null;
+  const pageUrl = () => { const url = current()?.url; return url && url !== 'about:blank' ? url : ''; };
   const dock = () => pane.closest('.work-dock-right');
   const resizing = () => dock()?.parentElement?.classList.contains('is-resizing-work-panel') === true;
 
@@ -43,13 +51,13 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
     });
   }
   function schedulePresentation(): void {
-    if (frame) cancelAnimationFrame(frame);
+    if (frame) return;
     frame = requestAnimationFrame(() => { frame = 0; present(); });
   }
   function present(): void {
     const id = sessionId, tab = current();
     if (!id) return;
-    if (!tab || tab.previewConflict || !shown || pane.hidden || !viewport.isConnected || document.visibilityState === 'hidden') {
+    if (!tab || tab.previewConflict || tab.loadError || tab.hasPage === false || !shown || pane.hidden || !viewport.isConnected || document.visibilityState === 'hidden') {
       hideNative(id); return;
     }
     // The native child does not follow renderer layout animations.
@@ -69,14 +77,22 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
     state = next;
     const active = current();
     back.disabled = !active?.canGoBack; forward.disabled = !active?.canGoForward; reload.disabled = !active;
-    ui(reload, 'title', () => t(active?.loading ? 'Stop loading' : 'Reload'));
+    const reloadLabel = () => t(active?.loading ? 'Stop loading' : active?.loadError ? 'Retry loading page' : 'Reload');
+    setIcon(reloadIcon, active?.loading ? 'i-x' : 'i-retry');
+    ui(reload, 'title', reloadLabel); ui(reload, 'aria-label', reloadLabel);
     agent.hidden = !active?.modelControlled; agent.title = active?.modelControlled ? t('The coding agent can interact with this exact tab.') : '';
-    empty.hidden = !!active; conflict.hidden = !active?.previewConflict;
+    const blocked = !!active?.previewConflict;
+    const failed = !blocked && !!active?.loadError;
+    empty.hidden = (!!active && active.hasPage !== false) || blocked || failed;
+    ui(empty, 'textContent', () => t(active?.loading ? 'Loading page…' : 'Enter an address to open a page.'));
+    conflict.hidden = !blocked; failure.hidden = !failed;
+    ui(failedMessage, 'textContent', () => t('Could not load the page ({0}).', [active?.loadError ?? '']));
     address.disabled = !active;
-    context.disabled = !active || active.loading || !/^(?:https?|file):/.test(active.url) || active.previewConflict === true;
-    if (previous?.id !== active?.id || document.activeElement !== address) address.value = active?.url ?? '';
+    context.disabled = !active || active.loading || active.contextReady === false || failed || !/^(?:https?|file):/.test(active.url) || blocked;
+    if (previous?.id !== active?.id) addressEdited = false;
+    if (!addressEdited) address.value = pageUrl();
     options.onTabsChanged?.();
-    if (!active || active.previewConflict) { if (sessionId) hideNative(sessionId); }
+    if (!active || blocked || failed || active.hasPage === false) { if (sessionId) hideNative(sessionId); }
     else schedulePresentation();
   }
 
@@ -116,11 +132,17 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
   };
   back.addEventListener('click', () => history('back')); forward.addEventListener('click', () => history('forward'));
   reload.addEventListener('click', () => history(current()?.loading ? 'stop' : 'reload'));
+  retry.addEventListener('click', () => history('reload'));
+  address.addEventListener('input', () => { addressEdited = true; });
+  address.addEventListener('blur', () => { addressEdited = false; address.value = pageUrl(); });
   address.addEventListener('keydown', event => {
-    if (event.key !== 'Enter') return;
+    if (event.key !== 'Enter' || event.isComposing) return;
     event.preventDefault();
     const tab = current(), url = address.value.trim();
-    if (tab && url) void apply(id => window.api.workbenchBrowserNavigate(id, tab.id, url));
+    if (tab && url && !event.repeat) {
+      addressEdited = false;
+      void apply(id => window.api.workbenchBrowserNavigate(id, tab.id, url));
+    }
   });
   file.addEventListener('click', () => { if (sessionId) hideNative(sessionId); void apply(id => window.api.workbenchBrowserOpenFile(id)); });
   context.addEventListener('click', async () => {
