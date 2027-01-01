@@ -46,7 +46,7 @@ export const pluginCatalog: PluginCatalogEntry[] = [
     fields: [],
     tools: ['create_entities', 'create_relations', 'add_observations', 'read_graph', 'search_nodes'],
     instructions: [
-      'Windows installers include a private Node.js/npm fallback. On other platforms, install a supported Node.js release including npm from https://nodejs.org/.',
+      'OneCode installers include a private Node.js/npm runtime. Source builds can use an installed Node.js release from https://nodejs.org/.',
       'Memory data survives plugin updates in a separate data directory. Uninstall removes its local data. Enable only the tools you want exposed.',
     ],
   },
@@ -62,7 +62,7 @@ export const pluginCatalog: PluginCatalogEntry[] = [
     fields: [],
     tools: ['browser_navigate', 'browser_snapshot', 'browser_click', 'browser_fill_form', 'browser_tabs', 'browser_take_screenshot'],
     instructions: [
-      'Install Node.js 20+ and Google Chrome.',
+      'Install Google Chrome for Playwright. OneCode installers include the Node.js runtime.',
       'This integration launches its own browser. External processes have your operating-system permissions.',
     ],
   },

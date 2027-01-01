@@ -203,6 +203,9 @@ mac:
     - from: resources/packaging/node/darwin/${arch}
       to: node
       filter: ['bin/**', 'lib/**', 'LICENSE', 'README.md', 'CHANGELOG.md', 'runtime.json', 'SHASUMS256.txt']
+    - from: resources/packaging/node/darwin/${arch}/lib/node_modules
+      to: node/lib/node_modules
+      filter: ['**/*']
 
 linux:
   target:

@@ -302,9 +302,13 @@ if (targetPlatform === 'win32') {
   runExecutable(node, ['-p', 'JSON.stringify({version:process.version,arch:process.arch})'], NODE_RUNTIME.version);
   const metadata = JSON.parse(readFileSync(path.join(resourcesDir, 'node/runtime.json'), 'utf8'));
   runExecutable(node, [path.join(resourcesDir, 'node/lib/node_modules/npm/bin/npm-cli.js'), '--version'], metadata.npm);
+  for (const cli of ['npm', 'npx']) {
+    runExecutable(path.join(resourcesDir, 'node/bin', cli), ['--version'], metadata.npm);
+  }
 }
 if (targetPlatform === 'darwin') {
   runExecutable(path.join(resourcesDir, 'desktop/macos-dictation'), ['--check'], 'OneCode macOS dictation helper');
+  runExecutable('/usr/bin/codesign', ['--verify', '--deep', '--strict', path.join(resourcesDir, 'cua-driver/CuaDriver.app')]);
   runExecutable(cuaExecutable, ['--version'], cuaVersion);
 }
 if (targetPlatform === 'linux') {

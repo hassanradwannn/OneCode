@@ -66,16 +66,33 @@ export async function stageNodeRuntime(platform, arch) {
     if (names.length !== 1 || names[0] !== asset.archiveRoot) throw new Error('Unexpected official Node archive layout');
     const source = path.join(extracted, asset.archiveRoot);
     // Keep npm's complete dependency/license tree, the untouched Node executable and its notices.
-    const files = asset.platform === 'win32'
-      ? ['node.exe', 'node_modules', 'LICENSE', 'README.md', 'CHANGELOG.md']
-      : ['bin', 'lib', 'LICENSE', 'README.md', 'CHANGELOG.md'];
-    for (const file of files) await cp(path.join(source, file), path.join(stage, file), {
-      recursive: true,
-      // Materialize the official npm/npx bin entries for portable package verification.
-      ...(file === 'bin' ? { dereference: true } : {})
-    });
-    if (asset.platform === 'win32') for (const file of ['npm', 'npm.cmd', 'npm.ps1', 'npx', 'npx.cmd', 'npx.ps1'])
-      if (existsSync(path.join(source, file))) await cp(path.join(source, file), path.join(stage, file));
+    const windows = asset.platform === 'win32';
+    const files = windows ? ['node.exe', 'node_modules'] : ['lib'];
+    for (const file of [...files, 'LICENSE', 'README.md', 'CHANGELOG.md']) {
+      await cp(path.join(source, file), path.join(stage, file), { recursive: true });
+    }
+    if (windows) {
+      for (const file of ['npm', 'npm.cmd', 'npm.ps1', 'npx', 'npx.cmd', 'npx.ps1']) {
+        if (existsSync(path.join(source, file))) await cp(path.join(source, file), path.join(stage, file));
+      }
+    } else {
+      const bin = path.join(stage, 'bin');
+      await mkdir(bin);
+      await cp(path.join(source, 'bin/node'), path.join(bin, 'node'));
+      // A dereferenced JS entry point resolves its own relative imports from the wrong folder.
+      // Shims keep the original layout and work after moving the app or copying its private Node.
+      const launchers = {
+        npm: 'npm/bin/npm-cli.js',
+        npx: 'npm/bin/npx-cli.js',
+        corepack: 'corepack/dist/corepack.js'
+      };
+      for (const [name, entry] of Object.entries(launchers)) {
+        if (!existsSync(path.join(stage, 'lib/node_modules', entry))) continue;
+        await writeFile(path.join(bin, name),
+          `#!/bin/sh\nbin=$(/usr/bin/dirname "$0")\nexec "$bin/node" "$bin/../lib/node_modules/${entry}" "$@"\n`,
+          { mode: 0o755 });
+      }
+    }
     const npmPackage = asset.platform === 'win32'
       ? path.join(stage, 'node_modules/npm/package.json')
       : path.join(stage, 'lib/node_modules/npm/package.json');

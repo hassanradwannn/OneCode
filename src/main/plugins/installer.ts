@@ -233,9 +233,9 @@ export async function installSource(source: PluginSource, dir: string): Promise<
   )
     throw new Error('Specify a package name and an explicit version (no URLs or version ranges)');
   if (source.kind === 'npm') {
-    // Use npm's JS entry point on Windows: .cmd files need a shell and untrusted shell interpolation is not acceptable.
-    const privateRuntime = process.platform === 'linux' ? await stablePluginNodeRuntime(dir) : bundledNodeRuntime();
-    let node = process.platform === 'linux' && privateRuntime
+    const relocatable = process.platform === 'linux' || process.platform === 'darwin';
+    const privateRuntime = relocatable ? await stablePluginNodeRuntime(dir) : bundledNodeRuntime();
+    let node = relocatable && privateRuntime
       ? privateRuntime.node
       : await findExecutable('node').catch(() => privateRuntime?.node ?? null);
     if (!node) throw new Error('The Node.js plugin runtime is unavailable. Reinstall OneCode or install the standard Node.js distribution.');
@@ -249,6 +249,7 @@ export async function installSource(source: PluginSource, dir: string): Promise<
       dir,
       `${source.package}@${source.version}`,
     ];
+    // The JS entry point also avoids invoking a .cmd file through a shell on Windows.
     if (privateRuntime && node === privateRuntime.node) {
       await runInstaller(node, [privateRuntime.npm, ...args], dir);
     } else if (process.platform === 'win32') {
