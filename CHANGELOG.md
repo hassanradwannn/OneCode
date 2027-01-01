@@ -1,8 +1,8 @@
 # OneCode changelog
 
-## [2.0.1] — 2027-01-01
+## [2.0.2] — 2027-01-01
 
-Workbench follows the agent’s cursor, keeps previews responsive during page loads, and offers Retry when a page fails. Remote groups streamed model thinking into one collapsible block per turn. See [2.0.1 notes](docs/release-notes/v2.0.1.md).
+Continue automatically when Gemini reports a per-turn tool cutoff in a progress summary. Workbench follows the agent’s cursor, keeps previews responsive during page loads, and offers Retry when a page fails. Remote groups streamed model thinking into one collapsible block per turn. See [2.0.2 notes](docs/release-notes/v2.0.2.md).
 
 ## [2.0.0] — 2027-01-01
 

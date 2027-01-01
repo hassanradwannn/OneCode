@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.0.2': {
+    lead: () => 'Continue tool-using chats automatically and follow the agent in Workbench.',
+    highlights: [
+      { icon: 'i-retry', title: () => 'Continue after a Gemini tool cutoff', text: () => 'OneCode recognizes the cutoff in a status update and continues the turn by checking jobs that already started.' },
+      { icon: 'i-browser', title: () => 'Workbench navigation and cursor', text: () => 'Keep the current address through redirects, retry failed loads, and follow the agent’s clicks, drags, and wheel input.' },
+      { icon: 'i-chat', title: () => 'One thinking block per turn', text: () => 'Remote keeps model thinking in one collapsible block that updates in place.' }
+    ]
+  },
   '2.0.1': {
     lead: () => 'See where the agent acts in Workbench and fold model thinking into one block in Remote.',
     highlights: [
