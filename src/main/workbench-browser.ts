@@ -17,6 +17,7 @@ const SESSION_ID = /^[0-9a-z-]{8,64}$/i;
 const MAX_TABS = 24;
 const STATE_NAME = 'workbench-browser';
 const BACKGROUND_VIEWPORT = { x: 0, y: 0, width: 1200, height: 780 };
+const DRAG_STEP_DELAY_MS = 20;
 const CHROMIUM_VERSION = process.versions.chrome ?? '0.0.0.0';
 const MOBILE_USER_AGENT = `Mozilla/5.0 (Linux; Android 13; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROMIUM_VERSION} Mobile Safari/537.36`;
 type RestoredTab = { url: string; active: boolean; managed?: boolean; viewport?: WorkbenchViewportMode };
@@ -25,6 +26,10 @@ interface BrowserRestoreState { version: 1; tabs: Array<RestoredTab & { sessionI
 interface BrowserConsoleRow { seq: number; pageId: string; level: string; message: string; url?: string; timestamp: number }
 interface BrowserNetworkRow { seq: number; requestId: string; pageId: string; url: string; method?: string; status?: number; mimeType?: string; failed?: string; finished?: boolean }
 interface ScreenshotState { id: string; pageId: string; width: number; height: number; scale: number; fullPage: boolean; viewport: Record<string, number> }
+type MouseInput = {
+  type: 'mouseMoved' | 'mousePressed' | 'mouseReleased' | 'mouseWheel';
+  x: number; y: number; button?: string; buttons?: number; clickCount?: number; deltaX?: number; deltaY?: number;
+};
 interface BrowserTab {
   id: number;
   sessionId: string;
@@ -55,6 +60,7 @@ interface BrowserTab {
   contextId: number | null;
   attached: boolean;
   debuggerOwned: boolean;
+  cursorSequence: number;
   seq: number;
   console: BrowserConsoleRow[];
   network: Map<string, BrowserNetworkRow>;
@@ -423,7 +429,7 @@ export class WorkbenchBrowserController {
       available: BACKGROUND_VIEWPORT, bounds: { x: 0, y: 0, width: 0, height: 0 }, viewport, device: 'desktop', viewportVersion: 0,
       desktopUserAgent: view.webContents.getUserAgent(), documentReady: false, primaryDocumentReady: false,
       pageId: randomUUID(), frameId: null, contextId: null, attached: false, debuggerOwned: false,
-      seq: 0, console: [], network: new Map(), screenshot: null, dialog: null };
+      cursorSequence: 0, seq: 0, console: [], network: new Map(), screenshot: null, dialog: null };
     this.tabs.set(tab.id, tab); if (activate || !this.active.has(sessionId)) this.active.set(sessionId, tab.id);
     view.webContents.setWindowOpenHandler(details => {
       if (!this.disposing && this.active.get(sessionId) === tab.id &&
@@ -817,17 +823,22 @@ export class WorkbenchBrowserController {
 
   private async isolatedContext(tab: BrowserTab): Promise<{ id: number; frameId: string }> {
     if (tab.contextId && tab.frameId) return { id: tab.contextId, frameId: tab.frameId };
+    const pageId = tab.pageId;
     const tree = await this.send(tab, 'Page.getFrameTree'); const frameId = tree.frameTree?.frame?.id;
     if (!frameId) throw new Error('BROWSER_FRAME_UNAVAILABLE');
-    const world = await this.send(tab, 'Page.createIsolatedWorld', { frameId, worldName: `onecode-workbench-${tab.pageId}`, grantUniveralAccess: false });
+    if (tab.pageId !== pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
+    const world = await this.send(tab, 'Page.createIsolatedWorld', { frameId, worldName: `onecode-workbench-${pageId}`, grantUniveralAccess: false });
+    if (tab.pageId !== pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
     if (!Number.isInteger(world.executionContextId)) throw new Error('BROWSER_FRAME_UNAVAILABLE');
     tab.contextId = world.executionContextId; tab.frameId = frameId; return { id: tab.contextId!, frameId };
   }
 
   private async page(tab: BrowserTab, operation: string, args: Record<string, unknown>): Promise<any> {
+    const pageId = tab.pageId;
     const context = await this.isolatedContext(tab);
+    if (tab.pageId !== pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
     if (args.frameId && args.frameId !== context.frameId) throw new Error('BROWSER_FRAME_UNAVAILABLE: this Workbench browser currently exposes the top document only.');
-    const expression = `(${workbenchBrowserPage.toString()})(${JSON.stringify(operation)},${JSON.stringify({ ...args, pageId: tab.pageId })})`;
+    const expression = `(${workbenchBrowserPage.toString()})(${JSON.stringify(operation)},${JSON.stringify({ ...args, pageId })})`;
     const result = await this.send(tab, 'Runtime.evaluate', { expression, contextId: context.id, returnByValue: true, awaitPromise: true, timeout: 5000 });
     if (result.exceptionDetails) throw new Error(`BROWSER_JAVASCRIPT_ERROR: ${String(result.exceptionDetails.exception?.description || result.exceptionDetails.text).slice(0, 1200)}`);
     return result.result?.value;
@@ -893,31 +904,47 @@ export class WorkbenchBrowserController {
       await this.page(tab, 'select', { ref: args.ref, values: args.values });
     } else {
       const viewportVersion = tab.viewportVersion;
+      const requirePointerTarget = () => {
+        if (tab.pageId !== args.pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
+        if (tab.viewportVersion !== viewportVersion) throw new Error('BROWSER_SCREENSHOT_STALE: the viewport changed. Observe the page again.');
+      };
+      const dispatch = async (input: MouseInput) => {
+        const sequence = ++tab.cursorSequence;
+        await this.send(tab, 'Input.dispatchMouseEvent', input);
+        if (tab.pageId === args.pageId && tab.viewportVersion === viewportVersion) {
+          void this.page(tab, 'cursor', { ...input, sequence }).catch(() => undefined);
+        }
+      };
       const from = await this.point(tab, args);
       await this.authorize(command, allowed);
-      if (tab.pageId !== args.pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
-      if (tab.viewportVersion !== viewportVersion) throw new Error('BROWSER_SCREENSHOT_STALE: the viewport changed. Observe the page again.');
-      void this.page(tab, 'cursor', { ...from, pressed: action === 'click' || action === 'drag' }).catch(() => undefined);
-      if (action === 'scroll') await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', ...from, deltaX: Number(args.deltaX) || 0, deltaY: Number(args.deltaY) || 0 });
+      requirePointerTarget();
+      if (action === 'scroll') await dispatch({ type: 'mouseWheel', ...from, deltaX: Number(args.deltaX) || 0, deltaY: Number(args.deltaY) || 0 });
       else {
-        await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', ...from });
+        await dispatch({ type: 'mouseMoved', ...from });
         if (action === 'click') {
           const button = typeof args.button === 'string' ? args.button : 'left'; const count = Math.max(1, Math.min(3, Number(args.clickCount) || 1));
           for (let click = 1; click <= count; click++) {
-            await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button, clickCount: click });
-            await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...from, button, clickCount: click });
+            requirePointerTarget();
+            await dispatch({ type: 'mousePressed', ...from, button, clickCount: click });
+            await dispatch({ type: 'mouseReleased', ...from, button, clickCount: click });
           }
         } else if (action === 'drag') {
           const to = await this.point(tab, { ref: args.toRef, x: args.toX, y: args.toY, screenshotId: args.screenshotId });
           await this.authorize(command, allowed);
-          if (tab.pageId !== args.pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
-          if (tab.viewportVersion !== viewportVersion) throw new Error('BROWSER_SCREENSHOT_STALE: the viewport changed. Observe the page again.');
-          await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', clickCount: 1 });
+          requirePointerTarget();
+          let last = from;
+          await dispatch({ type: 'mousePressed', ...from, button: 'left', clickCount: 1 });
           try {
-            for (let step = 1; step <= 10; step++) await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + (to.x - from.x) * step / 10,
-              y: from.y + (to.y - from.y) * step / 10, button: 'left', buttons: 1 });
-          } finally { await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', ...to, button: 'left', clickCount: 1 }).catch(() => undefined); }
-          if (tab.pageId === args.pageId) void this.page(tab, 'cursor', to).catch(() => undefined);
+            for (let step = 1; step <= 10; step++) {
+              // Give the compositor time to show each part of the same dispatched gesture.
+              await delay(DRAG_STEP_DELAY_MS);
+              await this.authorize(command, allowed);
+              requirePointerTarget();
+              const next = { x: from.x + (to.x - from.x) * step / 10, y: from.y + (to.y - from.y) * step / 10 };
+              await dispatch({ type: 'mouseMoved', ...next, button: 'left', buttons: 1 });
+              last = next;
+            }
+          } finally { await dispatch({ type: 'mouseReleased', ...last, button: 'left', clickCount: 1 }).catch(() => undefined); }
         } else if (action !== 'hover') throw new Error('BROWSER_ACTION_UNKNOWN');
       }
     }

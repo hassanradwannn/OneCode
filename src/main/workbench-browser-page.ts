@@ -4,31 +4,48 @@
  * table and are invalidated by the main process whenever the top document navigates.
  */
 export function workbenchBrowserPage(operation: string, args: Record<string, unknown>): unknown {
-  const root = globalThis as typeof globalThis & { __onecodeWorkbenchBrowser?: { pageId: string; refs: Map<string, Element>; next: number; cursor?: HTMLElement } };
+  type Cursor = { marker: HTMLElement; arrow: SVGSVGElement; pulse: HTMLElement; sequence: number; hide?: ReturnType<typeof setTimeout> };
+  const root = globalThis as typeof globalThis & { __onecodeWorkbenchBrowser?: { pageId: string; refs: Map<string, Element>; next: number; cursor?: Cursor } };
   const pageId = String(args.pageId ?? '');
   let state = root.__onecodeWorkbenchBrowser;
   if (!state || state.pageId !== pageId) {
-    state?.cursor?.remove();
+    clearTimeout(state?.cursor?.hide);
+    state?.cursor?.marker.remove();
     state = root.__onecodeWorkbenchBrowser = { pageId, refs: new Map(), next: 0 };
   }
   if (operation === 'cursor') {
     if (typeof args.x !== 'number' || typeof args.y !== 'number' || !Number.isFinite(args.x) || !Number.isFinite(args.y)) return false;
-    if (!state.cursor?.isConnected) {
+    const sequence = Number(args.sequence);
+    if (!Number.isSafeInteger(sequence) || sequence <= (state.cursor?.sequence ?? 0)) return false;
+    if (!state.cursor?.marker.isConnected) {
       const marker = document.createElement('div');
       marker.setAttribute('aria-hidden', 'true');
-      Object.assign(marker.style, { position: 'fixed', inset: '0 auto auto 0', display: 'block', width: '24px', height: '28px',
-        pointerEvents: 'none', zIndex: '2147483647', contain: 'strict' });
+      marker.setAttribute('data-onecode-workbench-cursor', '');
+      marker.style.cssText = 'all:initial!important;position:fixed!important;inset:0 auto auto 0!important;width:24px!important;height:28px!important;pointer-events:none!important;z-index:2147483647!important;display:block!important;transition:opacity 150ms ease!important;';
       const shadow = marker.attachShadow({ mode: 'closed' });
+      const pulse = document.createElement('span');
+      Object.assign(pulse.style, { position: 'absolute', left: '-5px', top: '-5px', width: '14px', height: '14px', boxSizing: 'border-box',
+        border: '2px solid #61b8ff', borderRadius: '50%', opacity: '0' });
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('viewBox', '0 0 24 28');
+      Object.assign(svg.style, { display: 'block', width: '24px', height: '28px', transformOrigin: '2px 2px' });
       const arrow = document.createElementNS(svg.namespaceURI, 'path');
       arrow.setAttribute('d', 'M2 2l18 13-8 1.2-3.4 7.2z');
       arrow.setAttribute('fill', '#61b8ff'); arrow.setAttribute('stroke', '#101a29'); arrow.setAttribute('stroke-width', '2');
-      svg.append(arrow); shadow.append(svg); document.documentElement.append(marker); state.cursor = marker;
+      svg.append(arrow); shadow.append(pulse, svg); document.documentElement.append(marker);
+      state.cursor = { marker, arrow: svg, pulse, sequence: 0 };
     }
-    const location = `translate(${args.x}px, ${args.y}px)`;
-    state.cursor.style.transform = location;
-    if (args.pressed === true) state.cursor.animate([{ transform: `${location} scale(.75)` }, { transform: location }], { duration: 220 });
+    const cursor = state.cursor;
+    cursor.sequence = sequence;
+    cursor.marker.style.setProperty('transform', `translate3d(${args.x - 2}px, ${args.y - 2}px, 0)`, 'important');
+    cursor.marker.style.setProperty('opacity', '1', 'important');
+    cursor.arrow.style.transform = args.type === 'mousePressed' || args.buttons === 1 ? 'scale(.8)' : '';
+    if (args.type === 'mousePressed' || args.type === 'mouseWheel') {
+      for (const animation of cursor.pulse.getAnimations()) animation.cancel();
+      cursor.pulse.animate([{ opacity: .9, transform: 'scale(.65)' }, { opacity: 0, transform: 'scale(2)' }], { duration: 300, easing: 'ease-out' });
+    }
+    clearTimeout(cursor.hide);
+    cursor.hide = setTimeout(() => cursor.marker.style.setProperty('opacity', '0', 'important'), 1700);
     return true;
   }
   const fail = (message: string): never => { throw new Error(message); };
