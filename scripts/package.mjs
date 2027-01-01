@@ -16,6 +16,8 @@ function value(name, fallback) {
 const platform = normalizePlatform(value('platform', process.platform));
 const arches = value('arch', process.arch).split(',').map((item) => normalizeArch(item.trim()));
 const dirOnly = args.includes('--dir');
+const dmgOnly = args.includes('--dmg-only');
+if (dmgOnly && (platform !== 'darwin' || dirOnly)) throw new Error('--dmg-only requires a full macOS package');
 const channel = value('channel', 'stable');
 if (!['stable', 'beta'].includes(channel)) throw new Error('Build channel must be stable or beta');
 const outputDir = channel === 'beta' ? 'release-beta' : 'release';
@@ -54,6 +56,7 @@ for (const arch of arches) {
   const builderArgs = [
     path.join('node_modules', 'electron-builder', 'out', 'cli', 'cli.js'),
     PLATFORM_INFO[platform].builderFlag,
+    ...(dmgOnly ? ['dmg'] : []),
     `--${arch}`,
     '--publish',
     'never'

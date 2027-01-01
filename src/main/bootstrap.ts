@@ -1,6 +1,6 @@
 /**
- * Immutable packaged entry point. Linux application hotfixes never rewrite the mounted
- * AppImage/DEB resources; this loader may select a previously verified sidecar application layer
+ * Immutable packaged entry point. Application hotfixes retain the installed native runtime.
+ * This loader may select a previously verified sidecar application layer
  * whose runtime fingerprint still matches the complete base that is executing it.
  *
  * Keep this file self-contained apart from Node/Electron built-ins. Its packaged hash is part of
@@ -15,7 +15,7 @@ import { app } from 'electron';
 const requireHere = createRequire(__filename);
 // Inventory the real archive bytes. Electron's node:fs presents app.asar as a virtual
 // directory; native require below still owns execution inside the verified archive.
-const { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } =
+const { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } =
   requireHere('original-fs') as typeof import('node:fs');
 
 declare const __ONECODE_BUILD_CHANNEL__: 'stable' | 'beta';
@@ -26,7 +26,7 @@ const APP_ID = BUILD_CHANNEL === 'beta' ? 'io.onecode.desktop.beta' : 'io.onecod
 const VERSION = /^\d+\.\d+\.\d+$/;
 const HEX = /^[a-f0-9]{64}$/;
 const LAYER_DIR = /^[A-Za-z0-9._-]{1,120}$/;
-type LinuxRuntime = { schema: 2; platform: 'linux'; arch: string; id: string; baseVersion: string };
+type PosixRuntime = { schema: 2 | 3; platform: 'linux' | 'darwin'; arch: string; id: string; baseVersion: string };
 type LayerFile = { path: string; size: number; sha256: string };
 type ActiveLayer = { schema: 2; version: string; runtime: string; baseVersion: string; directory: string; files: LayerFile[] };
 type AppImageIdentity = { target: string; appDir: string; executable: string; resources: string; dev: number; ino: number; size: number; mtimeMs: number };
@@ -142,7 +142,7 @@ function directoryUnlinked(file: string): boolean {
   try { const stat = lstatSync(file); return stat.isDirectory() && !stat.isSymbolicLink(); } catch { return false; }
 }
 function diagnostic(message: string): void {
-  try { appendFileSync(path.join(app.getPath('userData'), 'app.log'), `${new Date().toISOString()} warn linux application layer: ${message.slice(0, 500)}\n`); } catch { /* logging cannot block startup */ }
+  try { appendFileSync(path.join(app.getPath('userData'), 'app.log'), `${new Date().toISOString()} warn application layer: ${message.slice(0, 500)}\n`); } catch { /* logging cannot block startup */ }
 }
 function safeRelative(name: unknown): name is string {
   return typeof name === 'string' && name.length < 240 && /^[A-Za-z0-9@_+./ -]+$/.test(name) &&
@@ -188,27 +188,69 @@ function recoverFailedLayer(layers: string): void {
   }
 }
 
-function activeLinuxLayer(): { root: string; appAsar: string; version: string; runtime: string } | null {
-  if (!app.isPackaged || process.platform !== 'linux') return null;
+function macLayerFiles(root: string, active: ActiveLayer, runtime: unknown): LayerFile[] {
+  // This verifier and its public key are part of the sealed bundle, outside the profile.
+  const contract = requireHere(path.join(process.resourcesPath, 'updater', 'hotfix-contract.cjs')) as typeof import('../../resources/updater/hotfix-contract.cjs');
+  const file = fileInside(root, contract.MAC_LAYER_MANIFEST);
+  if (!file || lstatSync(file).size > contract.SIGNED_MANIFEST_LIMIT) throw new Error('macOS update signature is missing or oversized');
+  const manifest = contract.signedMacManifest(readFileSync(file));
+  const base = contract.runtime(runtime);
+  if (base.platform !== 'darwin' || base.arch !== process.arch || base.baseVersion !== active.baseVersion ||
+      (base.channel ?? 'stable') !== BUILD_CHANNEL || !contract.compatibleBase(base, manifest) ||
+      manifest.runtime !== active.runtime || manifest.version !== active.version ||
+      active.directory !== `${manifest.version}-${manifest.runtime.slice(0, 16)}` ||
+      !atLeastVersion(manifest.version, base.baseVersion)) throw new Error('signed macOS layer does not match this installation');
+
+  // Reject adjacent code and unlisted resources, including an app.asar.unpacked shadow tree.
+  const files = new Set([contract.MAC_LAYER_MANIFEST, ...manifest.files.map(entry => entry.path)]);
+  const directories = new Set<string>();
+  for (const name of files) {
+    for (let parent = path.posix.dirname(name); parent !== '.'; parent = path.posix.dirname(parent)) directories.add(parent);
+  }
+  function inspect(prefix: string): void {
+    for (const entry of readdirSync(path.join(root, prefix), { withFileTypes: true })) {
+      const relative = prefix + entry.name;
+      if (entry.isDirectory() && directories.has(relative)) inspect(relative + '/');
+      else if (!entry.isFile() || !files.has(relative)) throw new Error('macOS application layer has an unsigned path');
+    }
+  }
+  inspect('');
+  return manifest.files;
+}
+
+function atLeastVersion(version: string, base: string): boolean {
+  const parts = version.split('.').map(Number), minimum = base.split('.').map(Number);
+  for (let index = 0; index < minimum.length; index++) {
+    if (parts[index] !== minimum[index]) return parts[index]! > minimum[index]!;
+  }
+  return true;
+}
+
+function activeApplicationLayer(): { root: string; appAsar: string; version: string; runtime: string } | null {
+  const mac = process.platform === 'darwin';
+  if (!app.isPackaged || (!mac && process.platform !== 'linux')) return null;
   const runtimeFile = path.join(process.resourcesPath, 'updater', 'runtime.json');
-  const layers = path.join(app.getPath('userData'), 'application-layers');
+  const layers = path.join(app.getPath('userData'), mac ? 'macos-application-layers' : 'application-layers');
   if (!existsSync(layers)) return null;
   if (!directoryUnlinked(layers)) { diagnostic('application layer owner path is redirected; using bundled application'); return null; }
   recoverFailedLayer(layers);
   const activeFile = path.join(layers, 'active.json');
   if (!regularUnlinked(runtimeFile) || !regularUnlinked(activeFile)) return null;
-  let runtime: LinuxRuntime, active: ActiveLayer;
-  try { runtime = JSON.parse(readFileSync(runtimeFile, 'utf8')) as LinuxRuntime; active = JSON.parse(readFileSync(activeFile, 'utf8')) as ActiveLayer; }
+  let runtime: PosixRuntime, active: ActiveLayer;
+  try { runtime = JSON.parse(readFileSync(runtimeFile, 'utf8')) as PosixRuntime; active = JSON.parse(readFileSync(activeFile, 'utf8')) as ActiveLayer; }
   catch { diagnostic('receipt is unreadable; using bundled application'); return null; }
-  if (runtime.schema !== 2 || runtime.platform !== 'linux' || !HEX.test(runtime.id) || !VERSION.test(runtime.baseVersion) ||
+  if (!runtime || !active || runtime.schema !== (mac ? 3 : 2) || runtime.platform !== process.platform || !HEX.test(runtime.id) || !VERSION.test(runtime.baseVersion) ||
       active.schema !== 2 || !VERSION.test(active.version) || active.runtime !== runtime.id || active.baseVersion !== runtime.baseVersion ||
-      !LAYER_DIR.test(active.directory) || !Array.isArray(active.files) || active.files.length < 1 || active.files.length > 512) {
+      typeof active.directory !== 'string' || !LAYER_DIR.test(active.directory) || (!mac && (!Array.isArray(active.files) || active.files.length < 1 || active.files.length > 512))) {
     diagnostic('receipt does not match this complete base; using bundled application'); return null;
   }
   const root = path.join(layers, active.directory);
   if (!directoryUnlinked(root)) { diagnostic('layer path is missing or redirected; using bundled application'); return null; }
+  let files: LayerFile[];
+  try { files = mac ? macLayerFiles(root, active, runtime) : active.files; }
+  catch (error) { diagnostic((error as Error).message); return null; }
   const seen = new Set<string>(); let total = 0; let appAsar: string | null = null;
-  for (const entry of active.files) {
+  for (const entry of files) {
     if (!entry || !safeRelative(entry.path) || !HEX.test(entry.sha256) || !Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > 192 * 1024 * 1024) {
       diagnostic('layer inventory is invalid; using bundled application'); return null;
     }
@@ -230,10 +272,12 @@ function activeLinuxLayer(): { root: string; appAsar: string; version: string; r
 // A shortcut activation must reach the existing instance before touching shared
 // rollback state. A secondary formerly created/recovered launching.json before
 // index.js acquired its lock, falsely rolling a healthy updated app back.
-if (process.platform === 'linux' && !app.requestSingleInstanceLock()) {
+if ((process.platform === 'linux' || process.platform === 'darwin') && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  const layer = activeLinuxLayer();
+  let layer: ReturnType<typeof activeApplicationLayer> = null;
+  try { layer = activeApplicationLayer(); }
+  catch (error) { diagnostic((error as Error).message); }
   if (layer) {
     (globalThis as typeof globalThis & { __onecodeApplicationLayer?: typeof layer }).__onecodeApplicationLayer = layer;
     requireHere(path.join(layer.appAsar, 'out', 'main', 'index.js'));

@@ -10,8 +10,8 @@ const { readFile, mkdir, writeFile } = rawPromises;
 export type HotfixManifest = sharedContract.Manifest;
 export async function readHotfixManifest(manifestFile: string, version: string, arch = process.arch, platform = process.platform): Promise<HotfixManifest> {
   const bytes = await readFile(manifestFile);
-  if (bytes.length > 256 * 1024) throw Error('Hotfix manifest is too large');
-  const manifest = contract.manifest(JSON.parse(bytes.toString('utf8')));
+  if (bytes.length > (platform === 'darwin' ? contract.SIGNED_MANIFEST_LIMIT : 256 * 1024)) throw Error('Hotfix manifest is too large');
+  const manifest = platform === 'darwin' ? contract.signedMacManifest(bytes) : contract.manifest(JSON.parse(bytes.toString('utf8')));
   if (manifest.version !== version || manifest.arch !== arch || manifest.platform !== platform || (manifest.channel ?? 'stable') !== BUILD_CHANNEL) throw Error('Hotfix manifest names another release, platform, architecture or channel');
   return manifest;
 }
@@ -21,7 +21,7 @@ export async function compatibleHotfix(manifestFile: string, version: string, re
   try { runtime = contract.runtime(JSON.parse(await readFile(path.join(resources, 'updater/runtime.json'), 'utf8'))); }
   catch { return null; }
   if (!contract.compatibleBase(runtime, manifest)) return null;
-  if (manifest.platform === 'linux') return manifest;
+  if (manifest.platform === 'linux' || manifest.platform === 'darwin') return manifest;
   const probe = path.join(resources, `.onecode-hotfix-write-${randomBytes(12).toString('hex')}.tmp`);
   contract.noLinks(probe);
   let handle;
@@ -32,8 +32,15 @@ export async function compatibleHotfix(manifestFile: string, version: string, re
 }
 
 /** Expand only the complete, checksum-verified application snapshot into its own stage. */
-export async function stageHotfix(archive: string, manifest: HotfixManifest): Promise<string> {
+export async function stageHotfix(archive: string, manifest: HotfixManifest, macEnvelopeFile?: string): Promise<string> {
   manifest = contract.manifest(manifest);
+  let macEnvelope: Buffer | undefined;
+  if (manifest.platform === 'darwin') {
+    if (!macEnvelopeFile) throw Error('The macOS capsule requires its signed manifest');
+    macEnvelope = await readFile(macEnvelopeFile);
+    if (JSON.stringify(contract.signedMacManifest(macEnvelope)) !== JSON.stringify(manifest))
+      throw Error('The macOS manifest changed while preparing its capsule');
+  }
   const bytes = await readFile(archive);
   if (bytes.length !== manifest.size || await contract.hash(archive) !== manifest.sha256) throw Error('Hotfix archive checksum or size differs');
   const expected = new Map(manifest.files.map(file => [file.path, file]));
@@ -54,6 +61,6 @@ export async function stageHotfix(archive: string, manifest: HotfixManifest): Pr
   await contract.verify(root, manifest.files);
   const manifestFile = path.join(path.dirname(archive), 'hotfix-manifest.json');
   contract.noLinks(manifestFile);
-  await writeFile(manifestFile, JSON.stringify(manifest));
+  await writeFile(manifestFile, macEnvelope ?? JSON.stringify(manifest));
   return manifestFile;
 }

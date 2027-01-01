@@ -3,6 +3,7 @@ import * as sharedContract from '../../resources/updater/hotfix-contract.cjs';
 import { validate as validateLinuxHandoff } from '../../resources/updater/linux-update-helper.cjs';
 import { isNewer } from '../shared/types.js';
 import { rawFs, rawPromises } from './rawfs.js';
+import { applicationLayerDirectory } from './application-resources.js';
 
 const contract = sharedContract.withFilesystem(rawFs);
 const { lstat, readFile, readdir, realpath, rmdir, unlink } = rawPromises;
@@ -15,9 +16,9 @@ interface Installation {
   userData: string;
   version: string;
   channel: 'stable' | 'beta';
-  installation: 'windows' | 'appimage' | 'deb';
+  installation: 'windows' | 'appimage' | 'deb' | 'macos';
   executable: string;
-  /** The Linux archive selected by the immutable bootstrap for this running app. */
+  /** The archive selected by the immutable bootstrap for this running app. */
   activeLayer?: string;
   /** A staged composite can still need a download from an older release. */
   protectedVersions: readonly string[];
@@ -107,6 +108,15 @@ async function confirmedUpdate(owner: Installation, updates: string): Promise<Su
         pending && (typeof pending.at !== 'number' || prior.at >= pending.at)) return null;
     return { version: prior.version, at: prior.at };
   }
+  if (owner.installation === 'macos') {
+    if (!owner.activeLayer) return null;
+    const layers = applicationLayerDirectory(owner.userData, 'darwin');
+    if (await metadata(path.join(layers, 'launching.json')) || await metadata(path.join(layers, 'rollback.json'))) return 'waiting';
+    const active = await metadata(path.join(layers, 'active.json'));
+    if (active?.version !== owner.version || typeof active.directory !== 'string' || !LAYER.test(active.directory) ||
+        !samePath(path.join(layers, active.directory), owner.activeLayer)) return null;
+    return { version: owner.version, at: Date.now() };
+  }
   const raw = await metadata(path.join(updates, 'linux-handoff.json'));
   if (!raw) return null;
   const record = validateLinuxHandoff(raw);
@@ -117,9 +127,10 @@ async function confirmedUpdate(owner: Installation, updates: string): Promise<Su
   return isNewer(record.version, owner.version) ? null : record;
 }
 
-async function retireLinuxLayers(owner: Installation, confirmed: Success, canContinue: () => boolean,
+async function retireApplicationLayers(owner: Installation, confirmed: Success, canContinue: () => boolean,
   retire: typeof retireDirectory): Promise<number> {
-  const layers = path.join(owner.userData, 'application-layers');
+  const platform = owner.installation === 'macos' ? 'darwin' : 'linux';
+  const layers = applicationLayerDirectory(owner.userData, platform);
   if (!await ownedDirectory(layers) || await metadata(path.join(layers, 'launching.json'))) return 0;
   const rollback = await metadata(path.join(layers, 'rollback.json'));
   // The bootstrap still owns these receipts until its selected application has confirmed startup.
@@ -146,7 +157,8 @@ async function retireLinuxLayers(owner: Installation, confirmed: Success, canCon
     const match = LAYER.exec(name) ?? LAYER_STAGE.exec(name);
     if (!match || isNewer(match[1]!, confirmed.version) ||
         (running && samePath(path.join(layers, name), running))) continue;
-    if (await retire(layers, name, file => contract.mutable(file, 'linux'), payloadDirectory, canContinue)) removed++;
+    if (await retire(layers, name, file => contract.mutable(file, platform) ||
+      (platform === 'darwin' && file === contract.MAC_LAYER_MANIFEST), payloadDirectory, canContinue)) removed++;
   }
   return removed;
 }
@@ -162,8 +174,10 @@ export async function retireUpdateStorage(owner: Installation, canContinue: () =
   if (confirmed === 'waiting') return { ...result, waiting: true };
   if (!confirmed) return result;
   const windows = owner.installation === 'windows';
+  const mac = owner.installation === 'macos';
+  const platform = windows ? 'win32' : mac ? 'darwin' : 'linux';
   if (!windows) {
-    const layers = path.join(owner.userData, 'application-layers');
+    const layers = applicationLayerDirectory(owner.userData, platform);
     if (await metadata(path.join(layers, 'launching.json')) || await metadata(path.join(layers, 'rollback.json')))
       return { ...result, waiting: true };
   }
@@ -174,9 +188,10 @@ export async function retireUpdateStorage(owner: Installation, canContinue: () =
   const prefix = owner.channel === 'beta' ? 'OneCode-Beta-' : 'OneCode-';
   const artifact = new RegExp(windows
     ? `^${prefix}(?:Setup-(?:x64|arm64)\\.exe|Base-(?:x64|arm64)\\.json|Hotfix-(?:x64|arm64)\\.(?:zip|json))(?:\\.part)?$`
-    : `^${prefix}Linux-(?:(?:x64|arm64)\\.AppImage|Base-(?:x64|arm64)\\.json|Hotfix-(?:x64|arm64)\\.(?:zip|json))(?:\\.part)?$`);
+    : mac ? `^${prefix}macOS-Hotfix-(?:x64|arm64)\\.(?:zip|json)(?:\\.part)?$`
+      : `^${prefix}Linux-(?:(?:x64|arm64)\\.AppImage|Base-(?:x64|arm64)\\.json|Hotfix-(?:x64|arm64)\\.(?:zip|json))(?:\\.part)?$`);
   const stageFile = (name: string) => artifact.test(name) || name === 'hotfix-manifest.json' ||
-    (name.startsWith('hotfix-payload/') && contract.mutable(name.slice('hotfix-payload/'.length), windows ? 'win32' : 'linux'));
+    (name.startsWith('hotfix-payload/') && contract.mutable(name.slice('hotfix-payload/'.length), platform));
   const stageDirectory = (name: string) => name === 'hotfix-payload' ||
     (name.startsWith('hotfix-payload/') && payloadDirectory(name.slice('hotfix-payload/'.length)));
   const protectedVersions = new Set(owner.protectedVersions);
@@ -195,6 +210,6 @@ export async function retireUpdateStorage(owner: Installation, canContinue: () =
     if (backup && !isNewer(backup[1]!, confirmed.version) && Number(backup[2]) <= confirmed.at &&
         await retire(updates, name, file => contract.mutable(file, 'win32'), payloadDirectory, canContinue)) result.snapshots++;
   }
-  if (!windows && canContinue()) result.snapshots += await retireLinuxLayers(owner, confirmed, canContinue, retire);
+  if (!windows && canContinue()) result.snapshots += await retireApplicationLayers(owner, confirmed, canContinue, retire);
   return result;
 }

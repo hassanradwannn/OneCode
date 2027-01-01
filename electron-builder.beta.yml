@@ -23,3 +23,5 @@ linux:
   artifactName: OneCode-Beta-Linux-${env.COS_PACKAGE_ARCH}.${ext}
 deb:
   packageName: onecode-beta
+mac:
+  artifactName: OneCode-Beta-macOS-${arch}.${ext}

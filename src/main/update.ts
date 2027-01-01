@@ -24,9 +24,8 @@
  * **What updates itself, and what does not.** Windows, and Linux installed as an AppImage. A
  * Linux `.deb` full packages remain owned by the system package manager. A compatible DEB
  * application capsule uses an explicitly activated user-space layer; native/full upgrades
- * offer the package download. macOS is out entirely: those artifacts ship unsigned and unnotarized
- * (see electron-builder.yml), so an app that silently replaced itself there would be handing
- * Gatekeeper a binary the user never chose to trust.
+ * offer the package download. macOS applies publisher-signed application layers inside the
+ * user's profile. A native macOS runtime replacement uses the system's normal DMG install path.
  *
  * What this module does **not** own: the version of the browser extension. The bridge already
  * learns that from the authenticated `x-extension-version` header of a paired extension, and
@@ -53,7 +52,7 @@ import { startWindowsUpdate } from './update-bootstrap.js';
 import { compatibleHotfix, readHotfixManifest, stageHotfix } from './update-hotfix.js';
 import { inspectLocalBetaUpdate, localBetaUpdateConfig, startLocalBetaUpdate, verifyLocalBetaUpdate, type LocalBetaUpdateConfig } from './beta-update.js';
 import { baseRelease, type LinuxBaseRelease } from '../../resources/updater/hotfix-contract.cjs';
-import { activateLinuxHotfix, stageLinuxHotfix } from './linux-hotfix.js';
+import { activateLinuxHotfix, stageLinuxHotfix, stageMacHotfix } from './linux-hotfix.js';
 import { startLinuxUpdate, linuxUpdateFailure, verifyLinuxSuccessor } from './update-linux.js';
 import { currentAppImageIdentity, installationKind, type AppImageIdentity } from './installation.js';
 import { explicitBrowserUserData } from './browser.js';
@@ -98,11 +97,8 @@ export const STALE_CHECK_MS = 10 * 60_000;
 /**
  * The artifact this exact installation can apply to itself, or null for one that cannot.
  *
- * Null is a normal answer, not a failure: macOS is out by policy, a Linux `.deb` belongs to the
- * system package manager and would need root to replace, and an architecture with no published
- * artifact has nothing to fetch. Those installations are still told a newer version exists —
- * that is what `latest` with a stage of `idle` means, and the notice turns it into a download
- * link — they are simply not updated for.
+ * macOS and DEB use compatible application capsules. When an installation needs a new complete
+ * base outside the internal updater, `latest` with an `idle` stage supplies its download link.
  *
  * `APPIMAGE` identifies the portable file to replace. Its absence does not prove a DEB:
  * the immutable bootstrap separately verifies dpkg ownership and isolates directory builds.
@@ -146,7 +142,7 @@ function appImageIdentityMatches(identity: AppImageIdentity | undefined, target:
 /**
  * The published file an installation that cannot update itself should download, or null.
  *
- * macOS and a Linux `.deb` are told about a release but never replaced from here (see above).
+ * macOS and a Linux `.deb` use this for a release that requires a new complete base.
  * Pointing their "Get update" at the exact file for this machine, instead of the release page,
  * saves the search for the right one of thirteen assets. The download still happens in the
  * user's browser, so macOS applies its normal quarantine and Gatekeeper checks to it.
@@ -192,9 +188,9 @@ const CLEAR: UpdateStatus = {
 };
 
 let status: UpdateStatus = CLEAR;
-let staged: { version: string; file: string; kind: 'installer' | 'appimage' | 'hotfix' | 'linux-hotfix' | 'composite' | 'linux-composite'; target: string; digest: string; appImageIdentity?: AppImageIdentity; hotfix?: string; hotfixDigest?: string; baseVersion?: string; base?: LinuxBaseRelease; patchFile?: string; patchDigest?: string } | null = null;
-type PreparedLinuxLayer = { layer: Awaited<ReturnType<typeof stageLinuxHotfix>>; successor: Awaited<ReturnType<typeof verifyLinuxSuccessor>> };
-let preparedLinuxLayer: PreparedLinuxLayer | null = null;
+let staged: { version: string; file: string; kind: 'installer' | 'appimage' | 'hotfix' | 'linux-hotfix' | 'mac-hotfix' | 'composite' | 'linux-composite'; target: string; digest: string; appImageIdentity?: AppImageIdentity; hotfix?: string; hotfixDigest?: string; baseVersion?: string; base?: LinuxBaseRelease; patchFile?: string; patchDigest?: string } | null = null;
+type PreparedLayer = { layer: Awaited<ReturnType<typeof stageLinuxHotfix>>; successor: Awaited<ReturnType<typeof verifyLinuxSuccessor>> | null };
+let preparedApplicationLayer: PreparedLayer | null = null;
 let betaStaged: { config: LocalBetaUpdateConfig; currentRevision: string; targetRevision: string } | null = null;
 let pass: Promise<void> | null = null;
 let retentionPass: Promise<void> | null = null;
@@ -305,7 +301,7 @@ export function startUpdateChecks(): void {
  * A download already in progress keeps custody. A later download joins any active cleanup. */
 export function retireUpdatesAfterReady(isQuitting: () => boolean): void {
   const installation = installationKind();
-  if (retentionStarted || LOCAL_BETA_UPDATE || (installation !== 'windows' && installation !== 'appimage' && installation !== 'deb')) return;
+  if (retentionStarted || LOCAL_BETA_UPDATE || (installation !== 'windows' && installation !== 'appimage' && installation !== 'deb' && installation !== 'macos')) return;
   const executable = installation === 'appimage' ? currentAppImageIdentity()?.target : process.execPath;
   if (!executable) return;
   retentionStarted = true;
@@ -417,7 +413,7 @@ async function runPass(): Promise<void> {
   logInfo(`update: ${release.version} is available; this app is ${APP_VERSION}`);
   const artifact = stagedArtifact();
   const kind = installationKind();
-  const hotfixCapable = artifact?.kind === 'installer' || artifact?.kind === 'appimage' || kind === 'deb';
+  const hotfixCapable = artifact?.kind === 'installer' || artifact?.kind === 'appimage' || kind === 'deb' || kind === 'macos';
   const manualAvailability = async (knownDigests?: Map<string, string>): Promise<void> => {
     const name = manualDownloadName();
     const available = !name || (knownDigests ?? await releaseDigests(release.version)).has(name);
@@ -449,7 +445,8 @@ async function runPass(): Promise<void> {
   // neither adopting a file nor fetching one happens without it.
   const digests = await releaseDigests(release.version);
   const prefix = BUILD_CHANNEL === 'beta' ? 'OneCode-Beta-' : 'OneCode-';
-  const hotfixName = process.platform === 'linux' ? `${prefix}Linux-Hotfix-${process.arch}.json` : `${prefix}Hotfix-${process.arch}.json`;
+  const hotfixPlatform = process.platform === 'linux' ? 'Linux-' : process.platform === 'darwin' ? 'macOS-' : '';
+  const hotfixName = `${prefix}${hotfixPlatform}Hotfix-${process.arch}.json`;
   const hotfixDigest = hotfixCapable ? digests.get(hotfixName) : undefined;
   if (hotfixDigest) {
     const manifestFile = await adopt(release.version, hotfixName, hotfixDigest) ?? await download(release.version, hotfixName, hotfixDigest);
@@ -462,19 +459,20 @@ async function runPass(): Promise<void> {
         reportDownload(bytes, manifest.size);
       });
       set({ downloadPhase: 'extracting', downloadBytes: manifest.size, downloadTotalBytes: manifest.size });
-      const hotfix = await stageHotfix(file, manifest);
+      const hotfix = await stageHotfix(file, manifest, manifest.platform === 'darwin' ? manifestFile : undefined);
       const hotfixDigest = await fileDigest(hotfix);
       staged = process.platform === 'linux'
         ? { version: release.version, file, kind: 'linux-hotfix', target: '', digest: manifest.sha256, hotfix, hotfixDigest,
           appImageIdentity: kind === 'appimage' ? appImageEvidence({ kind, target: currentAppImageIdentity()?.target ?? '' }) : undefined }
-        : { version: release.version, file, kind: 'hotfix', target: artifact?.target ?? '', digest: manifest.sha256, hotfix, hotfixDigest };
+        : { version: release.version, file, kind: manifest.platform === 'darwin' ? 'mac-hotfix' : 'hotfix',
+          target: artifact?.target ?? '', digest: manifest.sha256, hotfix, hotfixDigest };
       set({ latest: release.version, stage: 'ready', downloadPercent: 100 });
       logInfo(`update: ${release.version} application hotfix is verified and ready; native runtime retained`);
       return;
     }
     const needsBase = artifact && !digests.has(artifact.name) &&
       ((process.platform === 'win32' && artifact.kind === 'installer') || (process.platform === 'linux' && artifact.kind === 'appimage'));
-    if (needsBase && manifest.base) {
+    if (needsBase && manifest.base && manifest.base.platform !== 'darwin') {
       if (manifest.base.platform !== process.platform) throw Error('The hotfix names a base for another platform');
       if (digests.get(manifest.archive) !== manifest.sha256) throw Error('The hotfix manifest differs from release checksums');
       if (!isNewer(release.version, manifest.base.version)) throw Error('A hotfix-only release requires an earlier complete base');
@@ -879,18 +877,18 @@ function checkInstallIntent(): Promise<void> {
       }
       if (!current() || !await waitForIdle()) return;
     }
-    if (ready.kind === 'linux-hotfix') {
-      let layer: PreparedLinuxLayer['layer'] | undefined;
+    if (ready.kind === 'linux-hotfix' || ready.kind === 'mac-hotfix') {
+      let layer: PreparedLayer['layer'] | undefined;
       try {
-        if (!ready.hotfix) throw new Error('The Linux application layer manifest is missing');
+        if (!ready.hotfix) throw new Error('The application layer manifest is missing');
         if (ready.appImageIdentity && !appImageIdentityMatches(ready.appImageIdentity, ready.appImageIdentity.target))
           throw new Error('The mounted AppImage identity changed');
-        const successor = await verifyLinuxSuccessor(ready.appImageIdentity?.target ?? process.execPath);
+        const successor = ready.kind === 'linux-hotfix' ? await verifyLinuxSuccessor(ready.appImageIdentity?.target ?? process.execPath) : null;
         if (!current()) return;
-        layer = await stageLinuxHotfix(ready.hotfix);
+        layer = ready.kind === 'mac-hotfix' ? await stageMacHotfix(ready.hotfix) : await stageLinuxHotfix(ready.hotfix);
         if (!current()) return;
         if (whenIdle && !await waitForIdle()) return;
-        preparedLinuxLayer = { layer, successor };
+        preparedApplicationLayer = { layer, successor };
         layer = undefined;
       } catch (error) {
         if (current()) { cancelUpdateInstall(); set({ installError: (error as Error).message }); }
@@ -1016,21 +1014,28 @@ export async function applyStagedUpdate(): Promise<void> {
   const ready = staged;
   const relaunch = runAfterInstall;
   const prepare = requestedMode === 'now' ? null : prepareUpdateHandoff;
-  const preparedLayer = preparedLinuxLayer;
-  preparedLinuxLayer = null;
+  const preparedLayer = preparedApplicationLayer;
+  preparedApplicationLayer = null;
   staged = null;
   runAfterInstall = false;
   if (!ready) return;
   try {
+    if (ready.kind === 'mac-hotfix') {
+      if (!preparedLayer) throw new Error('The verified macOS application layer was not prepared');
+      await prepare?.(ready.version);
+      await preparedLayer.layer.activate(async () => { app.relaunch(); });
+      return;
+    }
     if (ready.kind === 'linux-hotfix') {
-      if (!preparedLayer) throw new Error('The verified Linux application layer was not prepared');
+      if (!preparedLayer?.successor) throw new Error('The verified Linux application layer was not prepared');
+      const successor = preparedLayer.successor;
       if (ready.appImageIdentity && !appImageIdentityMatches(ready.appImageIdentity, ready.appImageIdentity.target))
         throw new Error('The mounted AppImage identity changed');
       await prepare?.(ready.version);
       await preparedLayer.layer.activate(async () => {
-        await startLinuxUpdate({ version: ready.version, executable: preparedLayer.successor.executable,
-          digest: preparedLayer.successor.digest, installation: ready.appImageIdentity ? 'appimage' : 'deb',
-          browserUserData: explicitBrowserUserData(), bridgePorts: launchBridgePorts() }, preparedLayer.successor);
+        await startLinuxUpdate({ version: ready.version, executable: successor.executable,
+          digest: successor.digest, installation: ready.appImageIdentity ? 'appimage' : 'deb',
+          browserUserData: explicitBrowserUserData(), bridgePorts: launchBridgePorts() }, successor);
       });
       return;
     }
@@ -1097,7 +1102,7 @@ export async function applyStagedUpdate(): Promise<void> {
 
 /** Test seam: forgets the pass, the staged file and everything reported about them. */
 export function resetUpdateForTests(): void {
-  preparedLinuxLayer = null;
+  preparedApplicationLayer = null;
   runAfterInstall = false;
   cancelUpdateInstall();
   busyProjection = updateBusyReasons; installTarget = currentWindowsInstallTarget; windowsDownload = downloadWindowsUpdate;

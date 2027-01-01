@@ -6,6 +6,7 @@ import yaml from 'js-yaml';
 import { LINUX_DICTATION_RUNTIME, NODE_RUNTIME, RIPGREP, TUNNEL_CLIENT } from './packaging-versions.mjs';
 import { assertWindowsPackageIsolation } from './verify-windows-package.mjs';
 import { normalizeArch, normalizePlatform, PLATFORM_INFO } from './packaging-targets.mjs';
+import hotfixContract from '../resources/updater/hotfix-contract.cjs';
 
 const repository = path.resolve(import.meta.dirname, '..');
 const releaseDir = path.join(repository, process.env.ONECODE_PACKAGE_OUTPUT === 'release-beta' ? 'release-beta' : 'release');
@@ -55,9 +56,9 @@ const nativeDir = `${targetPlatform}-${targetArch}`;
 let resourcesDir;
 let appExecutable;
 if (targetPlatform === 'darwin') {
-  const appBundle = path.join(packageRoot, 'OneCode.app');
+  const appBundle = path.join(packageRoot, `${product}.app`);
   resourcesDir = path.join(appBundle, 'Contents', 'Resources');
-  appExecutable = path.join(appBundle, 'Contents', 'MacOS', 'OneCode');
+  appExecutable = path.join(appBundle, 'Contents', 'MacOS', product);
 } else {
   resourcesDir = path.join(packageRoot, 'resources');
   appExecutable = path.join(packageRoot, targetPlatform === 'win32' ? channel === 'beta' ? 'onecode-beta.exe' : 'OneCode.exe' : channel === 'beta' ? 'onecode-beta' : 'onecode');
@@ -307,6 +308,9 @@ if (targetPlatform === 'win32') {
   }
 }
 if (targetPlatform === 'darwin') {
+  const runtime = hotfixContract.runtime(JSON.parse(readFileSync(required('updater/runtime.json'), 'utf8')));
+  if (runtime.platform !== 'darwin' || runtime.arch !== targetArch || runtime.baseVersion !== expectedVersion)
+    throw new Error('Packaged macOS updater runtime differs from the installed base');
   runExecutable(path.join(resourcesDir, 'desktop/macos-dictation'), ['--check'], 'OneCode macOS dictation helper');
   runExecutable('/usr/bin/codesign', ['--verify', '--deep', '--strict', path.join(resourcesDir, 'cua-driver/CuaDriver.app')]);
   runExecutable(cuaExecutable, ['--version'], cuaVersion);

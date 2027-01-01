@@ -3,6 +3,9 @@
 const path = require('node:path');
 const crypto = require('node:crypto');
 const HEX = /^[a-f0-9]{64}$/;
+const MAC_UPDATE_PUBLIC_KEY = 'MCowBQYDK2VwAyEAu3U8654qXW3Rppjwt1VJuGDdKNgBNyIvgLoekpB+cJo=';
+const SIGNED_MANIFEST_LIMIT = 512 * 1024;
+const MAC_LAYER_MANIFEST = 'signed-update.json';
 function withFilesystem(fs) {
 function relative(name) {
   return typeof name === 'string' && name.length < 240 && /^[A-Za-z0-9@_+./ -]+$/.test(name) &&
@@ -11,7 +14,8 @@ function relative(name) {
 function mutable(name, platform = 'win32') {
   return relative(name) && (['app.asar', 'THIRD-PARTY-NOTICES.txt'].includes(name) ||
     (platform === 'win32' && name === 'WINDOWS-SETUP.md') ||
-    name.startsWith('extension/') || name.startsWith('skills/') || /^updater\/[A-Za-z0-9_-]+\.cjs$/.test(name));
+    name.startsWith('extension/') || name.startsWith('skills/') ||
+    (platform !== 'darwin' && /^updater\/[A-Za-z0-9_-]+\.cjs$/.test(name)));
 }
 function noLinks(file) {
   for (let item = path.resolve(file); ; item = path.dirname(item)) {
@@ -77,10 +81,11 @@ function runtimeId(...args) {
 function runtime(value) {
   const windows = value?.schema === 1 && value.platform === 'win32';
   const linux = value?.schema === 2 && value.platform === 'linux' && HEX.test(value.loader);
-  if ((!windows && !linux) || !['x64','arm64'].includes(value.arch) || !/^\d+\.\d+\.\d+$/.test(value.electron)) throw Error('Invalid hotfix runtime');
+  const mac = value?.schema === 3 && value.platform === 'darwin' && HEX.test(value.loader);
+  if ((!windows && !linux && !mac) || !['x64','arm64'].includes(value.arch) || !/^\d+\.\d+\.\d+$/.test(value.electron)) throw Error('Invalid hotfix runtime');
   entries(value.files, false, value.platform);
   if(value.baseVersion!==undefined && (typeof value.baseVersion!=='string' || !/^\d+\.\d+\.\d+$/.test(value.baseVersion))) throw Error('Invalid installed base version');
-  if(linux && !value.baseVersion) throw Error('Linux hotfix runtime must name its complete base');
+  if((linux || mac) && !value.baseVersion) throw Error('Hotfix runtime must name its complete base');
   const channel = value.channel ?? 'stable';
   if (!['stable', 'beta'].includes(channel)) throw Error('Invalid hotfix channel');
   const expected = windows
@@ -102,7 +107,8 @@ function manifest(value) {
   const channel = value?.channel ?? 'stable', prefix = channel === 'beta' ? 'OneCode-Beta-' : 'OneCode-';
   const windows = value?.schema === 1 && value.platform === 'win32' && value.archive === `${prefix}Hotfix-${value.arch}.zip`;
   const linux = value?.schema === 2 && value.platform === 'linux' && value.archive === `${prefix}Linux-Hotfix-${value.arch}.zip`;
-  if (!['stable','beta'].includes(channel) || (!windows && !linux) || !/^\d+\.\d+\.\d+$/.test(value.version) || !['x64','arm64'].includes(value.arch) ||
+  const mac = value?.schema === 3 && value.platform === 'darwin' && value.archive === `${prefix}macOS-Hotfix-${value.arch}.zip` && value.base;
+  if (!['stable','beta'].includes(channel) || (!windows && !linux && !mac) || !/^\d+\.\d+\.\d+$/.test(value.version) || !['x64','arm64'].includes(value.arch) ||
       !HEX.test(value.runtime) || !HEX.test(value.sha256) ||
       !Number.isSafeInteger(value.size) || value.size < 1 || value.size > 64 * 1024 * 1024) throw Error('Invalid hotfix manifest');
   entries(value.files, true, value.platform);
@@ -113,12 +119,26 @@ function manifest(value) {
   }
   return value;
 }
+// The immutable macOS bootstrap also calls this before executing any profile-owned code.
+function signedMacManifest(bytes) {
+  if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > SIGNED_MANIFEST_LIMIT) throw Error('Invalid signed macOS update manifest size');
+  const envelope = JSON.parse(bytes.toString('utf8'));
+  if (typeof envelope?.document !== 'string' || typeof envelope.signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature))
+    throw Error('Invalid macOS update signature envelope');
+  const key = crypto.createPublicKey({ key: Buffer.from(MAC_UPDATE_PUBLIC_KEY, 'base64'), format: 'der', type: 'spki' });
+  if (!crypto.verify(null, Buffer.from(envelope.document, 'utf8'), key, Buffer.from(envelope.signature, 'base64')))
+    throw Error('macOS update signature did not verify');
+  const verified = manifest(JSON.parse(envelope.document));
+  if (verified.platform !== 'darwin') throw Error('The signed capsule is for another platform');
+  return verified;
+}
 function baseRelease(value) {
   const channel=value?.channel ?? 'stable',prefix=channel==='beta'?'OneCode-Beta-':'OneCode-';
   const windows = value?.schema===1 && value.platform==='win32' && value.installer===`${prefix}Setup-${value.arch}.exe`;
   const linux = value?.schema===2 && value.platform==='linux' && value.installer===`${prefix}Linux-${value.arch}.AppImage`;
+  const mac = value?.schema===3 && value.platform==='darwin' && value.installer===`${prefix}macOS-${value.arch}.dmg`;
   const expectedTag=channel==='beta'?`beta-v${value?.version}`:`v${value?.version}`;
-  if(!['stable','beta'].includes(channel) || (value.tag!==undefined && value.tag!==expectedTag) || (channel==='beta' && value.tag!==expectedTag) || (!windows && !linux) || !/^\d+\.\d+\.\d+$/.test(value.version) || !['x64','arm64'].includes(value.arch) ||
+  if(!['stable','beta'].includes(channel) || (value.tag!==undefined && value.tag!==expectedTag) || (channel==='beta' && value.tag!==expectedTag) || (!windows && !linux && !mac) || !/^\d+\.\d+\.\d+$/.test(value.version) || !['x64','arm64'].includes(value.arch) ||
     !HEX.test(value.runtime) || !HEX.test(value.sha256) || !Number.isSafeInteger(value.size) || value.size<1 || value.size>1024*1024*1024) throw Error('Invalid full release descriptor');
   return value;
 }
@@ -132,6 +152,7 @@ async function verify(root, files) {
     if (!stat.isFile() || stat.size !== file.size || await hash(resolved) !== file.sha256) throw Error('Hotfix resource does not match its verified inventory');
   });
 }
-return { mutable, noLinks, location, hash, inventory, runtimeId, runtime, manifest, baseRelease, compatibleBase, verify };
+return { mutable, noLinks, location, hash, inventory, runtimeId, runtime, manifest, baseRelease, compatibleBase, verify,
+  signedMacManifest, SIGNED_MANIFEST_LIMIT, MAC_LAYER_MANIFEST };
 }
 module.exports = { ...withFilesystem(require('node:fs')), withFilesystem };

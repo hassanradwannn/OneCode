@@ -3,6 +3,7 @@ import path from 'node:path';
 import * as sharedContract from '../../resources/updater/hotfix-contract.cjs';
 import { app } from 'electron';
 import { rawFs, rawPromises } from './rawfs.js';
+import { applicationLayerDirectory } from './application-resources.js';
 
 const contract = sharedContract.withFilesystem(rawFs);
 const { copyFile, mkdir, readFile, rename, rm, writeFile, lstat } = rawPromises;
@@ -26,10 +27,11 @@ async function existingActive(file: string): Promise<unknown | null> {
  * The immutable bootstrap validates this same inventory again before executing it, and its
  * launching marker rolls back if the successor dies before a ready main window confirms startup.
  */
-export async function stageLinuxHotfix(manifestFile: string, replacementBase?: sharedContract.LinuxBaseRelease) {
-  if (process.platform !== 'linux' || !app.isPackaged) throw new Error('Linux application hotfixes require a packaged Linux build');
-  const manifest = contract.manifest(JSON.parse(await readFile(manifestFile, 'utf8')));
-  if (manifest.platform !== 'linux') throw new Error('The staged hotfix is not a Linux application layer');
+async function stageApplicationLayer(manifestFile: string, platform: 'linux' | 'darwin', replacementBase?: sharedContract.LinuxBaseRelease) {
+  if (process.platform !== platform || !app.isPackaged) throw new Error('Application hotfixes require their matching packaged runtime');
+  const bytes = await readFile(manifestFile);
+  const manifest = platform === 'darwin' ? contract.signedMacManifest(bytes) : contract.manifest(JSON.parse(bytes.toString('utf8')));
+  if (manifest.platform !== platform) throw new Error('The staged hotfix is for another platform');
   let runtimeId: string, baseVersion: string;
   if (replacementBase) {
     const base = contract.baseRelease(replacementBase);
@@ -40,8 +42,8 @@ export async function stageLinuxHotfix(manifestFile: string, replacementBase?: s
   } else {
     const runtimeFile = path.join(process.resourcesPath, 'updater', 'runtime.json');
     const runtime = contract.runtime(JSON.parse(await readFile(runtimeFile, 'utf8')));
-    if (runtime.platform !== 'linux' || !runtime.baseVersion || !contract.compatibleBase(runtime, manifest))
-      throw new Error('The Linux hotfix does not match this complete runtime');
+    if (runtime.platform !== platform || !runtime.baseVersion || !contract.compatibleBase(runtime, manifest))
+      throw new Error('The hotfix does not match this complete runtime');
     runtimeId = runtime.id; baseVersion = runtime.baseVersion;
   }
 
@@ -49,7 +51,7 @@ export async function stageLinuxHotfix(manifestFile: string, replacementBase?: s
   contract.noLinks(payload);
   await contract.verify(payload, manifest.files);
 
-  const layers = path.join(app.getPath('userData'), 'application-layers');
+  const layers = applicationLayerDirectory(app.getPath('userData'), platform);
   contract.noLinks(layers);
   await mkdir(layers, { recursive: true });
   contract.noLinks(layers);
@@ -57,7 +59,7 @@ export async function stageLinuxHotfix(manifestFile: string, replacementBase?: s
   const requireSettledLayer = async () => {
     try {
       await lstat(launching);
-      throw new Error('The current Linux application layer has not finished startup');
+      throw new Error('The current application layer has not finished startup');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -68,7 +70,7 @@ export async function stageLinuxHotfix(manifestFile: string, replacementBase?: s
   const final = path.join(layers, directory);
   const stage = path.join(layers, `.stage-${directory}-${randomBytes(8).toString('hex')}`);
   contract.noLinks(stage);
-  await mkdir(stage, { recursive: false });
+  await mkdir(stage, { recursive: false, mode: 0o700 });
   try {
     for (const entry of manifest.files) {
       const source = contract.location(payload, entry.path), destination = contract.location(stage, entry.path);
@@ -76,6 +78,7 @@ export async function stageLinuxHotfix(manifestFile: string, replacementBase?: s
       await copyFile(source, destination);
     }
     await contract.verify(stage, manifest.files);
+    if (platform === 'darwin') await writeFile(path.join(stage, contract.MAC_LAYER_MANIFEST), bytes, { mode: 0o600 });
   } catch (error) {
     await rm(stage, { recursive: true, force: true }).catch(() => undefined);
     throw error;
@@ -91,6 +94,10 @@ export async function stageLinuxHotfix(manifestFile: string, replacementBase?: s
       // still-running predecessor. Preserve its exact snapshot for rollback.
       if ((prior as { directory?: string } | null)?.directory === directory) {
         await contract.verify(final, manifest.files);
+        if (platform === 'darwin') {
+          const signed = contract.location(final, contract.MAC_LAYER_MANIFEST);
+          if (!(await readFile(signed)).equals(bytes)) throw new Error('The existing macOS layer signature differs');
+        }
         await handoff?.();
         return;
       }
@@ -111,6 +118,14 @@ export async function stageLinuxHotfix(manifestFile: string, replacementBase?: s
       await rm(stage, { recursive: true, force: true });
     },
   };
+}
+
+export function stageLinuxHotfix(manifestFile: string, replacementBase?: sharedContract.LinuxBaseRelease) {
+  return stageApplicationLayer(manifestFile, 'linux', replacementBase);
+}
+
+export function stageMacHotfix(manifestFile: string) {
+  return stageApplicationLayer(manifestFile, 'darwin');
 }
 
 export async function activateLinuxHotfix(manifestFile: string, replacement?: {

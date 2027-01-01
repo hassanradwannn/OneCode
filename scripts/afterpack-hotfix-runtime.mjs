@@ -9,8 +9,11 @@ import { getAppUpdatePublishConfiguration } from 'app-builder-lib/out/publish/Pu
 import { serializeToYaml } from 'builder-util';
 const BUILD_CHANNEL = process.env.ONECODE_BUILD_CHANNEL === 'beta' ? 'beta' : 'stable';
 export default async function afterPack(context) {
-  if (context.electronPlatformName !== 'win32' && context.electronPlatformName !== 'linux') return;
-  const resources = path.join(context.appOutDir, 'resources');
+  const platform = context.electronPlatformName;
+  if (!['win32', 'linux', 'darwin'].includes(platform)) return;
+  const resources = platform === 'darwin'
+    ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
+    : path.join(context.appOutDir, 'resources');
   if (context.electronPlatformName === 'linux') {
     // Stable 0.5.9 accidentally included the Windows-only guide in Linux's immutable
     // inventory. Keep those inert bytes pinned so web documentation edits cannot
@@ -22,7 +25,7 @@ export default async function afterPack(context) {
   }
 
   await prepareChannelExtension(path.join(resources, 'extension'), BUILD_CHANNEL);
-  if (BUILD_CHANNEL === 'beta') {
+  if (BUILD_CHANNEL === 'beta' && platform !== 'darwin') {
     // PublishManager runs after this hook on Linux. Use its exact configuration and
     // serializer so the later generated file cannot invalidate the native inventory.
     const feed = await getAppUpdatePublishConfiguration(context.packager, null, context.arch, false);
@@ -50,12 +53,13 @@ export default async function afterPack(context) {
       ...(BUILD_CHANNEL === 'beta' ? { channel: BUILD_CHANNEL } : {}),
       id: BUILD_CHANNEL === 'beta' ? contract.runtimeId('win32', arch, files, electron, undefined, BUILD_CHANNEL) : contract.runtimeId(arch, files, electron) };
   } else {
-    const files = await contract.inventory(resources, name => !contract.mutable(name, 'linux') && name !== 'updater/runtime.json' && !name.endsWith('.d.cts'));
+    const files = await contract.inventory(resources, name => !contract.mutable(name, platform) && name !== 'updater/runtime.json' && !name.endsWith('.d.cts'));
     const loader = createHash('sha256').update(extractFile(path.join(resources, 'app.asar'), 'out/main/bootstrap.js')).digest('hex');
-    runtime = { schema: 2, platform: 'linux', arch, electron, loader, files, baseVersion: context.packager.appInfo.version,
+    runtime = { schema: platform === 'darwin' ? 3 : 2, platform, arch, electron, loader, files, baseVersion: context.packager.appInfo.version,
       ...(BUILD_CHANNEL === 'beta' ? { channel: BUILD_CHANNEL } : {}),
-      id: contract.runtimeId('linux', arch, files, electron, loader, BUILD_CHANNEL) };
+      id: contract.runtimeId(platform, arch, files, electron, loader, BUILD_CHANNEL) };
   }
   contract.runtime(runtime);
   await fs.writeFile(path.join(resources, 'updater/runtime.json'), JSON.stringify(runtime));
+  return platform === 'darwin' ? { resources, files: runtime.files } : null;
 }

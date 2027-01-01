@@ -41,7 +41,7 @@ jobs:
           BUILD_ARCH: ${{ matrix.arch }}
           GOMAXPROCS: '2'
           NODE_OPTIONS: --max-old-space-size=4096
-        run: node scripts/package.mjs --platform darwin --arch "$BUILD_ARCH"
+        run: node scripts/package.mjs --platform darwin --arch "$BUILD_ARCH" --dmg-only
       - name: Verify and launch the application from the DMG
         if: matrix.platform == 'darwin'
         shell: bash
@@ -72,7 +72,9 @@ jobs:
           for attempt in {1..40}; do
             if ! kill -0 "$pid" 2>/dev/null; then break; fi
             if grep -q 'window loaded' "$qa/profile/app.log" 2>/dev/null; then
-              shasum -a 256 "$dmg" > "release/SHA256SUMS-darwin-$BUILD_ARCH.txt"
+              node scripts/prepare-macos-release.mjs prepare release "$BUILD_ARCH"
+              (cd release && shasum -a 256 "OneCode-macOS-$BUILD_ARCH.dmg" "OneCode-macOS-Base-$BUILD_ARCH.json" \
+                "OneCode-macOS-Hotfix-$BUILD_ARCH.zip" "OneCode-macOS-Hotfix-$BUILD_ARCH.unsigned.json") > "release/SHA256SUMS-darwin-$BUILD_ARCH.txt"
               echo "Verified DMG contents and loaded the native macOS window."
               exit 0
             fi
@@ -87,6 +89,9 @@ jobs:
           name: onecode-macos-${{ matrix.arch }}-candidate
           path: |
             release/OneCode-macOS-${{ matrix.arch }}.dmg
+            release/OneCode-macOS-Base-${{ matrix.arch }}.json
+            release/OneCode-macOS-Hotfix-${{ matrix.arch }}.zip
+            release/OneCode-macOS-Hotfix-${{ matrix.arch }}.unsigned.json
             release/SHA256SUMS-darwin-${{ matrix.arch }}.txt
           if-no-files-found: error
           compression-level: 0

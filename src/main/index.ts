@@ -260,7 +260,7 @@ function createWindow(): void {
         savedWindowBounds = placement;
         writeDurableSoon(WINDOW_BOUNDS_STATE, placement);
       });
-      void confirmActiveApplicationLayer().catch(error => logWarn(`linux application layer confirmation: ${error instanceof Error ? error.message : String(error)}`));
+      void confirmActiveApplicationLayer().catch(error => logWarn(`application layer confirmation: ${error instanceof Error ? error.message : String(error)}`));
       void confirmLinuxUpdateWindow(owner).catch(error => logWarn(`linux update window confirmation: ${error instanceof Error ? error.message : String(error)}`));
       if (owner.isVisible() && !owner.isMinimized()) retireUpdatesAfterReady(() => quitting);
     }
