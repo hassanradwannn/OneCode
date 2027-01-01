@@ -1,0 +1,79 @@
+name: Verify the signed macOS 2.0.2 updates
+
+on:
+  push:
+    branches: [prep/macos-capsule-arm64-2.0.2, prep/macos-capsule-x64-2.0.2]
+
+jobs:
+  verify:
+    name: Upgrade macOS ${{ matrix.arch }} from 2.0.0
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 22
+    permissions:
+      contents: write # GitHub requires release write access for draft downloads.
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.ref_name == 'prep/macos-capsule-arm64-2.0.2' && '[{"arch":"arm64","runner":"macos-15"}]' || '[{"arch":"x64","runner":"macos-15-intel"}]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 24.22.0
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+          cache: npm
+      - run: npm ci
+      - name: Verify the draft capsule and download the published compatible base
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+          SOURCE_REF: b73da4fc50920a4fed6a85928cdb876d6612b4f0
+        run: |
+          set -euo pipefail
+          mkdir draft old-base
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/releases/506750327" > draft/release.json
+          test "$(jq -er 'select(.draft and .tag_name == "v2.0.2") | .target_commitish' draft/release.json)" = "$SOURCE_REF"
+          test "$(gh api "$api/git/ref/tags/v2.0.2" --jq .object.sha)" = "$SOURCE_REF"
+          for asset in "OneCode-macOS-Hotfix-$ARCH.zip" "OneCode-macOS-Hotfix-$ARCH.json" "SHA256SUMS-darwin-$ARCH.txt"; do
+            asset_id="$(jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .id' draft/release.json)"
+            digest="$(jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .digest' draft/release.json)"
+            gh api "$api/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > "draft/$asset"
+            test "sha256:$(shasum -a 256 "draft/$asset" | cut -d ' ' -f 1)" = "$digest"
+          done
+          sed -n "/  OneCode-macOS-Hotfix-$ARCH\./p" "draft/SHA256SUMS-darwin-$ARCH.txt" > draft/capsule.sha256
+          (cd draft && test "$(wc -l < capsule.sha256)" -eq 2 && shasum -a 256 -c capsule.sha256)
+          gh release download v2.0.0 --repo "$GITHUB_REPOSITORY" --dir old-base --pattern "OneCode-macOS-$ARCH.dmg" \
+            --pattern "OneCode-macOS-Base-$ARCH.json" --pattern 'SHA256SUMS.txt'
+          grep -E "  OneCode-macOS-($ARCH\.dmg|Base-$ARCH\.json)$" old-base/SHA256SUMS.txt > old-base/base.sha256
+          (cd old-base && test "$(wc -l < base.sha256)" -eq 2 && shasum -a 256 -c base.sha256)
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import contract from './resources/updater/hotfix-contract.cjs';
+          const arch = process.env.ARCH;
+          const manifest = contract.signedMacManifest(fs.readFileSync(`draft/OneCode-macOS-Hotfix-${arch}.json`));
+          assert.equal(manifest.version, '2.0.2');
+          assert.deepEqual(manifest.base, contract.baseRelease(JSON.parse(fs.readFileSync(`old-base/OneCode-macOS-Base-${arch}.json`, 'utf8'))));
+          JS
+      - name: Boot the published base with the signed application update
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          qa="$(mktemp -d "$RUNNER_TEMP/onecode-mac-capsule.XXXXXX")"
+          qa="$(cd "$qa" && pwd -P)"
+          mkdir "$qa/mount"
+          dmg="old-base/OneCode-macOS-$ARCH.dmg"
+          hdiutil verify "$dmg" -quiet
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$qa/mount" -quiet
+          trap 'hdiutil detach "$qa/mount" -quiet || true' EXIT
+          ditto "$qa/mount/OneCode.app" "$qa/OneCode.app"
+          hdiutil detach "$qa/mount" -quiet
+          trap - EXIT
+          codesign --verify --deep --strict "$qa/OneCode.app"
+          node scripts/smoke-macos-capsule.mjs "$qa" "$PWD/draft" "$ARCH"
+          codesign --verify --deep --strict "$qa/OneCode.app"
