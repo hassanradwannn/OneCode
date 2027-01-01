@@ -132,6 +132,8 @@ OneCode 2.0.0 is the first complete Mac base with in-app application updates. Th
 
 Build each Mac architecture from the same release source and verify its native app launch. The release candidate workflow produces the DMGs, base descriptors, and unsigned capsule inputs. Locally, `node scripts/prepare-macos-release.mjs prepare release arm64` creates the same inputs after packaging. Use `x64` for Intel. To target an earlier compatible base, add its published version as the final argument. The preparer verifies the published descriptor and requires the matching runtime ID.
 
+If rebuilding unchanged native sources produces different native files, build the new app directory bundle and mount the verified previous DMG read-only. Run `node scripts/reuse-macos-release-runtime.mjs <source-root> <previous-app> <candidate-app> <previous-base-descriptor> <previous-source-sha>` on the matching Mac architecture. The helper checks dependency pins, the immutable bootstrap, and both native inventories. It reuses the verified native files and reseals the new app. Package that app with electron-builder’s `--prepackaged` option, then prepare the capsule against the earlier base and verify it launches on that base.
+
 Run `node scripts/prepare-macos-release.mjs sign release arm64` on the trusted signing workstation and supply the protected base64 Ed25519 PKCS#8 key over stdin. Repeat for `x64`. Keep the signing key in the operating system’s credential protection. Use the signed manifest, capsule ZIP, DMG, base descriptor, and platform checksum sidecar as the draft assets. Verify a packaged app can load the signed layer before publishing. Stage the Mac sidecars before the release job finalizes the combined `SHA256SUMS.txt`.
 
 ## Isolated Beta builds
