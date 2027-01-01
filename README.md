@@ -4,11 +4,13 @@ OneCode connects AI providers to local files, commands, MCP plugins, skills and 
 
 ## Install and set up
 
-**Latest Stable [OneCode 2.0.2](https://github.com/hassanradwannn/OneCode/releases/tag/v2.0.2)** · [Release notes](docs/release-notes/v2.0.2.md) · [SHA-256 checksums](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.2/SHA256SUMS.txt)
+**Latest Stable [OneCode 2.0.3](https://github.com/hassanradwannn/OneCode/releases/tag/v2.0.3)** · [Release notes](docs/release-notes/v2.0.3.md) · [SHA-256 checksums](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.3/SHA256SUMS.txt)
 
-- **Windows x64** [Installer](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.2/OneCode-Setup-x64.exe)
-- **macOS 13.5 or later** [Apple Silicon DMG](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.2/OneCode-macOS-arm64.dmg) · [Intel DMG](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.2/OneCode-macOS-x64.dmg)
-- **Linux x64** [AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.2/OneCode-Linux-x64.AppImage) · [DEB](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.2/OneCode-Linux-x64.deb)
+- **Windows x64** [Installer](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.3/OneCode-Setup-x64.exe)
+- **macOS 13.5 or later** [Apple Silicon DMG](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.3/OneCode-macOS-arm64.dmg) · [Intel DMG](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.3/OneCode-macOS-x64.dmg)
+- **Linux x64** [AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.3/OneCode-Linux-x64.AppImage) · [DEB](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.3/OneCode-Linux-x64.deb)
+
+Already using OneCode? Open **Settings → General → Check for updates**.
 
 1. Install OneCode and open **Settings → Setup**. On a Mac, open the matching DMG and copy OneCode into Applications first. The Mac package uses an ad-hoc signature.
 2. For browser chats, select **ChatGPT**, **Gemini**, or **Claude** and pick the browser where you use that account. Follow Setup to load the bundled **OneCode Companion** in Chrome, Edge, or Brave. For an API or local model, use **Settings → Models & providers**.

@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [2.0.3] — 2027-01-01
+
+Recognize more of Gemini’s per-turn tool limit reports and queue one continuation from the last recorded tool results. See [2.0.3 notes](docs/release-notes/v2.0.3.md).
+
 ## [2.0.2] — 2027-01-01
 
 Continue automatically when Gemini reports a per-turn tool cutoff in a progress summary. Workbench follows the agent’s cursor, keeps previews responsive during page loads, and offers Retry when a page fails. Remote groups streamed model thinking into one collapsible block per turn. See [2.0.2 notes](docs/release-notes/v2.0.2.md).

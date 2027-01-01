@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.0.3': {
+    lead: () => 'Resume Gemini chats after a reported per-turn tool limit.',
+    highlights: [
+      { icon: 'i-retry', title: () => 'Continue from the last tool result', text: () => 'Auto-continue recognizes more tool limit reports and queues one follow-up in the same chat to check work that already started.' }
+    ]
+  },
   '2.0.2': {
     lead: () => 'Continue tool-using chats automatically and follow the agent in Workbench.',
     highlights: [
