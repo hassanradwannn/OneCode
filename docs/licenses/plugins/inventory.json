@@ -84,6 +84,22 @@
     "repository": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch"
   },
   {
+    "id": "exa",
+    "name": "Exa Web Search",
+    "endpoint": "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+    "repository": "https://exa.ai/docs/get-started/exa-mcp",
+    "terms": "https://exa.ai/assets/Exa_Labs_Terms_of_Service.pdf",
+    "license": "Hosted service terms",
+    "notices": [
+      {
+        "file": "exa-SERVICE-NOTICE",
+        "sha256": "88f255ea6a5241bc67afe8ba206c18204d9bc925427e602933df7a8932c49e3d"
+      }
+    ],
+    "checkedOn": "2027-01-01",
+    "bundledWithApp": false
+  },
+  {
     "id": "heygen",
     "name": "HeyGen Video",
     "endpoint": "https://mcp.heygen.com/mcp/v1/",

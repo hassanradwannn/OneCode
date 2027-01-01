@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { workbenchAddress, workbenchContextText, type WorkbenchBrowserContext, type WorkbenchBrowserPreview,
+import { workbenchContextText, type WorkbenchBrowserContext, type WorkbenchBrowserPreview,
   type WorkbenchBrowserState, type WorkbenchBrowserTab } from '../shared/workbench-browser.js';
 import { request } from './api.js';
 import { Icon } from './composer-controls.js';
@@ -86,7 +86,7 @@ export function RemoteWorkbench({ sessionId, initialUrl, close, addContext }: {
       if (!signal.aborted) setBusy(false);
     }
   }
-  const navigate = (event: FormEvent) => { event.preventDefault(); if (address.trim()) void post({ action: 'open', url: workbenchAddress(address) }); };
+  const navigate = (event: FormEvent) => { event.preventDefault(); if (address.trim()) void post({ action: 'open', url: address.trim() }); };
   const history = (command: 'back' | 'forward' | 'reload' | 'stop') => {
     if (active) void post({ action: 'history', command, tabId: active.id });
   };

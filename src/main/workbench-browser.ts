@@ -226,7 +226,7 @@ export class WorkbenchBrowserController {
     this.restoreSessionTabs(sessionId);
     const active = this.active.get(sessionId);
     if (value && active !== undefined) return this.navigate(sessionId, active, value);
-    if (active === undefined) this.createTab(sessionId, value ?? 'about:blank', true);
+    if (active === undefined) this.createTab(sessionId, value ? workbenchAddress(value) : 'about:blank', true);
     return this.state(sessionId);
   }
 
@@ -743,7 +743,7 @@ export class WorkbenchBrowserController {
     const context = await this.isolatedContext(tab);
     const value = await this.page(tab, 'snapshot', args);
     return { value: { ...value, tabId: `${this.browserId}:${tab.id}`, pageId: tab.pageId, frameId: context.frameId,
-      frames: [{ frameId: context.frameId, url: tab.view.webContents.getURL() }], dialog: tab.dialog } };
+      frames: [{ frameId: context.frameId, url: tab.view.webContents.getURL() }], observedAt: new Date().toISOString(), dialog: tab.dialog } };
   }
 
   private async screenshot(tab: BrowserTab, args: Record<string, unknown>, command: BrowserCommand): Promise<BrowserResult> {

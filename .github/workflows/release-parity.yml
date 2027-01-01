@@ -1,0 +1,93 @@
+name: Verify release candidate
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['prep/release-parity/**']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.platform }} ${{ matrix.arch }} verification
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: win32, arch: x64, runner: windows-2025 }
+          - { platform: linux, arch: x64, runner: ubuntu-22.04 }
+          - { platform: darwin, arch: arm64, runner: macos-15 }
+          - { platform: darwin, arch: x64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 24.22.0
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+          cache: npm
+      - run: npm ci
+      - run: npm run verify
+      - name: Package and run the native macOS smoke
+        if: matrix.platform == 'darwin'
+        shell: bash
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+          GOMAXPROCS: '2'
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: node scripts/package.mjs --platform darwin --arch "$BUILD_ARCH"
+      - name: Verify and launch the application from the DMG
+        if: matrix.platform == 'darwin'
+        shell: bash
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          qa="$(mktemp -d "$RUNNER_TEMP/onecode-qa.XXXXXX")"
+          mount="$qa/mount"
+          mkdir "$mount"
+          dmg="release/OneCode-macOS-$BUILD_ARCH.dmg"
+          attached=false
+          pid=''
+          cleanup() {
+            if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
+            if [[ "$attached" == true ]]; then hdiutil detach "$mount" -quiet || true; fi
+          }
+          trap cleanup EXIT
+          hdiutil verify "$dmg" -quiet
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount" -quiet
+          attached=true
+          ditto "$mount/OneCode.app" "$qa/OneCode.app"
+          hdiutil detach "$mount" -quiet
+          attached=false
+          codesign --verify --deep --strict "$qa/OneCode.app"
+          ONECODE_USER_DATA="$qa/profile" "$qa/OneCode.app/Contents/MacOS/OneCode" > "$qa/startup.log" 2>&1 &
+          pid=$!
+          for attempt in {1..40}; do
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            if grep -q 'window loaded' "$qa/profile/app.log" 2>/dev/null; then
+              shasum -a 256 "$dmg" > "release/SHA256SUMS-darwin-$BUILD_ARCH.txt"
+              echo "Verified DMG contents and loaded the native macOS window."
+              exit 0
+            fi
+            sleep 1
+          done
+          tail -n 60 "$qa/startup.log"
+          if [[ -f "$qa/profile/app.log" ]]; then tail -n 60 "$qa/profile/app.log"; fi
+          exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.platform == 'darwin'
+        with:
+          name: onecode-macos-${{ matrix.arch }}-candidate
+          path: |
+            release/OneCode-macOS-${{ matrix.arch }}.dmg
+            release/SHA256SUMS-darwin-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

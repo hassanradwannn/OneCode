@@ -164,14 +164,12 @@ mac:
     - zip
   icon: build/icon.png
   category: public.app-category.developer-tools
-  minimumSystemVersion: "13.0"
+  minimumSystemVersion: "13.5"
   extendInfo:
     NSUserNotificationAlertStyle: alert
     NSScreenCaptureUsageDescription: OneCode captures a display or window only when the enabled Desktop connector asks to observe it.
     NSLocalNetworkUsageDescription: OneCode connects to devices and services on your local network when you run approved tools or commands.
-  # v2.0.2 intentionally ships unsigned/unnotarized macOS artifacts. Make that policy
-  # deterministic instead of depending on whatever identities or Apple env vars happen to be
-  # present on a hosted runner. Remove these two lines when real signing credentials are wired.
+  # Use a deterministic ad-hoc signature until Developer ID distribution is configured.
   #
   # Unsigned still has to mean *coherent*. Every arm64 Mach-O is ad-hoc signed by the linker
   # whether anyone asks or not, so skipping bundle signing shipped an app whose executables
@@ -200,6 +198,9 @@ mac:
     - from: resources/packaging/rg/darwin/${arch}
       to: rg
       filter: ['**/*']
+    - from: resources/packaging/node/darwin/${arch}
+      to: node
+      filter: ['bin/**', 'lib/**', 'LICENSE', 'README.md', 'CHANGELOG.md', 'runtime.json', 'SHASUMS256.txt']
 
 linux:
   target:

@@ -186,9 +186,12 @@ if (targetPlatform === 'win32') {
   required(`app.asar.unpacked/node_modules/@img/sharp-libvips-${targetPlatform}-${targetArch}/versions.json`);
   required(`app.asar.unpacked/node_modules/node-pty/prebuilds/${nativeDir}/pty.node`);
   if (targetPlatform === 'darwin') required(`app.asar.unpacked/node_modules/node-pty/prebuilds/${nativeDir}/spawn-helper`);
+  for (const file of ['bin/node', 'LICENSE', 'SHASUMS256.txt', 'runtime.json', 'lib/node_modules/npm/LICENSE',
+    'lib/node_modules/npm/package.json', 'lib/node_modules/npm/bin/npm-cli.js', 'lib/node_modules/npm/bin/npx-cli.js']) required(`node/${file}`);
+  const node = JSON.parse(readFileSync(path.join(resourcesDir, 'node/runtime.json'), 'utf8'));
+  if (node.version !== NODE_RUNTIME.version || node.arch !== targetArch || node.platform !== targetPlatform ||
+      node.sha256 !== NODE_RUNTIME.targets[targetPlatform][targetArch].sha256) throw new Error('Packaged Node runtime does not match its official target pin');
   if (targetPlatform === 'linux') {
-    for (const file of ['bin/node', 'LICENSE', 'SHASUMS256.txt', 'runtime.json', 'lib/node_modules/npm/LICENSE',
-      'lib/node_modules/npm/package.json', 'lib/node_modules/npm/bin/npm-cli.js', 'lib/node_modules/npm/bin/npx-cli.js']) required(`node/${file}`);
     required('linux/dictation.py');
     for (const file of [
       'runtime.json',
@@ -208,9 +211,6 @@ if (targetPlatform === 'win32') {
       !dictation.packages.some(actual => actual.file === expected.file && actual.sha256 === expected.sha256))) {
       throw new Error('Packaged Linux dictation package inventory does not match its verified pins');
     }
-    const node = JSON.parse(readFileSync(path.join(resourcesDir, 'node/runtime.json'), 'utf8'));
-    if (node.version !== NODE_RUNTIME.version || node.arch !== targetArch || node.platform !== 'linux' ||
-        node.sha256 !== NODE_RUNTIME.targets.linux[targetArch].sha256) throw new Error('Packaged Linux Node runtime does not match its official target pin');
   }
   if (targetPlatform === 'darwin') {
     required('desktop/macos-desktop-addon.node');
@@ -294,11 +294,13 @@ if (targetPlatform === 'win32') {
   runExecutable(node, ['-p', 'JSON.stringify({version:process.version,arch:process.arch})'], NODE_RUNTIME.version);
   const metadata = JSON.parse(readFileSync(path.join(resourcesDir, 'node/runtime.json'), 'utf8'));
   runExecutable(node, [path.join(resourcesDir, 'node/node_modules/npm/bin/npm-cli.js'), '--version'], metadata.npm);
-} else if (targetPlatform === 'linux') {
+} else {
   const node = path.join(resourcesDir, 'node/bin/node');
   runExecutable(node, ['-p', 'JSON.stringify({version:process.version,arch:process.arch})'], NODE_RUNTIME.version);
   const metadata = JSON.parse(readFileSync(path.join(resourcesDir, 'node/runtime.json'), 'utf8'));
   runExecutable(node, [path.join(resourcesDir, 'node/lib/node_modules/npm/bin/npm-cli.js'), '--version'], metadata.npm);
+}
+if (targetPlatform === 'linux') {
   const dictation = spawnSync('/usr/bin/python3', ['-S', path.join(resourcesDir, 'linux/dictation.py'),
     '--runtime-root', path.join(resourcesDir, 'linux/runtime'), '--check'], {
     cwd: packageRoot, encoding: 'utf8', timeout: 20_000

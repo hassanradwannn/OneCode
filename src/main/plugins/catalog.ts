@@ -67,6 +67,21 @@ export const pluginCatalog: PluginCatalogEntry[] = [
     ],
   },
   {
+    id: 'exa', name: 'Exa Web Search',
+    description: 'Find sources with Exa, then read pages at specific URLs.',
+    icon: 'fetch', color: '#498edb',
+    source: { kind: 'remote', url: 'https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa' },
+    homepage: 'https://exa.ai/docs/get-started/exa-mcp',
+    license: 'Hosted service terms',
+    fields: [{ key: 'x-api-key', label: 'Exa API key (optional)', secret: true }],
+    tools: ['web_search_exa', 'web_fetch_exa'],
+    instructions: [
+      'The free connection works without an account or API key and is subject to Exa rate limits.',
+      'Add your own API key in plugin settings to use your Exa account and limits.',
+      'Exa receives search terms and page URLs. Workbench can inspect current browser content when you need live evidence.',
+    ]
+  },
+  {
     id: 'fetch',
     name: 'Web Fetch',
     description: 'Fetch web pages and convert their content for model consumption.',

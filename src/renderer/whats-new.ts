@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.0.0': {
+    lead: () => 'Search with Google in Workbench and find and read sources with Exa.',
+    highlights: [
+      { icon: 'i-browser', title: () => 'Google in Workbench', text: () => 'Type a query in the address bar or ask the agent to open Google results in the Workbench.' },
+      { icon: 'i-globe', title: () => 'Exa web search and page reading', text: () => 'Connect Exa in Plugins to search and read sources. An Exa API key is optional.' }
+    ]
+  },
   '1.8.12': {
     lead: () => 'Find browser tabs by page title and open workspace files inside Remote.',
     highlights: [

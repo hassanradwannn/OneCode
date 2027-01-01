@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [2.0.0] — 2027-01-01
+
+Search Google in Workbench and find and read sources through the optional keyless Exa connection. The macOS package includes a private Node.js and npm runtime, and fresh profiles use srv.us for Core. See [2.0.0 notes](docs/release-notes/v2.0.0.md).
+
 ## [1.8.12] — 2027-01-01
 
 Use one strip of named browser tabs and one navigation toolbar in Workbench. Open workspace document links inside Remote’s redesigned mobile file viewer. See [1.8.12 notes](docs/release-notes/v1.8.12.md).

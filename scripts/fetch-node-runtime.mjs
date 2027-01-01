@@ -10,14 +10,14 @@ import { normalizeArch, normalizePlatform, parseTarget } from './packaging-targe
 import { fetchWithRetry } from './fetch-retry.mjs';
 
 const repository = path.resolve(import.meta.dirname, '..');
+const archiveTarget = { win32: ['win', 'zip'], linux: ['linux', 'tar.xz'], darwin: ['darwin', 'tar.gz'] };
 export function nodeRuntimeAsset(arch, platform = 'win32') {
   arch = normalizeArch(arch);
   platform = normalizePlatform(platform);
-  if (platform !== 'win32' && platform !== 'linux') throw new Error(`No private Node runtime is packaged for ${platform}`);
-  const file = platform === 'win32'
-    ? `node-${NODE_RUNTIME.version}-win-${arch}.zip`
-    : `node-${NODE_RUNTIME.version}-linux-${arch}.tar.xz`;
-  return { file, platform, arch, version: NODE_RUNTIME.version, sha256: NODE_RUNTIME.targets[platform][arch].sha256,
+  const [os, extension] = archiveTarget[platform];
+  const archiveRoot = `node-${NODE_RUNTIME.version}-${os}-${arch}`;
+  const file = `${archiveRoot}.${extension}`;
+  return { file, archiveRoot, platform, arch, version: NODE_RUNTIME.version, sha256: NODE_RUNTIME.targets[platform][arch].sha256,
     url: `https://nodejs.org/dist/${NODE_RUNTIME.version}/${file}`,
     checksumUrl: `https://nodejs.org/dist/${NODE_RUNTIME.version}/SHASUMS256.txt` };
 }
@@ -46,13 +46,12 @@ async function cachedDownload(url, file, maxBytes) {
 }
 export async function stageNodeRuntime(platform, arch) {
   platform = normalizePlatform(platform); arch = normalizeArch(arch);
-  if (platform !== 'win32' && platform !== 'linux') return null;
   const asset = nodeRuntimeAsset(arch, platform);
   const cache = path.join(repository, 'node_modules', '.cache', 'node-runtime');
   const staging = path.join(repository, 'resources', 'packaging', 'node', platform);
   const target = contained(staging, path.join(staging, asset.arch));
   const stage = contained(staging, path.join(staging, `${asset.arch}.stage`));
-  const extracted = contained(cache, path.join(cache, `${asset.arch}.extract`));
+  const extracted = contained(cache, path.join(cache, `${asset.platform}-${asset.arch}.extract`));
   await mkdir(cache, { recursive: true }); await mkdir(staging, { recursive: true });
   const sums = await cachedDownload(asset.checksumUrl, path.join(cache, `${asset.version}-SHASUMS256.txt`), 128 * 1024);
   const archive = path.join(cache, asset.file);
@@ -64,22 +63,16 @@ export async function stageNodeRuntime(platform, arch) {
   try {
     execFileSync(process.platform === 'win32' ? 'tar.exe' : 'tar', ['-xf', archive, '-C', extracted], { stdio: 'inherit' });
     const names = await readdir(extracted);
-    const expected = asset.platform === 'win32'
-      ? `node-${asset.version}-win-${asset.arch}`
-      : `node-${asset.version}-linux-${asset.arch}`;
-    if (names.length !== 1 || names[0] !== expected) throw new Error('Unexpected official Node archive layout');
-    const source = path.join(extracted, expected);
+    if (names.length !== 1 || names[0] !== asset.archiveRoot) throw new Error('Unexpected official Node archive layout');
+    const source = path.join(extracted, asset.archiveRoot);
     // Keep npm's complete dependency/license tree, the untouched Node executable and its notices.
     const files = asset.platform === 'win32'
       ? ['node.exe', 'node_modules', 'LICENSE', 'README.md', 'CHANGELOG.md']
       : ['bin', 'lib', 'LICENSE', 'README.md', 'CHANGELOG.md'];
     for (const file of files) await cp(path.join(source, file), path.join(stage, file), {
       recursive: true,
-      // Official Linux Node archives expose npm/npx/corepack as bin/ symlinks. The runtime is
-      // later fingerprinted by the hotfix base receipt, whose security contract deliberately
-      // rejects links. Materialize only that public bin tree as regular files rather than
-      // weakening the verifier or excluding executable entry points from the runtime identity.
-      ...(asset.platform === 'linux' && file === 'bin' ? { dereference: true } : {})
+      // Materialize the official npm/npx bin entries for portable package verification.
+      ...(file === 'bin' ? { dereference: true } : {})
     });
     if (asset.platform === 'win32') for (const file of ['npm', 'npm.cmd', 'npm.ps1', 'npx', 'npx.cmd', 'npx.ps1'])
       if (existsSync(path.join(source, file))) await cp(path.join(source, file), path.join(stage, file));

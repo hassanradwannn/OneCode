@@ -311,6 +311,13 @@ function showConfigure(plugin: PluginView): void {
     (item.secret ? secrets : config).set(item.key, field(body, item.label, item.secret ? '' : plugin.config[item.key] ?? '', item.secret, () => item.secret ? t("Leave empty to keep the saved credential.") : item.placeholder ?? ''));
   for (const [key, value] of Object.entries(plugin.config)) if (!config.has(key)) config.set(key, field(body, key, value));
   for (const key of plugin.credentialKeys) if (!secrets.has(key)) secrets.set(key, field(body, key, '', true, () => t("Leave empty to keep the saved credential.")));
+  const removeExaKey = plugin.catalogId === 'exa' && plugin.credentialKeys.includes('x-api-key') ? document.createElement('input') : null;
+  if (removeExaKey) {
+    removeExaKey.type = 'checkbox';
+    const label = el('label', 'setting');
+    label.append(el('span', 'setting-text', () => t('Remove the API key and use keyless Exa')), removeExaKey);
+    body.append(label);
+  }
   const source = field(body, () => t("Server configuration (JSON)"), JSON.stringify(plugin.source), false, () => t("Keep credentials in the secure fields, not in command arguments or URLs."));
   const extraConfig = field(body, () => t("Additional configuration (JSON object)"), '{}', false, () => t("Non-secret settings and environment variables only."));
   const extraKey = field(body, () => t("Additional credential name (optional)"), '', false, () => t("Environment variable for local servers; header name for remote servers.")); const extraValue = field(body, () => t("Additional credential value"), '', true);
@@ -323,6 +330,7 @@ function showConfigure(plugin: PluginView): void {
     }
     const credentials = Object.fromEntries([...secrets].filter(([, input]) => input.value).map(([key, input]) => [key, input.value]));
     if (extraKey.value.trim() && extraValue.value) credentials[extraKey.value.trim()] = extraValue.value;
+    if (removeExaKey?.checked) credentials['x-api-key'] = '';
     const additions: unknown = JSON.parse(extraConfig.value);
     if (!additions || typeof additions !== 'object' || Array.isArray(additions) || !Object.values(additions).every((value) => typeof value === 'string')) throw new Error(t("Additional configuration must be an object of string values."));
     const configuredSource = JSON.parse(source.value) as PluginSource;
@@ -357,13 +365,18 @@ function showRecipe(recipe: PluginCatalogEntry): void {
   for (const item of recipe.fields) { const input = field(body, item.label, '', item.secret, item.placeholder); input.required = !!item.required; values.set(item.key, input); }
   const remote = recipe.source.kind === 'remote';
   body.append(el('p', 'hint', () => remote
-    ? t("{0}. Connect your account through the provider. Its plan and usage limits apply.", [recipe.license])
+    ? recipe.source.auth === 'oauth'
+      ? t("{0}. Connect your account through the provider. Its plan and usage limits apply.", [recipe.license])
+      : t("{0}. The provider’s usage limits apply.", [recipe.license])
     : t("License: {0}. Installation downloads and runs third-party code as your OS user. “Ready” requires a successful connection and tool discovery.", [recipe.license])));
   installationStatus(body);
   actions.append(installButton(() => remote ? t("Add connection") : t("Install and connect"), recipe.id, async () => {
     for (const item of recipe.fields) if (item.required && !values.get(item.key)!.value.trim()) { values.get(item.key)!.focus(); throw new Error(t("{0} is required.", [item.label])); }
     const config: Record<string,string> = {}; const credentials: Record<string,string> = {};
-    for (const item of recipe.fields) (item.secret ? credentials : config)[item.key] = values.get(item.key)!.value;
+    for (const item of recipe.fields) {
+      const value = values.get(item.key)!.value;
+      if (!item.secret || value) (item.secret ? credentials : config)[item.key] = value;
+    }
     if (await installPlugin(recipe.id, recipe.name, { catalogId: recipe.id, config, credentials })) {
       box.close();
       const installed = snapshot.plugins.find(plugin => plugin.catalogId === recipe.id); if (installed) showPlugin(installed);

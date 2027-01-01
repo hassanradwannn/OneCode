@@ -9,13 +9,14 @@ export interface BundledNodeRuntime { directory: string; node: string; npm: stri
 function expectedSource(version: string, platform: NodeJS.Platform, arch: string): string | null {
   if (platform === 'win32') return `https://nodejs.org/dist/${version}/node-${version}-win-${arch}.zip`;
   if (platform === 'linux') return `https://nodejs.org/dist/${version}/node-${version}-linux-${arch}.tar.xz`;
+  if (platform === 'darwin') return `https://nodejs.org/dist/${version}/node-${version}-darwin-${arch}.tar.gz`;
   return null;
 }
 
 export function bundledNodeRuntime(options: { resourcesPath?: string; platform?: NodeJS.Platform; arch?: string } = {}): BundledNodeRuntime | null {
   const platform = options.platform ?? process.platform, arch = options.arch ?? process.arch;
   const resources = options.resourcesPath ?? process.resourcesPath;
-  if ((platform !== 'win32' && platform !== 'linux') || !resources || !path.isAbsolute(resources) || !['x64', 'arm64'].includes(arch)) return null;
+  if (!resources || !path.isAbsolute(resources) || !['x64', 'arm64'].includes(arch)) return null;
   const directory = path.join(resources, 'node');
   try {
     const metadata = JSON.parse(readFileSync(path.join(directory, 'runtime.json'), 'utf8'));
@@ -35,7 +36,8 @@ export function bundledNodeRuntime(options: { resourcesPath?: string; platform?:
  * AppImage resources live under a per-launch /tmp mount. An installed npm plugin must not persist
  * that mount path as its Node command, so Linux copies the verified packaged runtime once into the
  * stable plugins root and records that path instead. Windows installations already have a stable
- * resources directory and use the packaged runtime in place.
+ * resources directory and use the packaged runtime in place. macOS also needs a stable path
+ * so plugins survive a move from a mounted DMG or a relocated application bundle.
  */
 export async function stablePluginNodeRuntime(
   pluginGeneration: string,
@@ -43,7 +45,7 @@ export async function stablePluginNodeRuntime(
 ): Promise<BundledNodeRuntime | null> {
   const platform = options.platform ?? process.platform, arch = options.arch ?? process.arch;
   const source = bundledNodeRuntime({ ...options, platform, arch });
-  if (!source || platform !== 'linux') return source;
+  if (!source || (platform !== 'linux' && platform !== 'darwin')) return source;
 
   const generation = path.resolve(pluginGeneration);
   const pluginRoot = path.dirname(path.dirname(generation));
@@ -67,6 +69,6 @@ export async function stablePluginNodeRuntime(
     await rm(stage, { recursive: true, force: true });
   }
   const runtime = bundledNodeRuntime({ resourcesPath: targetResources, platform, arch });
-  if (!runtime) throw new Error('The private Linux Node.js plugin runtime could not be materialized safely.');
+  if (!runtime) throw new Error('The private Node.js plugin runtime could not be materialized safely.');
   return runtime;
 }

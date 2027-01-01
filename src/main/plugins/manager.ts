@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { ToolSchema } from '@modelcontextprotocol/core';
-import { Client, ProtocolError, SdkError, SdkErrorCode, StreamableHTTPClientTransport, UnauthorizedError, type Tool, type CallToolResult } from '@modelcontextprotocol/client';
+import { Client, ProtocolError, SdkError, SdkErrorCode, SdkHttpError, StreamableHTTPClientTransport, UnauthorizedError, type Tool, type CallToolResult } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { getMcpConfigForManifest, vAny } from '@anthropic-ai/mcpb/browser';
 import { getSecret, setSecret, clearSecret } from '../secrets.js';
@@ -953,8 +953,16 @@ export class PluginManager {
             return errorResult('PLUGIN_IMAGE_INVALID: Image MIME type does not match its decoded content.');
         }
       if (result.isError) onOutcome?.('tool_execution_error');
+      if (row.catalogId === 'exa' && tool.name === 'web_search_exa' && !result.isError && !result.structuredContent &&
+          result.content.every(block => block.type === 'text' && !block.text.trim())) {
+        return { ...result, content: [{ type: 'text', text: 'Exa returned no search results. Try a more specific query.' }] };
+      }
       return this.redactResult(result);
     } catch (error) {
+      if (error instanceof SdkHttpError && error.status === 429) {
+        const guidance = row.catalogId === 'exa' ? ' Wait and retry, or add an Exa API key in plugin settings to use your account limits.' : ' Wait before retrying.';
+        return errorResult('PLUGIN_RATE_LIMITED: The server returned HTTP 429.' + guidance);
+      }
       // A JSON-RPC error response proves the server is still speaking MCP. Treat it
       // as a tool execution failure, not as a broken transport that needs restart.
       // Keep client-side output-schema failures fatal: those mean the server returned
