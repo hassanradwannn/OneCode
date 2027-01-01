@@ -168,6 +168,8 @@ mac:
   extendInfo:
     NSUserNotificationAlertStyle: alert
     NSScreenCaptureUsageDescription: OneCode captures a display or window only when the enabled Desktop connector asks to observe it.
+    NSMicrophoneUsageDescription: OneCode uses your microphone when you start dictation.
+    NSSpeechRecognitionUsageDescription: OneCode converts your speech to text on your Mac when you start dictation.
     NSLocalNetworkUsageDescription: OneCode connects to devices and services on your local network when you run approved tools or commands.
   # Use a deterministic ad-hoc signature until Developer ID distribution is configured.
   #
@@ -189,7 +191,7 @@ mac:
       filter: ['**/*']
     - from: resources/packaging/desktop/darwin/${arch}
       to: desktop
-      filter: ['macos-desktop-addon.node', 'libcos-desktop.dylib']
+      filter: ['macos-desktop-addon.node', 'libcos-desktop.dylib', 'macos-dictation']
     - from: resources/packaging/native/darwin/${arch}/node_modules/@img/sharp-libvips-darwin-${arch}/README.md
       to: THIRD-PARTY-NOTICES-sharp-libvips-darwin-${arch}.md
     - from: resources/packaging/tunnel/darwin/${arch}

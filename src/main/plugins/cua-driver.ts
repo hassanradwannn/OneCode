@@ -17,6 +17,7 @@ const scripts = {
   win32: { file: 'install.ps1', sha256: '040985b102e82cbf9464d6df5701343f1dd907eb1c24d52b16bc2eb390cce1ee' },
   unix: { file: '_install-rust.sh', sha256: '7ad1e9ffe30bd6d1298bf04900b4b7ffe5e6578b60fd77cc3135ab38c8ae233f' }
 } as const;
+const macBundleBinary = 'CuaDriver.app/Contents/MacOS/cua-driver';
 
 /** Desktop launch PATH can predate installation, so inspect the official per-user locations too. */
 export function cuaCandidates(platform = process.platform, env = process.env, home = os.homedir()): string[] {
@@ -29,10 +30,10 @@ export function cuaCandidates(platform = process.platform, env = process.env, ho
     ...(explicit ? [explicit] : []),
     ...platform === 'win32' ? [p.join(local, 'Programs', 'Cua', 'cua-driver', 'bin', name),
       p.join(local, 'Programs', 'trycua', 'cua-driver-rs', 'bin', name)] : [],
-    ...platform === 'darwin' ? ['/Applications/CuaDriver.app/Contents/MacOS/cua-driver'] : [],
+    ...(platform === 'darwin' ? [p.join('/Applications', macBundleBinary), p.join(home, 'Applications', macBundleBinary)] : []),
     p.join(home, '.local', 'bin', name),
     ...(envValue(env, 'PATH') ?? '').split(platform === 'win32' ? ';' : ':').filter(v => p.isAbsolute(v)).map(v => p.join(v, name)),
-    ...(platform === process.platform && process.resourcesPath ? [p.join(process.resourcesPath, 'cua-driver', name)] : [])
+    ...(platform === process.platform && process.resourcesPath ? [p.join(process.resourcesPath, 'cua-driver', platform === 'darwin' ? macBundleBinary : name)] : [])
   ])];
 }
 
@@ -45,7 +46,8 @@ export async function findCuaDriver(): Promise<string | null> {
 
 export async function bundledCuaAvailable(): Promise<boolean> {
   if (!process.resourcesPath) return false;
-  const file = path.join(process.resourcesPath, 'cua-driver', process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver');
+  const name = process.platform === 'darwin' ? macBundleBinary : process.platform === 'win32' ? 'cua-driver.exe' : 'cua-driver';
+  const file = path.join(process.resourcesPath, 'cua-driver', name);
   return fs.stat(file).then(info => info.isFile(), () => false);
 }
 
@@ -97,6 +99,18 @@ async function probe(command: string): Promise<string | null> {
   return socket;
 }
 
+async function macDriverApp(command: string): Promise<string> {
+  const bundleOf = (binary: string) => binary.endsWith('/' + macBundleBinary)
+    ? path.dirname(path.dirname(path.dirname(binary))) : null;
+  const selected = bundleOf(await fs.realpath(command));
+  if (selected) return selected;
+  for (const candidate of cuaCandidates('darwin')) {
+    const bundle = bundleOf(candidate);
+    if (bundle && await fs.stat(candidate).then(file => file.isFile(), () => false)) return bundle;
+  }
+  throw new Error('The CuaDriver macOS app bundle is required to start its desktop daemon.');
+}
+
 /** Always use an explicit proxy endpoint: default MCP mode on Windows owns a separate runtime. */
 let launchPending: Promise<InstalledLaunch> | null = null;
 export function cuaLaunch(directory: string, install = false): Promise<InstalledLaunch> {
@@ -115,7 +129,7 @@ async function prepareLaunch(directory: string, install: boolean): Promise<Insta
     socket = await probe(command);
     if (!socket) {
       const child = process.platform === 'darwin'
-        ? spawn('/usr/bin/open', ['-g', '-a', '/Applications/CuaDriver.app', '--args', 'serve'], { stdio: 'ignore', detached: true })
+        ? spawn('/usr/bin/open', ['-g', '-a', await macDriverApp(command), '--args', 'serve'], { stdio: 'ignore', detached: true })
         : spawn(command, ['serve'], { windowsHide: true, stdio: 'ignore', detached: true, env: pluginEnvironment() });
       // The daemon is shared. Its lifetime is not the plugin transport's lifetime.
       let launchError = false; child.once('error', () => { launchError = true; }); child.unref();

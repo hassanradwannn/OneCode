@@ -635,6 +635,7 @@ function onDictationEvent(event: DictationEvent): void {
       dictationNotice = dictationPhase === 'starting' ? 'Preparing microphone…'
         : event.engine === 'legacy' ? 'Listening with basic accuracy. For punctuation and better results, turn on online speech recognition in Windows settings.'
           : event.engine === 'pocketsphinx' ? 'Listening locally with PocketSphinx (English).'
+          : event.engine === 'apple' ? 'Listening with on-device macOS speech recognition.'
             : 'Listening…';
       paintDictation();
     }

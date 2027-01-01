@@ -3,7 +3,7 @@
  * `engine` on listening says which Windows recognizer runs: `modern` is Windows' online
  * dictation (punctuation, current accuracy), `legacy` the offline System.Speech fallback.
  */
-export type DictationEngine = 'modern' | 'legacy' | 'pocketsphinx';
+export type DictationEngine = 'modern' | 'legacy' | 'pocketsphinx' | 'apple';
 export type DictationEvent =
   | { type: 'status'; status: 'starting' | 'listening' | 'stopped'; engine?: DictationEngine }
   | { type: 'partial' | 'final'; text: string }
@@ -18,7 +18,7 @@ export function parseDictationEvent(line: string): DictationEvent | null {
   const event = value as Record<string, unknown>;
   if (event.type === 'status' && ['starting', 'listening', 'stopped'].includes(String(event.status))) {
     const status = event.status as 'starting' | 'listening' | 'stopped';
-    return status === 'listening' && (event.engine === 'modern' || event.engine === 'legacy' || event.engine === 'pocketsphinx')
+    return status === 'listening' && (event.engine === 'modern' || event.engine === 'legacy' || event.engine === 'pocketsphinx' || event.engine === 'apple')
       ? { type: 'status', status, engine: event.engine } : { type: 'status', status };
   }
   if ((event.type === 'partial' || event.type === 'final') && typeof event.text === 'string') {

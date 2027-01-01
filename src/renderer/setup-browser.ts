@@ -65,11 +65,12 @@ export function initBrowserSetup(actions: {
   let ready = false;
   let choosing = false;
   let savingKey = false;
+  const canLocateBrowser = (family: string | undefined): boolean => family === 'windows' || family === 'linux' || family === 'macos';
   const lockChoice = (busy: boolean): void => {
     choosing = busy;
     for (const button of document.querySelectorAll<HTMLButtonElement>('[data-external-browser], #useExtensionBrowser, #openSelectedChatGpt, #openChatGptBrowser, #openExtensionSettings, #openFirefoxAddon, #pickBrowserExecutable')) button.disabled = busy;
     $('browserExecutablePicker').hidden = current?.config.ui.chatProvider === 'openrouter' ||
-      current?.platform?.family !== 'windows' && current?.platform?.family !== 'linux';
+      !canLocateBrowser(current?.platform?.family);
   };
 
   let copiedAt = 0;
@@ -191,7 +192,7 @@ export function initBrowserSetup(actions: {
     const address = `${external}://extensions`;
     $('setupExtensionAddress').textContent = address;
     const label = LABELS[external];
-    $('browserExecutablePicker').hidden = state.platform?.family !== 'windows' && state.platform?.family !== 'linux';
+    $('browserExecutablePicker').hidden = !canLocateBrowser(state.platform?.family);
     $('browserExecutableHint').textContent = state.config.ui.browserExecutables?.[external] ?? t('For portable browsers or an installation in another folder or drive.');
     paintInstallSteps(label, providerName);
     ui($('setupExternalChoice'), 'textContent', () => t('Use {0}', [label]));

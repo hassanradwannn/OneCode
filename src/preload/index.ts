@@ -113,7 +113,7 @@ export interface SessionDetail {
 
 const api = {
   /** Windows uses native speech recognition; Linux uses the local packaged PocketSphinx bridge. */
-  dictationSupported: process.platform === 'win32' || process.platform === 'linux',
+  dictationSupported: ['win32', 'linux', 'darwin'].includes(process.platform),
   /** Start microphone access only on explicit user action; raw audio never crosses OneCode IPC. */
   startDictation: () => call<{ status: 'starting' }>('dictation:start'),
   stopDictation: () => call<void>('dictation:stop'),

@@ -215,6 +215,7 @@ if (targetPlatform === 'win32') {
   if (targetPlatform === 'darwin') {
     required('desktop/macos-desktop-addon.node');
     required('desktop/libcos-desktop.dylib');
+    required('desktop/macos-dictation');
   }
 }
 
@@ -233,8 +234,10 @@ const tunnelVersion = readFileSync(path.join(resourcesDir, 'tunnel', 'VERSION'),
 const rgVersion = readFileSync(path.join(resourcesDir, 'rg', 'VERSION'), 'utf8').trim();
 const cuaVersion = readFileSync(required('cua-driver/VERSION'), 'utf8').trim();
 if (!/^\d+\.\d+\.\d+$/.test(cuaVersion)) throw new Error('Packaged CUA Driver version is missing');
-required(targetPlatform === 'win32' ? 'cua-driver/cua-driver.exe' : 'cua-driver/cua-driver');
+const cuaExecutable = required(targetPlatform === 'win32' ? 'cua-driver/cua-driver.exe' : targetPlatform === 'darwin'
+  ? 'cua-driver/CuaDriver.app/Contents/MacOS/cua-driver' : 'cua-driver/cua-driver');
 if (targetPlatform === 'win32') required('cua-driver/cua-driver-uia.exe');
+if (targetPlatform === 'darwin') required('cua-driver/CuaDriver.app/Contents/Info.plist');
 required('cua-driver/LICENSE');
 required('cua-driver/skills/cua-driver/SKILL.md');
 if (tunnelVersion !== TUNNEL_CLIENT.version) throw new Error(`Packaged tunnel-client ${tunnelVersion} != ${TUNNEL_CLIENT.version}`);
@@ -299,6 +302,10 @@ if (targetPlatform === 'win32') {
   runExecutable(node, ['-p', 'JSON.stringify({version:process.version,arch:process.arch})'], NODE_RUNTIME.version);
   const metadata = JSON.parse(readFileSync(path.join(resourcesDir, 'node/runtime.json'), 'utf8'));
   runExecutable(node, [path.join(resourcesDir, 'node/lib/node_modules/npm/bin/npm-cli.js'), '--version'], metadata.npm);
+}
+if (targetPlatform === 'darwin') {
+  runExecutable(path.join(resourcesDir, 'desktop/macos-dictation'), ['--check'], 'OneCode macOS dictation helper');
+  runExecutable(cuaExecutable, ['--version'], cuaVersion);
 }
 if (targetPlatform === 'linux') {
   const dictation = spawnSync('/usr/bin/python3', ['-S', path.join(resourcesDir, 'linux/dictation.py'),

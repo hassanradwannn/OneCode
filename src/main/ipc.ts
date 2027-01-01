@@ -1902,14 +1902,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
 
   handle('browser:pickExecutable', async payload => {
     const browser = z.enum(['chrome', 'edge', 'brave', 'firefox']).parse(payload);
-    if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('Executable selection is not available on this platform.');
+    if (!['win32', 'linux', 'darwin'].includes(process.platform)) throw new Error('Executable selection is not available on this platform.');
     const window = getWindow(); if (!window) throw new Error('No window');
     const result = await dialog.showOpenDialog(window, { title: `Locate ${browser}`, properties: ['openFile'],
-      ...(process.platform === 'win32' ? { filters: [{ name: 'Browser executable', extensions: ['exe'] }] } : {}) });
+      ...(process.platform === 'win32' ? { filters: [{ name: 'Browser executable', extensions: ['exe'] }] }
+        : process.platform === 'darwin' ? { filters: [{ name: 'Browser application', extensions: ['app'] }] } : {}) });
     if (result.canceled || !result.filePaths[0]) return buildState();
     const executable = process.platform === 'win32'
       ? (await import('./browser-windows.js')).windowsBrowserExecutable(result.filePaths[0], browser)
-      : (await import('./linux/browser-executable.js')).linuxBrowserExecutable(result.filePaths[0], browser);
+      : process.platform === 'darwin' ? await (await import('./browser-macos.js')).macBrowserExecutable(result.filePaths[0], browser)
+        : (await import('./linux/browser-executable.js')).linuxBrowserExecutable(result.filePaths[0], browser);
     if (!executable || !await (await import('node:fs/promises')).stat(executable).then(row => row.isFile(), () => false)) throw new Error('Choose the executable for the selected browser.');
     await updateConfig(config => ({ ...config, ui: { ...config.ui, browserExecutables: { ...config.ui.browserExecutables, [browser]: executable } } }));
     return buildState();

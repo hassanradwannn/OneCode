@@ -2,8 +2,8 @@
  * Opt-in speech-to-text. Windows uses Windows' own dictation engine
  * (Windows.Media.SpeechRecognition, which Windows runs online when the person's
  * "Online speech recognition" setting is on), else the offline System.Speech
- * recognizer. Linux uses a local PocketSphinx helper fed by the default PipeWire/PulseAudio
- * source. OneCode saves no audio and sends none anywhere; only recognized text reaches our
+ * recognizer. Linux uses a local PocketSphinx helper. macOS uses on-device Apple Speech.
+ * OneCode saves no audio and sends none anywhere; only recognized text reaches our
  * own renderer.
  *
  * This process is spawned only when the user clicks the microphone. The child
@@ -238,11 +238,12 @@ export function registerDictationIpc(getWindow: () => BrowserWindow | null): voi
     const window = getWindow();
     if (!window || window.isDestroyed() || event.sender !== window.webContents)
       return { ok: false as const, error: 'Dictation can only start from the OneCode window' };
-    if (process.platform !== 'win32' && process.platform !== 'linux')
+    if (process.platform !== 'win32' && process.platform !== 'linux' && process.platform !== 'darwin')
       return { ok: false as const, error: 'Microphone dictation is unavailable on this platform' };
     if (active)
       return { ok: false as const, error: 'Dictation is already running' };
     const stopFile = path.join(os.tmpdir(), `cos-dictation-${process.pid}-${randomUUID()}.stop`);
+    const platformName = process.platform === 'darwin' ? 'macOS' : process.platform === 'linux' ? 'Linux' : 'Windows';
     let child: ChildProcessWithoutNullStreams;
     try {
       if (process.platform === 'win32') {
@@ -251,6 +252,10 @@ export function registerDictationIpc(getWindow: () => BrowserWindow | null): voi
         const encoded = Buffer.from(script, 'utf16le').toString('base64');
         child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive',
           '-EncodedCommand', encoded], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      } else if (process.platform === 'darwin') {
+        const desktop = app.isPackaged ? path.join(process.resourcesPath, 'desktop')
+          : path.join(app.getAppPath(), 'resources', 'packaging', 'desktop', 'darwin', process.arch);
+        child = spawn(path.join(desktop, 'macos-dictation'), [String(process.pid), stopFile], { stdio: ['pipe', 'pipe', 'pipe'] });
       } else {
         const launch = linuxDictationLaunch({
           packaged: app.isPackaged,
@@ -265,7 +270,7 @@ export function registerDictationIpc(getWindow: () => BrowserWindow | null): voi
       fs.rmSync(stopFile, { force: true });
       return { ok: false as const, error: process.platform === 'linux'
         ? 'Could not launch bundled Linux speech recognition. Reinstall OneCode and check Python 3.10 and microphone access.'
-        : 'Could not launch the Windows speech recognizer' };
+        : `Could not launch the ${platformName} speech recognizer` };
     }
     const row: OwnedProcess = { child, owner: event.sender, stopping: false, lineBuffer: '', killTimeout: null, stopFile };
     active = row;
@@ -287,8 +292,7 @@ export function registerDictationIpc(getWindow: () => BrowserWindow | null): voi
     child.stderr.resume(); // Avoid a blocked stdout pipe; never log spoken text.
     child.once('error', () => {
       fs.rmSync(row.stopFile, { force: true });
-      if (!row.stopping) send(row, { type: 'error', message: process.platform === 'linux'
-        ? 'Linux speech recognition could not start' : 'Windows speech recognition could not start' });
+      if (!row.stopping) send(row, { type: 'error', message: `${platformName} speech recognition could not start` });
       if (active === row) {
         if (row.killTimeout) clearTimeout(row.killTimeout);
         send(row, { type: 'status', status: 'stopped' });
@@ -300,8 +304,7 @@ export function registerDictationIpc(getWindow: () => BrowserWindow | null): voi
       fs.rmSync(row.stopFile, { force: true });
       if (active !== row) return;
       if (!row.stopping && code !== 0 && signal !== 'SIGTERM')
-        send(row, { type: 'error', message: process.platform === 'linux'
-          ? 'Linux speech recognition exited unexpectedly' : 'Windows speech recognition exited unexpectedly' });
+        send(row, { type: 'error', message: `${platformName} speech recognition exited unexpectedly` });
       send(row, { type: 'status', status: 'stopped' });
       active = null;
     });

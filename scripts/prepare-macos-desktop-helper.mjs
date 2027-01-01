@@ -24,8 +24,9 @@ export async function prepareMacOSDesktopHelper({ platform, arch }) {
   const destination = path.join(destinationDir, 'macos-desktop-helper');
   const library = path.join(destinationDir, 'libcos-desktop.dylib');
   const addon = path.join(destinationDir, 'macos-desktop-addon.node');
+  const dictation = path.join(destinationDir, 'macos-dictation');
   await mkdir(destinationDir, { recursive: true });
-  await Promise.all([rm(destination, { force: true }), rm(library, { force: true }), rm(addon, { force: true })]);
+  await Promise.all([destination, library, addon, dictation].map(file => rm(file, { force: true })));
 
   const swiftc = execFileSync('xcrun', ['--find', 'swiftc'], { encoding: 'utf8' }).trim();
   const sdk = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8' }).trim();
@@ -100,6 +101,11 @@ export async function prepareMacOSDesktopHelper({ platform, arch }) {
   );
 
   const nodeGyp = path.join(root, 'node_modules', 'node-gyp', 'bin', 'node-gyp.js');
+  execFileSync(swiftc, [
+    '-O', '-swift-version', '5', '-sdk', sdk, '-target', targetTriple(normalizedArch),
+    path.join(root, 'native', 'macos-dictation', 'main.swift'), '-o', dictation,
+    '-framework', 'AVFoundation', '-framework', 'Speech'
+  ], { cwd: root, stdio: 'inherit' });
   execFileSync(
     process.execPath,
     [
@@ -112,10 +118,10 @@ export async function prepareMacOSDesktopHelper({ platform, arch }) {
     { cwd: addonRoot, stdio: 'inherit' }
   );
   await copyFile(path.join(addonRoot, 'build', 'Release', 'macos_desktop_addon.node'), addon);
-  await Promise.all([chmod(destination, 0o755), chmod(library, 0o755), chmod(addon, 0o755)]);
+  await Promise.all([destination, library, addon, dictation].map(file => chmod(file, 0o755)));
 
   const wanted = normalizedArch === 'arm64' ? 'arm64' : 'x86_64';
-  for (const file of [destination, library, addon]) {
+  for (const file of [destination, library, addon, dictation]) {
     const architectures = execFileSync('lipo', ['-archs', file], { encoding: 'utf8' }).trim().split(/\s+/);
     if (architectures.length !== 1 || architectures[0] !== wanted) {
       throw new Error(`Unexpected architecture for ${path.basename(file)}: ${architectures.join(' ')}`);
