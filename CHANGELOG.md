@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [2.0.1] — 2027-01-01
+
+Workbench follows the agent’s cursor, keeps previews responsive during page loads, and offers Retry when a page fails. Remote groups streamed model thinking into one collapsible block per turn. See [2.0.1 notes](docs/release-notes/v2.0.1.md).
+
 ## [2.0.0] — 2027-01-01
 
 Search Google in Workbench and find and read sources through the optional keyless Exa connection. The macOS package includes a private Node.js and npm runtime, and fresh profiles use srv.us for Core. See [2.0.0 notes](docs/release-notes/v2.0.0.md).

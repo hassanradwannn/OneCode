@@ -49,6 +49,11 @@ on:
           - all
           - win32
           - linux
+      defer_checksums:
+        description: Leave the combined checksum register to the finalizer for all staged platforms
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -324,7 +329,7 @@ jobs:
   finalize-release-checksums:
     name: finalize canonical release checksum register
     needs: build-and-upload
-    if: needs.build-and-upload.result == 'success' && inputs.operation != 'beta-full-backfill' && inputs.operation != 'stable-full-backfill'
+    if: needs.build-and-upload.result == 'success' && !inputs.defer_checksums && inputs.operation != 'beta-full-backfill' && inputs.operation != 'stable-full-backfill'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:

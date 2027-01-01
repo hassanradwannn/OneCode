@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.0.1': {
+    lead: () => 'See where the agent acts in Workbench and fold model thinking into one block in Remote.',
+    highlights: [
+      { icon: 'i-browser', title: () => 'Workbench navigation and cursor', text: () => 'Keep the current address through redirects, retry failed pages, and follow the agent’s clicks, drags, and wheel input.' },
+      { icon: 'i-chat', title: () => 'One thinking block per turn', text: () => 'Remote keeps model thinking in one collapsible block and updates it in place while the model works.' }
+    ]
+  },
   '2.0.0': {
     lead: () => 'Search with Google in Workbench and find and read sources with Exa.',
     highlights: [
