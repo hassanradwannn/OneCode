@@ -7386,7 +7386,8 @@ export function initChat(next: Deps): void {
   workspaceDocks = docks;
   artifactPanel = createArtifactPanel({ docks, selectedSession: () => selectedId, selectSession });
   workbenchBrowserPanel = createWorkbenchBrowserPanel({ onEscape: () => { docks.setOpen(false); docks.rightToggle.focus(); },
-    onOpen: () => docks.activateSurface('browser'), addContext: prefillComposer });
+    onOpen: () => docks.activateSurface('browser'), onTabsChanged: () => docks.sync(), addContext: prefillComposer });
+  docks.registerBrowserTabs(workbenchBrowserPanel);
   mediaPanel = createMediaPanel({ onAvailabilityChanged: () => docks.sync(), onEscape: () => { docks.setOpen(false); docks.rightToggle.focus(); } });
   const agentToolGroups = new Map<string, HTMLElement>();
   const agentSays = new Map<string, { text: string; row: HTMLElement }>();

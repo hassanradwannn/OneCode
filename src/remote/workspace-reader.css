@@ -1,37 +1,103 @@
 .remote-deliverable {
   position: fixed;
-  inset: 0 0 0 auto;
+  inset-block-start: var(--remote-viewport-top, 0px);
+  inset-inline-end: 0;
   z-index: 60;
-  width: min(100%, 640px);
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: max(12px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
-  overflow: auto;
-  overscroll-behavior: contain;
+  inline-size: min(100%, 640px);
+  block-size: 100%;
+  block-size: var(--remote-viewport-height, 100dvh);
+  display: grid;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
   border-inline-start: 1px solid var(--line);
   background: var(--bg);
   box-shadow: -12px 0 44px #0004;
 }
-.remote-deliverable > .deliverable-action { align-self: flex-end; }
-.remote-deliverable .deliverable-pane { min-width: 0; }
-.remote-deliverable .deliverable-header {
+.remote-file-viewer {
+  grid-template-rows: auto minmax(0, 1fr);
+  z-index: 65;
+}
+.remote-file-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 0 12px;
+  gap: 4px;
+  padding: max(5px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 5px max(14px, env(safe-area-inset-left));
   border-bottom: 1px solid var(--line);
+  background: var(--side);
+}
+.remote-file-toolbar > svg { flex: 0 0 17px; color: var(--sub); margin-inline-end: 6px; }
+.remote-file-toolbar > strong {
+  flex: 1;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.remote-file-copy-status { color: var(--sub); font-size: 11px; }
+.remote-overlay-icon {
+  flex: 0 0 36px;
+  inline-size: 36px;
+  block-size: 36px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  color: var(--sub);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+}
+.remote-overlay-icon:not(:disabled):hover { color: var(--text); background: var(--surface); }
+.remote-overlay-icon svg { inline-size: 18px; block-size: 18px; }
+.remote-file-content {
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(18px, 4vw, 32px) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
+}
+.remote-file-content > .deliverable-pane { inline-size: min(100%, 72ch); margin-inline: auto; }
+.remote-file-content .deliverable-pane { overflow: visible; }
+.remote-file-content .deliverable-document {
+  color: var(--text);
+  font-size: calc(16px * var(--remote-file-scale, 1));
+  font-weight: 400;
+  line-height: 1.6;
+  padding: 0;
   overflow-wrap: anywhere;
 }
-.remote-deliverable .deliverable-file-list { padding: 0; list-style: none; }
-.remote-deliverable .deliverable-file-row { min-width: 0; padding: 4px 0; }
-.remote-deliverable .deliverable-file-path { text-align: start; overflow-wrap: anywhere; }
-.remote-deliverable .deliverable-document { font-size: calc(15px * var(--text-scale)); line-height: 1.65; overflow-wrap: anywhere; }
-.remote-deliverable .deliverable-document h1 { font-size: 1.6em; line-height: 1.25; }
-.remote-deliverable .deliverable-document h2 { font-size: 1.3em; line-height: 1.35; }
+:root:has(.app[data-text-size=large]) { --remote-file-scale: 1.12; }
+:root:has(.app[data-text-size=extra]) { --remote-file-scale: 1.25; }
+.remote-file-content .deliverable-document :is(h1, h2, h3, h4) { margin: 1.3em 0 .45em; line-height: 1.25; }
+.remote-file-content .deliverable-document > :first-child { margin-block-start: 0; }
+.remote-file-content .deliverable-document h1 { font-size: 1.65em; font-weight: 690; }
+.remote-file-content .deliverable-document h2 { font-size: 1.3em; }
+.remote-file-content .deliverable-document h3 { font-size: 1.12em; }
+.remote-file-content .deliverable-document :is(p, blockquote, ul, ol) { margin-block: 0 .85em; }
+.remote-file-content .deliverable-document :is(ul, ol) { padding-inline-start: 1.4em; }
+.remote-file-content .deliverable-document li + li { margin-block-start: .45em; }
+.remote-file-content .deliverable-document li > p { margin-block-end: .35em; }
+.remote-file-content .deliverable-document strong { font-weight: 650; }
+.remote-file-content .deliverable-document :not(pre) > code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: .88em;
+  background: var(--surface);
+  border-radius: 4px;
+  padding: .08em .25em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.remote-file-content .deliverable-document blockquote { padding-inline-start: 12px; border-inline-start: 2px solid var(--line); color: var(--sub); }
+.remote-file-content .deliverable-document hr { border: 0; border-block-start: 1px solid var(--line); margin-block: 1.4em; }
+.remote-file-content .deliverable-document table { display: block; max-inline-size: 100%; overflow: auto; margin-block: 1em; }
+.remote-file-status { color: var(--sub); margin: 0 0 10px; }
+.remote-provider-file > .deliverable-pane { margin-block-start: 18px; }
+.msg a[role=link], .deliverable-file-path[role=link] { cursor: pointer; text-decoration: underline; text-underline-offset: .15em; }
+.msg a[aria-disabled=true] { color: var(--sub); cursor: default; }
 .remote-deliverable .deliverable-source, .remote-deliverable .deliverable-document pre {
+  max-inline-size: 100%;
   padding: 12px;
   border-radius: 8px;
   background: var(--surface);
@@ -58,8 +124,76 @@
 .local-model-thinking { padding-block: 5px; font-size: .95em; }
 .local-model-thinking > div { white-space: pre-wrap; overflow-wrap: anywhere; padding-block: 6px; }
 .load-history { display: block; margin: 0 auto 12px; }
-.remote-workbench > header, .remote-workbench > form { display: flex; align-items: center; gap: 8px; }
-.remote-workbench > header { justify-content: space-between; }
-.remote-workbench input { min-width: 0; flex: 1; }
-.remote-workbench img { display: block; width: 100%; height: auto; border-radius: 9px; border: 1px solid var(--line); }
+.remote-workbench { grid-template-rows: auto auto minmax(0, 1fr); }
+.remote-browser-header, .remote-browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left));
+  border-bottom: 1px solid var(--line);
+  background: var(--side);
+}
+.remote-browser-header { padding-block-start: max(4px, env(safe-area-inset-top)); }
+.remote-browser-tabs {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-inline-size: 0;
+  gap: 4px;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+.remote-browser-tabs::-webkit-scrollbar { display: none; }
+.remote-browser-tab {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-inline-size: 90px;
+  max-inline-size: min(260px, 100%);
+  border-radius: 7px;
+}
+.remote-browser-tab[data-active=true] { background: var(--surface); color: var(--text); }
+.remote-browser-tab > [role=tab] {
+  min-inline-size: 0;
+  min-block-size: 36px;
+  padding: 0 4px 0 10px;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.remote-browser-tab > [role=tab]:focus-visible { outline-offset: -2px; }
+.remote-browser-tab > .remote-overlay-icon { flex-basis: 30px; inline-size: 30px; }
+.remote-browser-tab > .remote-overlay-icon svg { inline-size: 14px; block-size: 14px; }
+.remote-browser-toolbar input {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  block-size: 36px;
+  font-size: 14px;
+  padding-inline: 10px;
+}
+.remote-browser-toolbar .remote-browser-go { flex: 0 0 auto; margin-inline-start: 4px; }
+.remote-browser-page {
+  min-block-size: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-block-end: env(safe-area-inset-bottom);
+}
+.remote-browser-page img { display: block; width: 100%; height: auto; }
+.remote-browser-page p { padding: 0 16px; color: var(--sub); }
 .remote-deliverable .provider-file-image { display: block; max-width: 100%; height: auto; margin-block: 12px; }
+
+@media (max-width: 700px) {
+  .remote-deliverable { inline-size: 100%; border-inline-start: 0; }
+  .remote-overlay-icon { flex-basis: 44px; inline-size: 44px; block-size: 44px; }
+  .remote-file-content { padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right)); }
+  .remote-browser-tab > .remote-overlay-icon { flex-basis: 44px; inline-size: 44px; }
+  .remote-browser-tab > [role=tab], .remote-browser-toolbar input { min-block-size: 44px; }
+  .remote-browser-toolbar input { font-size: 16px; }
+  .remote-browser-toolbar .remote-browser-go { display: none; }
+}

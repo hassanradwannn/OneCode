@@ -4,6 +4,7 @@ import { attachWorkPanelResize } from './work-panel-resize.js';
 import { moveWorkDock } from './panel-motion.js';
 import { enableTabReorder, reorderKey } from './tab-reorder.js';
 import type { WorkbenchLayoutState, WorkbenchSurfaceRef } from '../shared/workbench.js';
+import type { WorkbenchBrowserState, WorkbenchBrowserTab } from '../shared/workbench-browser.js';
 
 export type DockView = 'review' | 'files' | 'agents' | 'terminal';
 type AdoptableView = Exclude<DockView, 'terminal'>;
@@ -15,6 +16,11 @@ type TerminalView = { show: (mount: HTMLElement, createIfEmpty: boolean) => void
   tabs: () => { id: string; title: string; exited: boolean }[];
   selectTab: (id: string) => void; closeTab: (id: string) => void };
 type BottomTerminalView = Pick<TerminalView, 'show' | 'hide'>;
+type BrowserTabs = {
+  browserState: () => WorkbenchBrowserState | null;
+  selectTab: (id: number) => Promise<WorkbenchBrowserState | null>;
+  closeTab: (id: number) => Promise<WorkbenchBrowserState | null>;
+};
 
 const LAYOUT_KEY = 'chat-on-steroids.workbench-layout';
 const BUILTIN_SHORTCUTS: Record<DockView, number> = { review: 1, terminal: 2, files: 3, agents: 4 };
@@ -39,12 +45,15 @@ export function createWorkspaceDocks(host: HTMLElement) {
   const views = new Map<string, View>();
   const launchers = new Map<string, { menu: HTMLButtonElement; quick: HTMLButtonElement }>();
   let rightTerminal: TerminalView | null = null, bottomTerminal: BottomTerminalView | null = null;
+  let browserTabs: BrowserTabs | null = null;
   let rightOpen = false, bottomOpen = false, expanded = false;
   let opened: DockTab[] = [], active: DockTab | null = null, tabSignature = '';
+  let visibleSelection: string | null = null;
   const restoredLayout = readLayoutState(view);
   let restoreApplied = false, layoutChangedSinceRestore = false;
   const terminalId = (key: DockTab): string | null => key.startsWith('terminal:') ? key.slice('terminal:'.length) : null;
   const terminalKey = (id: string): DockTab => `terminal:${id}`;
+  const browserTabKey = (id: number) => `browser:${id}`;
   const iconButton = (glyph: string, label: string): HTMLButtonElement => {
     const button = el('button', 'btn btn-icon') as HTMLButtonElement;
     button.type = 'button'; button.append(icon(glyph));
@@ -178,38 +187,52 @@ export function createWorkspaceDocks(host: HTMLElement) {
     bar.hidden = opened.length === 0;
     if (bar.hidden) add.open = false;
     const terminalTabs = rightTerminal?.tabs() ?? [];
+    const browser = browserTabs?.browserState();
+    const entries = opened.flatMap<{ key: DockTab; tabKey: string; page?: WorkbenchBrowserTab }>(key =>
+      key === 'browser' && browser?.tabs.length
+        ? browser.tabs.map(page => ({ key, tabKey: browserTabKey(page.id), page }))
+        : [{ key, tabKey: key }]);
+    const selectedKey = active === 'browser' && browser?.activeId != null ? browserTabKey(browser.activeId) : active;
     // Selection alone updates the pills in place; rebuilding them on every click reset hover and
     // focus and repainted the whole strip. Only a change of tabs, order or titles rebuilds.
-    const signature = `${opened.join(',')}|${terminalTabs.map(tab => `${tab.id}:${tab.title}:${tab.exited}`).join(',')}`;
+    const signature = JSON.stringify([entries.map(({ tabKey, page }) => [tabKey, page?.title, page?.url]), terminalTabs]);
     if (signature === tabSignature) {
       for (const tab of tabs.children as HTMLCollectionOf<HTMLElement>) {
-        const selected = tab.dataset.key === active, pick = tab.querySelector<HTMLButtonElement>('[role=tab]')!;
+        const selected = tab.dataset.tabKey === selectedKey, pick = tab.querySelector<HTMLButtonElement>('[role=tab]')!;
         tab.classList.toggle('is-selected', selected);
         pick.setAttribute('aria-selected', String(selected)); pick.tabIndex = selected ? 0 : -1;
       }
     } else {
       const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.work-dock-tab');
-      const focusedKey = focused && tabs.contains(focused) ? focused.dataset.key : null;
+      const focusedKey = focused && tabs.contains(focused) ? focused.dataset.tabKey : null;
       const focusedClose = focusedKey && (document.activeElement as HTMLElement).classList.contains('btn-icon');
       tabSignature = signature; tabs.replaceChildren();
-      for (const key of opened) {
+      for (const { key, tabKey, page } of entries) {
         const id = terminalId(key), terminal = id ? terminalTabs.find(entry => entry.id === id) : null;
         const view = id ? null : views.get(key);
         if (!terminal && !view) continue;
-        const tab = el('div', `work-dock-tab${active === key ? ' is-selected' : ''}`);
-        tab.dataset.key = key;
+        const selected = tabKey === selectedKey;
+        const tab = el('div', `work-dock-tab${selected ? ' is-selected' : ''}`);
+        tab.dataset.key = key; tab.dataset.tabKey = tabKey;
         if (id) tab.dataset.terminalId = id;
+        if (page) tab.dataset.browserTabId = String(page.id);
         const pick = el('button', 'btn') as HTMLButtonElement;
         // The label is its own element so a long title truncates instead of running under the close.
-        pick.append(icon(id ? 'i-terminal' : view!.glyph), el('span', 'tab-label', () => terminal
-          ? `${terminal.title}${terminal.exited ? ` · ${t('exited')}` : ''}` : t(view!.label)));
+        const title = () => page ? page.title || page.url || t('New tab') : terminal
+          ? `${terminal.title}${terminal.exited ? ` · ${t('exited')}` : ''}` : t(view!.label);
+        pick.append(icon(id ? 'i-terminal' : view!.glyph), el('span', 'tab-label', title));
         pick.type = 'button'; pick.setAttribute('role', 'tab');
-        if (terminal) pick.title = terminal.title;
-        pick.setAttribute('aria-selected', String(active === key)); pick.tabIndex = active === key ? 0 : -1;
-        pick.addEventListener('click', () => activateKey(key));
+        if (page || terminal) ui(pick, 'title', title);
+        pick.setAttribute('aria-selected', String(selected)); pick.tabIndex = selected ? 0 : -1;
+        pick.addEventListener('click', () => {
+          if (!page || active !== key || !rightOpen) activateKey(key);
+          if (page) void browserTabs?.selectTab(page.id);
+        });
         const remove = iconButton('i-x', id ? 'Close terminal' : 'Close tab');
         remove.hidden = surfaceRef(key)?.closable === false;
-        remove.addEventListener('click', () => {
+        const focusTab = () => (tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+          ?? (bar.hidden ? launch.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? rightToggle : plus)).focus();
+        const removeSurface = () => {
           if (id) { rightTerminal?.closeTab(id); if (active === key) rightTerminal?.hide(); }
           else view?.hide();
           opened = opened.filter(entry => entry !== key);
@@ -219,15 +242,26 @@ export function createWorkspaceDocks(host: HTMLElement) {
             if (previous) activateKey(previous);
           }
           paint(); persistLayout();
-          (tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')
-            ?? (bar.hidden ? launch.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? rightToggle : plus)).focus();
+          focusTab();
+        };
+        remove.addEventListener('click', () => {
+          if (!page) { removeSurface(); return; }
+          void browserTabs?.closeTab(page.id).then(next => {
+            if (!next) return;
+            if (!next.tabs.length) removeSurface();
+            else if (active === key && rightOpen) focusTab();
+          });
         });
         tab.append(pick, remove); tabs.append(tab);
       }
       if (focusedKey) {
-        const replacement = [...tabs.children].find(node => (node as HTMLElement).dataset.key === focusedKey);
+        const replacement = [...tabs.children].find(node => (node as HTMLElement).dataset.tabKey === focusedKey);
         (replacement?.querySelector<HTMLButtonElement>(focusedClose ? '.btn:last-child' : '[role=tab]'))?.focus();
       }
+    }
+    if (selectedKey !== visibleSelection) {
+      visibleSelection = selectedKey;
+      tabs.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
     refreshControls();
   };
@@ -353,6 +387,7 @@ export function createWorkspaceDocks(host: HTMLElement) {
     rightTerminal = right; bottomTerminal = bottom;
     addAction('terminal', 'Terminal', 'i-terminal', BUILTIN_SHORTCUTS.terminal); paint();
   };
+  const registerBrowserTabs = (panel: BrowserTabs): void => { browserTabs = panel; paint(); };
   const restore = (): void => {
     restoreApplied = true;
     if (!restoredLayout) return;
@@ -390,7 +425,12 @@ export function createWorkspaceDocks(host: HTMLElement) {
     const from = opened.indexOf(key); if (from < 0) return;
     opened.splice(from, 1); opened.splice(Math.max(0, Math.min(opened.length, index)), 0, key); paint(); persistLayout();
   };
-  enableTabReorder(tabs, { item: '.work-dock-tab', key: node => node.dataset.key, move: (key, index) => moveTab(key as DockTab, index) });
+  enableTabReorder(tabs, { item: '.work-dock-tab', key: node => node.dataset.tabKey, move: (tabKey, index) => {
+    const items = [...tabs.children] as HTMLElement[];
+    const key = items.find(node => node.dataset.tabKey === tabKey)?.dataset.key;
+    const target = items[index]?.dataset.key;
+    if (key && target && key !== target) moveTab(key, opened.indexOf(target));
+  } });
   tabs.addEventListener('keydown', event => {
     const step = reorderKey(event);
     if (step && active && opened.length > 1) {
@@ -399,12 +439,14 @@ export function createWorkspaceDocks(host: HTMLElement) {
       tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
       return;
     }
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || !opened.length) return;
+    const buttons = [...tabs.querySelectorAll<HTMLButtonElement>('[role=tab]')];
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || !buttons.length) return;
     event.preventDefault();
-    const index = active ? opened.indexOf(active) : 0;
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? opened.length - 1
-      : (index + (event.key === 'ArrowRight' ? 1 : opened.length - 1)) % opened.length;
-    activateKey(opened[next]!); tabs.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+    const focused = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const index = focused >= 0 ? focused : Math.max(0, buttons.findIndex(button => button.getAttribute('aria-selected') === 'true'));
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : (index + (event.key === 'ArrowRight' ? 1 : buttons.length - 1)) % buttons.length;
+    buttons[next]!.focus(); buttons[next]!.click();
   });
   document.addEventListener('keydown', event => {
     if (!event.ctrlKey || event.altKey || event.metaKey) return;
@@ -416,7 +458,7 @@ export function createWorkspaceDocks(host: HTMLElement) {
     event.preventDefault(); activate((['review', 'terminal', 'files', 'agents'] as DockView[])[Number(digit) - 1]!);
   });
   paint();
-  return { body, bottomBody, rightToggle, bottomToggle, register, registerSurface, unregisterSurface, registerTerminal, activate,
+  return { body, bottomBody, rightToggle, bottomToggle, register, registerSurface, unregisterSurface, registerTerminal, registerBrowserTabs, activate,
     activateSurface: activateKey, adopt, adoptSurface, restore, surfaceRef,
     setOpen: setRightOpen, setBottomOpen, toggleBottomTerminal: () => setBottomOpen(!bottomOpen), sync: paint };
 }

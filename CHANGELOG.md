@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.12] — 2027-01-01
+
+Use one strip of named browser tabs and one navigation toolbar in Workbench. Open workspace document links inside Remote’s redesigned mobile file viewer. See [1.8.12 notes](docs/release-notes/v1.8.12.md).
+
 ## [1.8.11] — 2027-01-01
 
 Resize the Workbench browser with a dedicated divider. Auto viewport mode switches to mobile emulation at 9:16 or narrower. Users and agents can choose Mobile or Desktop for a tab. See [1.8.11 notes](docs/release-notes/v1.8.11.md).

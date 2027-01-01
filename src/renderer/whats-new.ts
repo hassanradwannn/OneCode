@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.12': {
+    lead: () => 'Find browser tabs by page title and open workspace files inside Remote.',
+    highlights: [
+      { icon: 'i-browser', title: () => 'One row of named browser tabs', text: () => 'Workbench shows page titles in the top tab strip. Navigation and the address field fit on one toolbar.' },
+      { icon: 'i-file-text', title: () => 'Read files inside Remote', text: () => 'Workspace document links open in the file viewer, with a compact header and a Markdown layout that fits phone screens.' }
+    ]
+  },
   '1.8.11': {
     lead: () => 'Resize Workbench and test websites in a phone-sized viewport.',
     highlights: [

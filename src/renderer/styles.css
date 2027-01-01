@@ -4132,19 +4132,15 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 .artifact-preview-message.is-error { color: var(--red); }
 .workbench-browser-panel { position: relative; min-width: 0; min-height: 0; width: 100%; height: 100%; display: flex; flex-direction: column; overflow: hidden; background: var(--page); }
 .workbench-browser-panel[hidden] { display: none; }
-.workbench-browser-toolbar { flex: 0 0 auto; min-width: 0; min-height: 42px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--card); }
-.workbench-browser-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; margin-left: auto; }
+.workbench-browser-toolbar { flex: 0 0 auto; min-width: 0; min-height: 42px; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); background: var(--card); }
+.workbench-browser-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 3px; }
 .workbench-browser-toolbar .btn-icon { flex: 0 0 auto; width: 28px; height: 28px; padding: 6px; }
-.workbench-browser-address { min-width: 80px; flex: 1 1 auto; height: 30px; padding: 5px 9px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--sunk); color: var(--ink); font: inherit; font-size: calc(11px * var(--text-scale, 1)); }
+.workbench-browser-address { min-width: 0; flex: 1 1 0; height: 30px; padding: 5px 9px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--sunk); color: var(--ink); font: inherit; font-size: calc(12px * var(--text-scale, 1)); }
 .workbench-browser-address:focus { outline: 1px solid var(--accent-edge); outline-offset: -1px; }
-.workbench-browser-device { height: 28px; max-width: 100%; padding: 3px 5px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--sunk); color: var(--ink); font: inherit; font-size: calc(11px * var(--text-scale, 1)); }
-.workbench-browser-tabs { display: flex; flex: 0 0 auto; gap: 4px; padding: 4px 8px; overflow-x: auto; background: var(--card); border-bottom: 1px solid var(--line); }
-.workbench-browser-tabs[hidden] { display: none; }
-.workbench-browser-tabs > .btn { flex: 0 0 auto; display: block; max-width: 150px; padding: 4px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(11px * var(--text-scale, 1)); }
-.workbench-browser-tabs > [aria-selected="true"] { background: var(--accent-wash); color: var(--accent); }
-.workbench-browser-agent { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; max-width: 120px; padding: 4px 7px; border: 1px solid var(--accent-edge); border-radius: var(--pill); background: var(--accent-wash); color: var(--accent); font-size: calc(9px * var(--text-scale, 1)); font-weight: 650; white-space: nowrap; }
+.workbench-browser-agent { flex: 0 0 auto; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: var(--pill); background: var(--accent-wash); color: var(--accent); }
 .workbench-browser-agent[hidden] { display: none; }
 .workbench-browser-agent .ico { --ico: 12px; --glyph: 12px; }
+.workbench-browser-agent > span:not(.ico) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .workbench-browser-viewport { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: var(--sunk); }
 .workbench-browser-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; color: var(--faint); font-size: calc(11px * var(--text-scale, 1)); text-align: center; pointer-events: none; }
 .workbench-browser-empty[hidden] { display: none; }
@@ -4417,6 +4413,7 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 /* Tab pills (right dock and bottom terminal): icon, truncating label and close always fit.
    Many tabs shrink toward a minimum before the strip scrolls. */
 :is(.work-dock-tab, .terminal-tab) { display: flex; align-items: center; gap: 2px; flex: 0 1 auto; min-width: 84px; max-width: 200px; height: 28px; padding-right: 4px; border-radius: 7px; }
+.work-dock-tab[data-browser-tab-id] { flex-shrink: 0; max-width: min(260px, 100%); }
 :is(.work-dock-tab, .terminal-tab) > .btn:first-child { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; height: 100%; padding: 0 4px 0 9px; background: transparent; font-size: calc(11px * var(--text-scale, 1)); white-space: nowrap; }
 :is(.work-dock-tab, .terminal-tab) .tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 :is(.work-dock-tab, .terminal-tab) > .btn:first-child > .ico { --ico: 13px; flex: none; }

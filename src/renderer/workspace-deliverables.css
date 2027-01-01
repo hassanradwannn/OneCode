@@ -55,10 +55,3 @@ button.deliverable-action:hover, button.deliverable-action[aria-current="true"] 
 .deliverable-review-content > .deliverable-header { flex: none; }
 .deliverable-review-content > .deliverable-review-diff { flex: 1; min-height: 0; max-height: none; overflow: auto; }
 .deliverable-status { min-width: 0; font-size: .85em; }
-.remote-deliverable {
-  position: fixed; inset: 0 0 0 auto; z-index: 30;
-  width: min(600px, 100vw); display: flex; flex-direction: column;
-  background: var(--panel, #202228); color: var(--ink, #f0f0f0);
-  border-inline-start: 1px solid var(--line, #54575e); box-shadow: 0 0 36px #0006;
-}
-.remote-deliverable > button { align-self: flex-end; margin: 8px 10px; }

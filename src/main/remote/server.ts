@@ -40,6 +40,7 @@ import { TailscaleNotReady, TailscaleSetupRequired } from '../tunnel/tailscale-p
 import { requestTailscaleSetup } from '../tunnel/tailscale-setup.js';
 import { listProjects } from '../projects.js';
 import type { WorkbenchBrowserController } from '../workbench-browser.js';
+import type { WorkbenchBrowserContext, WorkbenchBrowserState } from '../../shared/workbench-browser.js';
 import { browserControl } from '../browser-control.js';
 
 const auth = new RemoteAuth(), operations = new RemoteOperations();
@@ -183,12 +184,23 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       }
       const input = z.discriminatedUnion('action', [
         z.object({ action: z.literal('open'), url: z.string().max(8192).optional() }).strict(),
+        z.object({ action: z.literal('new') }).strict(),
         z.object({ action: z.literal('select'), tabId: z.number().int().positive() }).strict(),
+        z.object({ action: z.literal('close'), tabId: z.number().int().positive() }).strict(),
+        z.object({ action: z.literal('history'), tabId: z.number().int().positive(),
+          command: z.enum(['back', 'forward', 'reload', 'stop']) }).strict(),
         z.object({ action: z.literal('context'), tabId: z.number().int().positive() }).strict()
       ]).parse(await body(req));
       await checkRoute(); if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
-      const result = input.action === 'open' ? await workbench.openAddress(sessionId, input.url)
-        : input.action === 'select' ? workbench.select(sessionId, input.tabId) : await workbench.context(sessionId, input.tabId);
+      let result: WorkbenchBrowserState | WorkbenchBrowserContext;
+      switch (input.action) {
+        case 'open': result = await workbench.openAddress(sessionId, input.url); break;
+        case 'new': result = await workbench.newTab(sessionId); break;
+        case 'select': result = workbench.select(sessionId, input.tabId); break;
+        case 'close': result = workbench.close(sessionId, input.tabId); break;
+        case 'history': result = workbench.history(sessionId, input.tabId, input.command); break;
+        case 'context': result = await workbench.context(sessionId, input.tabId); break;
+      }
       if (!auth.authenticate(token)) throw new RequestError(401, 'connection_required');
       json(res, 200, result); return;
     }

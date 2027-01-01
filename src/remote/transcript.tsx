@@ -26,7 +26,7 @@ import { isWorkspaceArchive, workspaceDeliverableHref, workspaceDeliverableLinks
   type WorkspaceDeliverables, type WorkspaceDocument } from '../shared/workspace-link.js';
 import { summarizeTurnChanges, type RecordedChangeCall, type TurnFileChange } from '../shared/turn-changes.js';
 import type { ToolEditReview } from '../shared/session.js';
-import { renderTurnChangeSummary, renderTurnReview, renderWorkspaceDeliverables, renderWorkspaceDocument, restoreProviderFileLinks, restoreWorkspaceLinks, type DeliverableLabel } from '../renderer/workspace-deliverables.js';
+import { bindFileViewerLink, renderTurnChangeSummary, renderTurnReview, renderWorkspaceDeliverables, renderWorkspaceDocument, restoreProviderFileLinks, restoreWorkspaceLinks, type DeliverableLabel } from '../renderer/workspace-deliverables.js';
 import '../renderer/workspace-deliverables.css';
 
 const label: DeliverableLabel = (message, args) => message.replace(/\{(\d+)\}/g, (whole, index) => String(args?.[Number(index)] ?? whole));
@@ -171,24 +171,13 @@ export function Markdown({ text, sessionId, messageId, nativeMarkup, referenceMa
       }
       if (safeExternalLink(href)) { link.target = '_blank'; link.rel = 'noopener noreferrer'; continue; }
       if (workspaceLinkPath(href)) {
-        const open = (event: MouseEvent) => {
-          event.preventDefault();
-          if (!disposed && messageId && (event.type !== 'auxclick' || event.button === 1)) openWorkspace?.(messageId, href);
-        };
-        link.addEventListener('click', open);
-        link.addEventListener('auxclick', open);
+        bindFileViewerLink(link, messageId && openWorkspace ? () => { if (!disposed) openWorkspace(messageId, href); } : undefined);
         continue;
       }
       if (!safeProviderFileLink(href)) continue;
-      link.removeAttribute('href'); link.setAttribute('role', 'link'); link.tabIndex = 0;
       link.title = 'Open in the file viewer';
-      const open = (event: Event) => {
-        event.preventDefault();
-        if (messageId && !disposed) openProviderFile?.(messageId, href);
-      };
-      link.addEventListener('click', open);
-      link.addEventListener('keydown', event => { if (event.key === 'Enter') open(event); });
-      if (!sessionId || !messageId || !openProviderFile) link.setAttribute('aria-disabled', 'true');
+      bindFileViewerLink(link, sessionId && messageId && openProviderFile
+        ? () => { if (!disposed) openProviderFile(messageId, href); } : undefined);
     }
     return () => { disposed = true; abort.abort(); };
   }, [text, sessionId, messageId, nativeMarkup?.messageId, nativeMarkup?.capture.text, openWorkspace, openWorkbench, openProviderFile,
@@ -243,9 +232,46 @@ function WorkspaceFiles({ sessionId, messageId, open }: { sessionId: string; mes
     ? renderWorkspaceDeliverables(deliverables.files, label, href => open(messageId, href)) : null, [deliverables, messageId, open]);
   return node ? <MountedDeliverable node={node} /> : null;
 }
+type FilePane = { sessionId: string; title: string; node: HTMLElement; copy?: { label: string; text: string } };
+
+function documentContents(file: WorkspaceDocument) {
+  return {
+    node: renderWorkspaceDocument(file, { label, copy: copyText, showHeader: false,
+      openExternal: url => { window.open(url, '_blank', 'noopener,noreferrer'); } }),
+    copy: file.truncated ? undefined : { label: /\.(md|markdown)$/i.test(file.name) ? 'Copy Markdown' : 'Copy file contents', text: file.text }
+  };
+}
+
+function FileViewer({ pane, close }: { pane: FilePane; close(): void }) {
+  const dismiss = useRef<HTMLButtonElement>(null);
+  const [copyStatus, setCopyStatus] = useState('');
+  const copy = pane.copy;
+  useEffect(() => {
+    const trigger = document.activeElement;
+    dismiss.current?.focus();
+    return () => { if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true }); };
+  }, []);
+  return <aside className="remote-deliverable remote-file-viewer" role="dialog" aria-label={pane.title}
+    onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); } }}>
+    <header className="remote-file-toolbar">
+      <Icon name="file" />
+      <strong title={pane.title}>{pane.title}</strong>
+      <span className="remote-file-copy-status" role="status">{copyStatus}</span>
+      {copy && <button type="button" className="remote-overlay-icon" title={copy.label} aria-label={copy.label}
+        onClick={() => { void copyText(copy.text).then(ok => setCopyStatus(ok ? 'Copied' : 'Copy failed')); }}>
+        <Icon name={copyStatus === 'Copied' ? 'check-circle' : 'copy'} />
+      </button>}
+      <button ref={dismiss} type="button" className="remote-overlay-icon" title="Close file viewer" aria-label="Close file viewer" onClick={close}>
+        <Icon name="close" />
+      </button>
+    </header>
+    <div className="remote-file-content"><MountedDeliverable node={pane.node} /></div>
+  </aside>;
+}
+
 export function Transcript({ events, sessionId, conversationId, openRequestId, openWorkbench }: { events: ControlApiEvent[]; sessionId: string;
   conversationId?: string | null; openRequestId: string | null; openWorkbench?: (url: string) => void }) {
-  const [pane, setPane] = useState<{ node: HTMLElement; sessionId: string; title: string } | null>(null);
+  const [pane, setPane] = useState<FilePane | null>(null);
   const [fileError, setFileError] = useState('');
   const currentSession = useRef(sessionId); currentSession.current = sessionId;
   const generation = useRef(0);
@@ -265,20 +291,22 @@ export function Transcript({ events, sessionId, conversationId, openRequestId, o
       }).catch(() => { if (current()) setFileError('Could not download this workspace ZIP.'); });
       return;
     }
+    const loading = document.createElement('p');
+    loading.className = 'remote-file-status'; loading.setAttribute('role', 'status'); loading.textContent = 'Loading file…';
+    setPane({ sessionId, title: workspaceLinkPath(href)?.split('/').at(-1) || 'Workspace file', node: loading });
     void request<WorkspaceDocument>('workspace-document', { sessionId, messageId, href }).then(file => {
       if (!current()) return;
-      setPane({ sessionId, title: file.name, node: renderWorkspaceDocument(file, { label, copy: copyText,
-        openExternal: url => { window.open(url, '_blank', 'noopener,noreferrer'); } }) });
-    }).catch(() => { if (current()) setFileError('Could not open this workspace file.'); });
+      setPane({ sessionId, title: file.name, ...documentContents(file) });
+    }).catch(() => { if (current()) loading.textContent = 'Could not open this workspace file.'; });
   }, [sessionId]);
   const openProviderFile = useCallback((messageId: string, href: string) => {
     const openId = ++generation.current;
     const current = () => generation.current === openId && currentSession.current === sessionId;
     const title = decodeURIComponent(href.split('/').at(-1) ?? 'Provider file');
-    const node = document.createElement('section');
-    const heading = document.createElement('h2'); heading.textContent = title;
-    const status = document.createElement('p'); status.setAttribute('role', 'status'); status.textContent = 'Loading file…';
-    node.append(heading, status); setPane({ sessionId, title, node });
+    const node = document.createElement('section'); node.className = 'remote-provider-file';
+    const status = document.createElement('p'); status.className = 'remote-file-status';
+    status.setAttribute('role', 'status'); status.textContent = 'Loading file…';
+    node.append(status); setPane({ sessionId, title, node });
     type FilePreview = { file?: { name: string; mimeType: string; data: string }; reason?: string; clicked?: true };
     const params = { sessionId, messageId, href };
     const unavailable = (reason?: string) => {
@@ -299,7 +327,7 @@ export function Transcript({ events, sessionId, conversationId, openRequestId, o
       if (!result.file) { unavailable(result.reason); return; }
       const file = result.file;
       const bytes = Uint8Array.from(atob(file.data), c => c.charCodeAt(0));
-      heading.textContent = file.name;
+      let copy: FilePane['copy'];
       status.textContent = `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(bytes.byteLength / 1024)} KB`;
       const button = document.createElement('button'); button.textContent = 'Download file'; node.append(button);
       button.addEventListener('click', () => {
@@ -312,9 +340,10 @@ export function Transcript({ events, sessionId, conversationId, openRequestId, o
         image.src = `data:${file.mimeType};base64,${file.data}`; node.append(image);
       } else if (/^(?:text\/|application\/(?:json|xml))/i.test(file.mimeType) || /\.(?:md|txt|csv|json|js|ts|css|html)$/i.test(file.name)) {
         const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        node.append(renderWorkspaceDocument({ name: file.name, path: file.name, text, truncated: false }, { label, copy: copyText,
-          openExternal: url => { window.open(url, '_blank', 'noopener,noreferrer'); } }));
+        const preview = documentContents({ name: file.name, path: file.name, text, truncated: false });
+        node.append(preview.node); copy = preview.copy;
       }
+      setPane({ sessionId, title: file.name, node, copy });
     }).catch(() => { if (current()) unavailable(); });
   }, [sessionId]);
   const provider = chatProviderForStoredConversation(conversationId);
@@ -405,10 +434,6 @@ export function Transcript({ events, sessionId, conversationId, openRequestId, o
           {row.kind === 'assistant_message' && row.final && <AnswerActions text={text} />}</>}
     </article>;
   })}{fileError && <p role="status">{fileError}</p>}
-    {pane?.sessionId === sessionId && createPortal(<aside className="remote-deliverable" aria-label={pane.title}
-      onKeyDown={event => { if (event.key === 'Escape') close(); }}>
-      <button type="button" className="deliverable-action" onClick={close}>Close file viewer</button>
-      <MountedDeliverable node={pane.node} />
-    </aside>, document.body)}
+    {pane?.sessionId === sessionId && createPortal(<FileViewer key={generation.current} pane={pane} close={close} />, document.body)}
   </>;
 }

@@ -12,6 +12,7 @@ type Actions = {
   label: DeliverableLabel;
   copy: (value: string) => Promise<boolean>;
   openExternal: (href: string) => void;
+  showHeader?: boolean;
 };
 
 function button(label: string, fn: () => void, glyph?: string): HTMLButtonElement {
@@ -70,6 +71,20 @@ function restoreRecordedFileLinks(root: ParentNode, links: Map<string, string>):
   }
 }
 
+export function bindFileViewerLink(link: HTMLAnchorElement, open?: () => void): void {
+  // A native link menu can follow its destination without dispatching a click.
+  // Workspace and provider paths are inputs to an app action, never navigation.
+  for (const attribute of ['href', 'target', 'rel', 'download']) link.removeAttribute(attribute);
+  link.setAttribute('role', 'link');
+  link.tabIndex = open ? 0 : -1;
+  if (!open) { link.setAttribute('aria-disabled', 'true'); return; }
+  link.addEventListener('click', event => { event.preventDefault(); open(); });
+  link.addEventListener('auxclick', event => { if (event.button === 1) { event.preventDefault(); open(); } });
+  link.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.repeat) { event.preventDefault(); open(); }
+  });
+}
+
 export function renderWorkspaceDeliverables(files: readonly WorkspaceDeliverable[], label: DeliverableLabel,
   open: (href: string) => void): HTMLElement {
   const card = el('section', 'turn-file-report');
@@ -79,12 +94,8 @@ export function renderWorkspaceDeliverables(files: readonly WorkspaceDeliverable
   for (const file of files) {
     const row = el('li', 'deliverable-file-row');
     const link = el('a', 'deliverable-file-path', file.name) as HTMLAnchorElement;
-    link.href = file.href; link.title = file.path;
-    const activate = (event: MouseEvent) => {
-      if (event.type === 'auxclick' && event.button !== 1) return;
-      event.preventDefault(); open(file.href);
-    };
-    link.addEventListener('click', activate); link.addEventListener('auxclick', activate);
+    link.title = file.path;
+    bindFileViewerLink(link, () => open(file.href));
     row.append(link, button(label(isWorkspaceArchive(file.href) ? 'Download ZIP' : 'Open file'), () => open(file.href),
       isWorkspaceArchive(file.href) ? 'i-export' : 'i-file-text'));
     list.append(row);
@@ -96,17 +107,20 @@ export function renderWorkspaceDeliverables(files: readonly WorkspaceDeliverable
 export function renderWorkspaceDocument(file: WorkspaceDocument, actions: Actions): HTMLElement {
   const { label } = actions;
   const pane = el('section', 'deliverable-pane');
-  const header = el('header', 'deliverable-header');
-  const name = el('strong', '', file.name);
-  name.title = file.path;
-  const copyLabel = label(/\.(md|markdown)$/i.test(file.name) ? 'Copy Markdown' : 'Copy file contents');
-  const status = el('span', 'deliverable-status', '');
-  status.setAttribute('role', 'status');
-  const copy = button(copyLabel, () => {
-    void actions.copy(file.text).then(ok => { status.textContent = label(ok ? 'Copied' : 'Could not copy text.'); });
-  }, 'i-copy');
-  copy.disabled = file.truncated;
-  header.append(name, status, copy);
+  if (actions.showHeader !== false) {
+    const header = el('header', 'deliverable-header');
+    const name = el('strong', '', file.name);
+    name.title = file.path;
+    const copyLabel = label(/\.(md|markdown)$/i.test(file.name) ? 'Copy Markdown' : 'Copy file contents');
+    const status = el('span', 'deliverable-status', '');
+    status.setAttribute('role', 'status');
+    const copy = button(copyLabel, () => {
+      void actions.copy(file.text).then(ok => { status.textContent = label(ok ? 'Copied' : 'Could not copy text.'); });
+    }, 'i-copy');
+    copy.disabled = file.truncated;
+    header.append(name, status, copy);
+    pane.append(header);
+  }
   const content = el('div', 'deliverable-document file-preview-markdown');
   if (/\.(md|markdown)$/i.test(file.name)) {
     const template = document.createElement('template');
@@ -123,7 +137,7 @@ export function renderWorkspaceDocument(file: WorkspaceDocument, actions: Action
     });
   } else content.append(el('pre', 'deliverable-source', file.text));
   if (file.truncated) content.prepend(el('p', 'meta', label('Preview truncated.')));
-  pane.append(header, content);
+  pane.append(content);
   return pane;
 }
 

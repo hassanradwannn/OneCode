@@ -6,6 +6,10 @@ import type { ReasoningEffort } from '../shared/session.js';
 const paths: Record<string, string> = {
   skill: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z',
   copy: 'M9 9h12v12H9zM15 9V3H3v12h6', download: 'M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4',
+  file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8ZM14 2v6h6M8 13h8m-8 4h6',
+  close: 'M6 6l12 12M18 6 6 18',
+  back: 'm11 5-7 7 7 7m-7-7h16', forward: 'm13 5 7 7-7 7m7-7H4',
+  link: 'M10 13a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-2 2m3 5a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l2-2',
   'check-circle': 'M22 11a10 10 0 1 1-6-9M8 11l4 4L22 4', warning: 'M12 3 1 21h22L12 3ZM12 9v5M12 17h.01',
   bolt: 'm13 2-9 12h7l-1 8 10-12h-7l1-8', refresh: 'M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 13 4M18 18A8 8 0 0 1 5 14',
   plus: 'M12 5v14M5 12h14', send: 'M12 19V5M5 12l7-7 7 7', stop: 'M7 7h10v10H7z',
