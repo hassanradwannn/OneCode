@@ -1,0 +1,115 @@
+name: Stage the verified 2.0.0 release payloads
+
+on:
+  push:
+    branches: [prep/onecode-release-payloads-2.0.0]
+
+permissions:
+  actions: read
+  contents: write
+
+env:
+  SOURCE_REF: 35b5d99a97b32a58ee0e0cd9b5c6ca169aa9a579
+  RELEASE_ID: '506620162'
+  RELEASE_TAG: v2.0.0
+
+jobs:
+  mac:
+    name: Stage macOS ${{ matrix.arch }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: onecode-macos-${{ matrix.arch }}-candidate
+          path: payload
+          repository: hassanradwannn/OneCode
+          run-id: '53159645183'
+          github-token: ${{ github.token }}
+      - name: Verify candidate and draft before uploading
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/53159645183" --jq 'select(.conclusion == "success") | .head_sha')" = "$SOURCE_REF"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq 'select(.draft and .tag_name == "v2.0.0") | .target_commitish')" = "$SOURCE_REF"
+          cd payload
+          sha256sum -c "SHA256SUMS-darwin-$ARCH.txt"
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "OneCode-macOS-$ARCH.dmg" \
+            "OneCode-macOS-Base-$ARCH.json" "OneCode-macOS-Hotfix-$ARCH.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-${{ matrix.arch }}-signing-records
+          path: |
+            payload/OneCode-macOS-Base-${{ matrix.arch }}.json
+            payload/OneCode-macOS-Hotfix-${{ matrix.arch }}.unsigned.json
+            payload/SHA256SUMS-darwin-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    name: Stage ${{ matrix.platform }} x64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: win32, runner: windows-2025 }
+          - { platform: linux, runner: ubuntu-22.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.SOURCE_REF }}
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 24.22.0
+          package-manager-cache: false
+          cache: npm
+      - run: npm ci
+      - if: matrix.platform == 'linux'
+        name: Install the Linux speech runtime prerequisites
+        run: sudo apt-get -o Acquire::Retries=3 install --no-install-recommends -y libblas3 liblapack3 pulseaudio-utils
+      - name: Build the complete package and compatible application capsule
+        shell: bash
+        env:
+          BUILD_PLATFORM: ${{ matrix.platform }}
+          GOMAXPROCS: '2'
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REF"
+          if [[ "$BUILD_PLATFORM" == win32 ]]; then
+            export PATH="$(cygpath -u "$WINDIR")/System32:$PATH"
+          fi
+          node scripts/package.mjs --channel stable --platform "$BUILD_PLATFORM" --arch x64
+          if [[ "$BUILD_PLATFORM" == win32 ]]; then
+            node scripts/prepare-windows-release.mjs release --full-only
+            node scripts/write-hotfix-package.mjs release --base-version 1.8.12 --preserve-full-checksums
+          else
+            node scripts/prepare-linux-release.mjs release
+          fi
+      - name: Stage only published-checksum assets on the exact draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq 'select(.draft and .tag_name == "v2.0.0") | .target_commitish')" = "$SOURCE_REF"
+          cd release
+          sha256sum -c SHA256SUMS.txt
+          sidecar="SHA256SUMS-$BUILD_PLATFORM-x64.txt"
+          cp SHA256SUMS.txt "$sidecar"
+          files=("$sidecar")
+          while read -r digest name; do
+            [[ "$digest" =~ ^[a-f0-9]{64}$ && "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]
+            files+=("$name")
+          done < "$sidecar"
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
