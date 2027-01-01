@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [1.8.11] — 2027-01-01
+
+Resize the Workbench browser with a dedicated divider. Auto viewport mode switches to mobile emulation at 9:16 or narrower. Users and agents can choose Mobile or Desktop for a tab. See [1.8.11 notes](docs/release-notes/v1.8.11.md).
+
 ## [1.8.10] — 2026-12-31
 
 Restore the OneCode Core provider handshake by registering Workbench browser tools once. The Tailscale connector probe and tool discovery can complete with Workbench enabled. See [1.8.10 notes](docs/release-notes/v1.8.10.md).

@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '1.8.11': {
+    lead: () => 'Resize Workbench and test websites in a phone-sized viewport.',
+    highlights: [
+      { icon: 'i-panel-right', title: () => 'Resize the browser dock', text: () => 'Drag the divider beside the chat to resize Workbench. OneCode remembers the width and keeps your tab open.' },
+      { icon: 'i-globe', title: () => 'Preview mobile sites', text: () => 'Auto switches to mobile emulation at 9:16 or narrower. You and the agent can also choose a Mobile or Desktop viewport.' }
+    ]
+  },
   '1.8.10': {
     lead: () => 'Restore provider connections with Workbench enabled.',
     highlights: [
