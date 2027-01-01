@@ -4,9 +4,11 @@ OneCode is an **agentic harness for Windows and Linux**: it connects AI provider
 
 **Latest Stable [OneCode 1.8.12](https://github.com/hassanradwannn/OneCode/releases/tag/v1.8.12)** · [Release notes](docs/release-notes/v1.8.12.md)
 
+[Privacy Policy](PRIVACY.md) · [Security and private reporting](SECURITY.md)
+
 **Fresh install** · [Windows x64 installer](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.12/OneCode-Setup-x64.exe) · [Linux x64 AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.12/OneCode-Linux-x64.AppImage) · [Linux x64 DEB](https://github.com/hassanradwannn/OneCode/releases/download/v1.8.12/OneCode-Linux-x64.deb)
 
-Install a complete 1.1.6 package and then check for updates in OneCode. The 1.2.1 release provides cumulative application updates for compatible Windows and Linux x64 installations. [Windows setup](docs/WINDOWS-SETUP.md) · [Linux setup and updates](linux/README.md)
+Use the current installer for a fresh setup. [Windows setup](docs/WINDOWS-SETUP.md) · [Linux setup and updates](linux/README.md)
 
 - **Linux updates** prepare and verify the new application layer before quitting. The 1.2.1 upgrade was verified on Ubuntu through one automatic relaunch and a reconnected Brave Companion.
 - **Steer and Compact & Resume** give a user's Steer priority over handoff steps still preparing to send. Workers retain their assignments. ChatGPT verifies the selected model and reasoning effort before sending the saved handoff.
@@ -345,7 +347,7 @@ Provider authors should use the [multi-provider compatibility audit](docs/MULTI-
 
 - This release supports **ChatGPT web, Gemini web and Claude web on Windows x64 and Linux x64** through one Companion extension. Native acceptance scope is recorded separately.
 - The selected provider decides which models and custom MCP apps your account can use. OneCode cannot grant subscription features or extra usage.
-- Fresh installs enable file reading only. Enable commands, writes or desktop control deliberately; those tools act with your Windows user's privileges.
+- Fresh installs enable file reading for approved folders. Enable commands, writes or desktop control deliberately. These tools act with your OS account’s privileges.
 - Enabled tool confirmations on OneCode's own Gemini connector can be handled automatically by its companion. Other apps' approvals are not included.
 - The installer is currently unsigned. Windows may show a publisher warning; compare its SHA-256 checksum with the release before running it.
 - Keep connector URLs private. They contain access credentials. See [Security](SECURITY.md).
