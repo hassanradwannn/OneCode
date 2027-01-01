@@ -1,6 +1,7 @@
-import { workbenchContextText, type WorkbenchBrowserState } from '../shared/workbench-browser.js';
+import { isWorkbenchViewportMode, workbenchContextText, type WorkbenchBrowserState } from '../shared/workbench-browser.js';
 import { el, icon, toast } from './dom.js';
 import { t, ui } from './i18n.js';
+import { WORK_PANEL_RESIZE_EVENT } from './work-panel-resize.js';
 
 export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; onOpen?: () => void; addContext?: (text: string) => void }) {
   const pane = el('section', 'workbench-browser-panel'); pane.hidden = true;
@@ -20,7 +21,16 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
   const context = el('button', 'btn btn-icon') as HTMLButtonElement;
   context.type = 'button'; context.append(icon('i-link')); ui(context, 'title', () => t('Comment on page'));
   ui(context, 'aria-label', () => t('Comment on page')); context.hidden = !options.addContext;
-  toolbar.append(back, forward, reload, address, agent, file, context, add, close);
+  const device = el('select', 'workbench-browser-device') as HTMLSelectElement;
+  ui(device, 'aria-label', () => t('Browser viewport'));
+  ui(device, 'title', () => t('Browser viewport'));
+  for (const [value, label] of [['auto', 'Auto'], ['desktop', 'Desktop'], ['mobile', 'Mobile']] as const) {
+    const choice = el('option', '', () => t(label)) as HTMLOptionElement;
+    choice.value = value; device.append(choice);
+  }
+  const actions = el('div', 'workbench-browser-actions');
+  actions.append(agent, device, file, context, add, close);
+  toolbar.append(back, forward, reload, address, actions);
   const viewport = el('div', 'workbench-browser-viewport');
   viewport.setAttribute('role', 'region'); viewport.setAttribute('aria-label', t('Browser page'));
   const empty = el('div', 'workbench-browser-empty', () => t('Open a tab to browse a page here.')); viewport.append(empty);
@@ -31,6 +41,8 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
   let sessionId: string | null = null, state: WorkbenchBrowserState | null = null, shown = false, generation = 0, request = 0, frame = 0;
   const tabButtons = new Map<number, HTMLButtonElement>();
   const current = () => state?.tabs.find(tab => tab.id === state?.activeId) ?? null;
+  const dock = () => pane.closest('.work-dock-right');
+  const resizing = () => dock()?.parentElement?.classList.contains('is-resizing-work-panel') === true;
 
   function hideNative(id: string): void { void window.api.workbenchBrowserHide(id).catch(() => undefined); }
   function overlayOpen(rect: DOMRect): boolean {
@@ -53,7 +65,8 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
       hideNative(id); return;
     }
     // The native child does not follow renderer layout animations.
-    if (pane.closest('.work-dock-right')?.classList.contains('is-moving')) {
+    if (resizing()) return;
+    if (dock()?.classList.contains('is-moving')) {
       hideNative(id); schedulePresentation(); return;
     }
     const rect = viewport.getBoundingClientRect();
@@ -88,6 +101,8 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
     agent.hidden = !active?.modelControlled; agent.title = active?.modelControlled ? t('The coding agent can interact with this exact tab.') : '';
     empty.hidden = !!active; conflict.hidden = !active?.previewConflict;
     address.disabled = !active;
+    device.disabled = !active;
+    device.value = active?.viewport ?? 'auto';
     context.disabled = !active || active.loading || !/^(?:https?|file):/.test(active.url) || active.previewConflict === true;
     if (previous?.id !== active?.id || document.activeElement !== address) address.value = active?.url ?? '';
     if (!active || active.previewConflict) { if (sessionId) hideNative(sessionId); }
@@ -147,6 +162,10 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
     void select(ids[next]!);
   });
   add.addEventListener('click', () => void newTab());
+  device.addEventListener('change', () => {
+    const tab = current(), mode = device.value;
+    if (tab && isWorkbenchViewportMode(mode)) void apply(id => window.api.workbenchBrowserViewport(id, tab.id, mode));
+  });
   file.addEventListener('click', () => { if (sessionId) hideNative(sessionId); void apply(id => window.api.workbenchBrowserOpenFile(id)); });
   context.addEventListener('click', async () => {
     const id = sessionId, tab = current(), owner = generation;
@@ -171,6 +190,12 @@ export function createWorkbenchBrowserPanel(options: { onEscape?: () => void; on
   });
   overlayObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['open', 'hidden'] });
   document.addEventListener('toggle', schedulePresentation, true);
+  document.addEventListener(WORK_PANEL_RESIZE_EVENT, event => {
+    if (event.target !== dock()?.parentElement || !shown || !sessionId) return;
+    // Pointer input belongs to the shell during a drag, even when it crosses the native page.
+    if (resizing()) hideNative(sessionId);
+    else schedulePresentation();
+  });
   window.api.onWorkbenchBrowserChanged?.(change => {
     if (change.sessionId !== sessionId) return;
     if (change.reveal) options.onOpen?.();

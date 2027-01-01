@@ -1,3 +1,11 @@
+export const WORKBENCH_VIEWPORT_MODES = ['auto', 'desktop', 'mobile'] as const;
+export type WorkbenchViewportMode = typeof WORKBENCH_VIEWPORT_MODES[number];
+export type WorkbenchViewportDevice = Exclude<WorkbenchViewportMode, 'auto'>;
+
+export function isWorkbenchViewportMode(value: unknown): value is WorkbenchViewportMode {
+  return WORKBENCH_VIEWPORT_MODES.some(mode => mode === value);
+}
+
 export interface WorkbenchBrowserTab {
   id: number;
   sessionId: string;
@@ -7,6 +15,8 @@ export interface WorkbenchBrowserTab {
   canGoBack: boolean;
   canGoForward: boolean;
   modelControlled: boolean;
+  viewport?: WorkbenchViewportMode;
+  device?: WorkbenchViewportDevice;
   previewConflict?: true;
 }
 
@@ -21,6 +31,24 @@ export interface WorkbenchBrowserBounds {
   y: number;
   width: number;
   height: number;
+}
+
+const MOBILE_WIDTH = 405;
+const MOBILE_HEIGHT = 720;
+
+/** Automatic previews use the dock's shape. An explicit mobile tab keeps a 9:16 frame. */
+export function workbenchPageViewport(mode: WorkbenchViewportMode, available: WorkbenchBrowserBounds):
+  { bounds: WorkbenchBrowserBounds; device: WorkbenchViewportDevice } {
+  const { width, height, x, y } = available;
+  if (mode !== 'mobile' || width < 1 || height < 1) {
+    const portrait = width > 0 && height > 0 && width * 16 <= height * 9;
+    return { bounds: available, device: mode === 'mobile' || (mode === 'auto' && portrait) ? 'mobile' : 'desktop' };
+  }
+  const scale = Math.min(1, width / MOBILE_WIDTH, height / MOBILE_HEIGHT);
+  const fittedWidth = Math.max(1, Math.floor(MOBILE_WIDTH * scale));
+  const fittedHeight = Math.max(1, Math.floor(MOBILE_HEIGHT * scale));
+  return { device: 'mobile', bounds: { x: x + Math.floor((width - fittedWidth) / 2), y: y + Math.floor((height - fittedHeight) / 2),
+    width: fittedWidth, height: fittedHeight } };
 }
 
 export interface WorkbenchBrowserContext { title: string; url: string; selection: string; excerpt?: string }

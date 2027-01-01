@@ -128,6 +128,7 @@ import { exportArtifactToProject } from './artifacts/export.js';
 import { importWebBuild } from './artifacts/import-web-build.js';
 import { nativeMediaConversation, listNativeMedia, prepareNativeVideoPlayback, preparePresentedVideoPlayback, readNativeVideoPlaybackChunk, releaseNativeVideoPlayback, saveNativeMediaToProject } from './native-media.js';
 import { WorkbenchBrowserController } from './workbench-browser.js';
+import { WORKBENCH_VIEWPORT_MODES } from '../shared/workbench-browser.js';
 import { hasSecret, isEncryptionAvailable, secureStorageStatus, setAsideUnreadableSecrets, setSecret, storedSecretsUnreadable } from './secrets.js';
 import { setupApiKeySlot } from '../shared/setup-profile.js';
 import { addSetupProfile, removeSetupProfile, switchSetupProfile } from './setup-profiles.js';
@@ -1500,6 +1501,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   handle('workbenchBrowser:select', async payload => {
     const { sessionId, tabId } = z.object({ sessionId: artifactSessionId, tabId: browserTabId }).strict().parse(payload);
     await browserSession(sessionId); return workbenchBrowser.select(sessionId, tabId);
+  });
+  handle('workbenchBrowser:viewport', async payload => {
+    const { sessionId, tabId, viewport } = z.object({ sessionId: artifactSessionId, tabId: browserTabId,
+      viewport: z.enum(WORKBENCH_VIEWPORT_MODES) }).strict().parse(payload);
+    await browserSession(sessionId); return workbenchBrowser.setViewport(sessionId, tabId, viewport);
   });
   handle('workbenchBrowser:close', async payload => {
     const { sessionId, tabId } = z.object({ sessionId: artifactSessionId, tabId: browserTabId }).strict().parse(payload);

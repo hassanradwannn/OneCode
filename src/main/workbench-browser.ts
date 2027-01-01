@@ -3,7 +3,9 @@ import { realpath, stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { app, screen, session, nativeImage, BrowserWindow, WebContentsView, type NativeImage, type Rectangle, type Session } from 'electron';
 import { BROWSER_LIMITS, type BrowserCommand, type BrowserResult } from '../shared/browser-control.js';
-import { localWorkbenchUrl, workbenchAddress, workbenchBrowserContentBounds, workbenchLoopbackPort, type WorkbenchBrowserBounds, type WorkbenchBrowserContext, type WorkbenchBrowserPreview, type WorkbenchBrowserState, type WorkbenchBrowserTab } from '../shared/workbench-browser.js';
+import { isWorkbenchViewportMode, localWorkbenchUrl, workbenchAddress, workbenchBrowserContentBounds, workbenchLoopbackPort,
+  workbenchPageViewport, type WorkbenchBrowserBounds, type WorkbenchBrowserContext, type WorkbenchBrowserPreview,
+  type WorkbenchBrowserState, type WorkbenchBrowserTab, type WorkbenchViewportDevice, type WorkbenchViewportMode } from '../shared/workbench-browser.js';
 import { browserControl, type InternalBrowserClient } from './browser-control.js';
 import { readDurable, writeDurableSoon } from './durable.js';
 import { workbenchBrowserBoundedValue, workbenchBrowserPage } from './workbench-browser-page.js';
@@ -14,7 +16,10 @@ const SESSION_ID = /^[0-9a-z-]{8,64}$/i;
 const MAX_TABS = 24;
 const STATE_NAME = 'workbench-browser';
 const BACKGROUND_VIEWPORT = { x: 0, y: 0, width: 1200, height: 780 };
-interface BrowserRestoreState { version: 1; tabs: Array<{ sessionId: string; url: string; active: boolean; managed?: boolean }> }
+const CHROMIUM_VERSION = process.versions.chrome ?? '0.0.0.0';
+const MOBILE_USER_AGENT = `Mozilla/5.0 (Linux; Android 13; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROMIUM_VERSION} Mobile Safari/537.36`;
+type RestoredTab = { url: string; active: boolean; managed?: boolean; viewport?: WorkbenchViewportMode };
+interface BrowserRestoreState { version: 1; tabs: Array<RestoredTab & { sessionId: string }> }
 
 interface BrowserConsoleRow { seq: number; pageId: string; level: string; message: string; url?: string; timestamp: number }
 interface BrowserNetworkRow { seq: number; requestId: string; pageId: string; url: string; method?: string; status?: number; mimeType?: string; failed?: string; finished?: boolean }
@@ -23,17 +28,28 @@ interface BrowserTab {
   id: number;
   sessionId: string;
   requestedUrl: string;
+  loadGeneration: number;
   managed: boolean;
   presentedUrl?: string;
   view: WebContentsView;
   parent: BrowserWindow | null;
-  viewport: Rectangle;
+  available: Rectangle;
+  bounds: Rectangle;
+  viewport: WorkbenchViewportMode;
+  device: WorkbenchViewportDevice;
+  viewportVersion: number;
+  desktopUserAgent: string;
+  documentReady: boolean;
+  bootstrap?: Promise<void>;
+  discardBlank?: boolean;
+  viewportSetup?: Promise<void>;
   file?: { path: string; url: string };
   previewCapture?: Promise<NativeImage | null>;
   pageId: string;
   frameId: string | null;
   contextId: number | null;
   attached: boolean;
+  debuggerOwned: boolean;
   seq: number;
   console: BrowserConsoleRow[];
   network: Map<string, BrowserNetworkRow>;
@@ -98,7 +114,7 @@ export class WorkbenchBrowserController {
   private readonly listeners = new Set<(sessionId: string, reveal: boolean) => void>();
   private unregisterClient: (() => void) | null = null;
   private presentation: { sessionId: string; tabId: number; bounds: WorkbenchBrowserBounds; visible: boolean } | null = null;
-  private readonly restored = new Map<string, Array<{ url: string; active: boolean; managed?: boolean }>>();
+  private readonly restored = new Map<string, RestoredTab[]>();
   private readonly restorePromise: Promise<void>;
   private parkingWindow: BrowserWindow | null = null;
   private mainWindow: BrowserWindow | null = null;
@@ -174,9 +190,10 @@ export class WorkbenchBrowserController {
   private publicTab(tab: BrowserTab): WorkbenchBrowserTab {
     const contents = tab.view.webContents;
     const url = contents.getURL();
-    return { id: tab.id, sessionId: tab.sessionId, title: contents.getTitle() || url || 'New tab',
-      url: url || 'about:blank', loading: contents.isLoading(), canGoBack: contents.navigationHistory.canGoBack(),
-      canGoForward: contents.navigationHistory.canGoForward(), modelControlled: tab.attached,
+    const displayed = tab.bootstrap || (tab.discardBlank && url === 'about:blank') ? tab.requestedUrl : url;
+    return { id: tab.id, sessionId: tab.sessionId, title: contents.getTitle() || displayed || 'New tab',
+      url: displayed || 'about:blank', loading: !!tab.bootstrap || contents.isLoading(), canGoBack: contents.navigationHistory.canGoBack(),
+      canGoForward: contents.navigationHistory.canGoForward(), modelControlled: tab.attached, viewport: tab.viewport, device: tab.device,
       ...(this.previewConflict(tab) ? { previewConflict: true } : {}) };
   }
 
@@ -184,9 +201,9 @@ export class WorkbenchBrowserController {
     const entries = this.restored.get(sessionId);
     if (!entries?.length) return;
     this.restored.delete(sessionId);
-    for (const { url, active, managed } of entries.slice(0, MAX_TABS - this.tabs.size)) {
+    for (const { url, active, managed, viewport } of entries.slice(0, MAX_TABS - this.tabs.size)) {
       const destination = this.foreignPreviewPort(sessionId, url) === null ? url : 'about:blank';
-      this.createTab(sessionId, destination, active, managed);
+      this.createTab(sessionId, destination, active, { managed, viewport });
     }
   }
 
@@ -217,20 +234,21 @@ export class WorkbenchBrowserController {
     await this.restorePromise;
     const file = await allowedFile(path);
     this.restoreSessionTabs(sessionId);
-    this.createTab(sessionId, file.url, true, false, file);
+    this.createTab(sessionId, file.url, true, { file });
     return this.state(sessionId);
   }
 
-  private findLocalTab(sessionId: string, url: string): BrowserTab | undefined {
-    return [...this.tabs.values()].find(tab => tab.sessionId === sessionId &&
-      tab.requestedUrl === url);
+  private findLocalTab(sessionId: string, url: string, viewport?: WorkbenchViewportMode): BrowserTab | undefined {
+    const matches = [...this.tabs.values()].filter(tab => tab.sessionId === sessionId &&
+      tab.requestedUrl === url && (viewport === undefined || tab.viewport === viewport));
+    return matches.find(tab => this.active.get(sessionId) === tab.id) ?? matches[0];
   }
 
   private async presentLocal(sessionId: string, url: string, allowed: () => Promise<boolean>): Promise<boolean> {
     await this.restorePromise;
     if (!await allowed() || this.disposing || this.foreignPreviewPort(sessionId, url) !== null) return false;
     this.restoreSessionTabs(sessionId);
-    const tab = this.findLocalTab(sessionId, url) ?? this.createTab(sessionId, url, true, true);
+    const tab = this.findLocalTab(sessionId, url) ?? this.createTab(sessionId, url, true, { managed: true });
     tab.managed = true;
     this.persistMetadata();
     this.reveal(tab, url);
@@ -283,6 +301,19 @@ export class WorkbenchBrowserController {
     const tab = this.requireTab(sessionId, tabId); this.active.set(sessionId, tab.id); this.syncPresentation(); this.notify(sessionId); return this.state(sessionId);
   }
 
+  async setViewport(sessionId: string, tabId: number, viewport: WorkbenchViewportMode): Promise<WorkbenchBrowserState> {
+    const tab = this.requireTab(sessionId, tabId);
+    if (tab.viewport !== viewport) {
+      tab.viewport = viewport;
+      this.syncPresentation();
+      this.persistMetadata();
+      this.notify(sessionId);
+    }
+    await tab.bootstrap;
+    await tab.viewportSetup;
+    return this.state(sessionId);
+  }
+
   close(sessionId: string, tabId: number): WorkbenchBrowserState {
     const tab = this.requireTab(sessionId, tabId); this.destroyTab(tab); return this.state(sessionId);
   }
@@ -291,7 +322,7 @@ export class WorkbenchBrowserController {
     const tab = this.requireTab(sessionId, tabId); const url = safeUrl(workbenchAddress(value));
     this.requireOwnPreview(sessionId, url);
     tab.requestedUrl = url;
-    void tab.view.webContents.loadURL(url).catch(() => undefined); return this.state(sessionId);
+    this.load(tab, url); return this.state(sessionId);
   }
 
   history(sessionId: string, tabId: number, action: 'back' | 'forward' | 'reload' | 'stop'): WorkbenchBrowserState {
@@ -305,7 +336,7 @@ export class WorkbenchBrowserController {
     if (action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
     else if (action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
     else if (action === 'reload') contents.reload();
-    else if (action === 'stop') contents.stop();
+    else if (action === 'stop') { tab.loadGeneration++; contents.stop(); }
     return this.state(sessionId);
   }
 
@@ -349,14 +380,18 @@ export class WorkbenchBrowserController {
     return this.parkingWindow;
   }
 
-  private createTab(sessionId: string, requested: string, activate: boolean, managed = false, file?: BrowserTab['file']): BrowserTab {
+  private createTab(sessionId: string, requested: string, activate: boolean,
+    { managed = false, viewport = 'auto', file }: { managed?: boolean; viewport?: WorkbenchViewportMode; file?: BrowserTab['file'] } = {}): BrowserTab {
     if (!SESSION_ID.test(sessionId)) throw new Error('Invalid session id');
     if (this.tabs.size >= MAX_TABS) throw new Error('Workbench browser tab limit reached');
     const url = file?.url ?? safeUrl(requested);
     this.requireOwnPreview(sessionId, url);
     const view = new WebContentsView({ webPreferences: { session: this.partition(sessionId), contextIsolation: true,
       nodeIntegration: false, sandbox: true, plugins: true, backgroundThrottling: false } });
-    const tab: BrowserTab = { id: view.webContents.id, sessionId, requestedUrl: url, managed, view, parent: null, file, viewport: BACKGROUND_VIEWPORT, pageId: randomUUID(), frameId: null, contextId: null, attached: false,
+    const tab: BrowserTab = { id: view.webContents.id, sessionId, requestedUrl: url, loadGeneration: 0, managed, view, parent: null, file,
+      available: BACKGROUND_VIEWPORT, bounds: { x: 0, y: 0, width: 0, height: 0 }, viewport, device: 'desktop', viewportVersion: 0,
+      desktopUserAgent: view.webContents.getUserAgent(), documentReady: false,
+      pageId: randomUUID(), frameId: null, contextId: null, attached: false, debuggerOwned: false,
       seq: 0, console: [], network: new Map(), screenshot: null, dialog: null };
     this.tabs.set(tab.id, tab); if (activate || !this.active.has(sessionId)) this.active.set(sessionId, tab.id);
     view.webContents.setWindowOpenHandler(details => {
@@ -364,7 +399,7 @@ export class WorkbenchBrowserController {
           ['foreground-tab', 'background-tab'].includes(details.disposition) && /^https?:/i.test(details.url)) {
         const activateTab = details.disposition === 'foreground-tab';
         try {
-          const opened = this.createTab(sessionId, details.url, activateTab, tab.managed);
+          const opened = this.createTab(sessionId, details.url, activateTab, { managed: tab.managed, viewport: tab.viewport });
           if (activateTab) this.reveal(opened, details.url);
         } catch { /* URL, workspace ownership or tab limit refused this new tab. */ }
       }
@@ -380,19 +415,56 @@ export class WorkbenchBrowserController {
     view.webContents.on('will-navigate', checkNavigation);
     view.webContents.on('will-redirect', (event, next, _same, main) => { if (main) checkNavigation(event, next); });
     view.webContents.on('did-start-loading', () => this.notify(sessionId));
-    view.webContents.on('did-stop-loading', () => { this.persistMetadata(); this.syncPresentation(); this.notify(sessionId); });
-    view.webContents.on('did-navigate', (_event, url) => { tab.requestedUrl = url; });
+    view.webContents.on('dom-ready', () => {
+      if (tab.documentReady) return;
+      tab.documentReady = true;
+      tab.bounds = { ...tab.bounds, width: 0 };
+      this.syncPresentation();
+      if (tab.device === 'mobile' && !tab.viewportSetup && !tab.debuggerOwned) this.configureViewportEmulation(tab);
+    });
+    view.webContents.on('did-stop-loading', () => {
+      if (tab.bootstrap) return;
+      if (tab.discardBlank && view.webContents.getURL() !== 'about:blank') {
+        const history = view.webContents.navigationHistory;
+        if (history.getActiveIndex() > 0 && history.getEntryAtIndex(0)?.url === 'about:blank') history.removeEntryAtIndex(0);
+        tab.discardBlank = false;
+      }
+      this.persistMetadata(); this.syncPresentation(); this.notify(sessionId);
+    });
+    view.webContents.on('did-navigate', (_event, url) => { if (!tab.bootstrap) tab.requestedUrl = url; });
     view.webContents.on('did-fail-load', (_event, _code, _reason, url, main) => {
       if (main && tab.requestedUrl === url) tab.requestedUrl = view.webContents.getURL();
     });
     view.webContents.on('page-title-updated', () => this.notify(sessionId));
     view.webContents.on('did-start-navigation', (_event, _url, _same, main) => { if (main) this.invalidate(tab); });
     view.webContents.on('did-navigate-in-page', () => this.invalidate(tab));
-    view.webContents.on('render-process-gone', () => { this.invalidate(tab); this.notify(sessionId); });
+    view.webContents.on('render-process-gone', () => { tab.documentReady = false; this.invalidate(tab); this.notify(sessionId); });
     view.webContents.debugger.on('message', (_event, method, params, childSessionId) => this.debuggerEvent(tab, method, params as Record<string, any>, childSessionId));
-    view.webContents.debugger.on('detach', () => { if (tab.attached) { tab.attached = false; tab.contextId = null; tab.frameId = null; this.notify(sessionId); } });
-    this.ensureClient(); this.syncPresentation(); void view.webContents.loadURL(url).catch(() => undefined); this.persistMetadata(); this.notify(sessionId);
+    view.webContents.debugger.on('detach', () => {
+      tab.debuggerOwned = false;
+      if (tab.attached) { tab.attached = false; tab.contextId = null; tab.frameId = null; this.notify(sessionId); }
+    });
+    if (viewport === 'mobile' && url !== 'about:blank') {
+      // Configure the live target on a blank document before requesting the site.
+      tab.discardBlank = true;
+      tab.bootstrap = Promise.resolve().then(async () => {
+        if (this.tabs.get(tab.id) === tab) await view.webContents.loadURL('about:blank');
+      }).catch(() => undefined).finally(() => { tab.bootstrap = undefined; });
+    }
+    this.ensureClient(); this.syncPresentation(); this.load(tab, url); this.persistMetadata(); this.notify(sessionId);
     return tab;
+  }
+
+  private load(tab: BrowserTab, url: string): void {
+    const generation = ++tab.loadGeneration;
+    void (async () => {
+      await tab.bootstrap;
+      await tab.viewportSetup;
+      if (this.tabs.get(tab.id) !== tab || tab.loadGeneration !== generation) return;
+      this.requireOwnPreview(tab.sessionId, url);
+      tab.requestedUrl = url;
+      await tab.view.webContents.loadURL(url);
+    })().catch(() => undefined);
   }
 
   private attachParent(tab: BrowserTab, window: BrowserWindow): void {
@@ -443,14 +515,63 @@ export class WorkbenchBrowserController {
         this.active.get(tab.sessionId) === tab.id && !!window && !window.isDestroyed() && window.isVisible() &&
         !window.isMinimized() && !this.previewConflict(tab);
       if (visible && window) {
-        tab.viewport = boundedRect(presentation!.bounds, window);
+        const area = boundedRect(presentation!.bounds, window);
+        if (area.width > 0 && area.height > 0) tab.available = area;
         this.attachParent(tab, window);
-        tab.view.setBounds(tab.viewport);
       } else {
         this.attachParent(tab, this.backgroundWindow());
-        tab.view.setBounds({ ...tab.viewport, x: 0, y: 0 });
       }
+      this.applyViewport(tab, visible ? tab.available : { ...tab.available, x: 0, y: 0 });
     }
+  }
+
+  private applyViewport(tab: BrowserTab, available: Rectangle): void {
+    const { bounds, device } = workbenchPageViewport(tab.viewport, available);
+    const dimensionsChanged = bounds.width !== tab.bounds.width || bounds.height !== tab.bounds.height;
+    const deviceChanged = device !== tab.device;
+    if (dimensionsChanged || bounds.x !== tab.bounds.x || bounds.y !== tab.bounds.y) tab.view.setBounds(bounds);
+    tab.bounds = bounds;
+    if (!tab.documentReady) return;
+    if (!dimensionsChanged && !deviceChanged) return;
+    tab.viewportVersion++;
+    tab.screenshot = null;
+    if (deviceChanged) {
+      tab.device = device;
+      tab.view.webContents.setUserAgent(device === 'mobile' ? MOBILE_USER_AGENT : tab.desktopUserAgent);
+      this.notify(tab.sessionId);
+    }
+    if (deviceChanged || device === 'mobile') this.configureViewportEmulation(tab);
+  }
+
+  private configureViewportEmulation(tab: BrowserTab): void {
+    const version = tab.viewportVersion;
+    const pending = Promise.resolve(tab.viewportSetup).then(async () => {
+      if (this.tabs.get(tab.id) !== tab || tab.viewportVersion !== version) return;
+      const mobile = tab.device === 'mobile';
+      if (mobile) this.ensureDebugger(tab);
+      if (!tab.debuggerOwned) return;
+      const client = tab.view.webContents.debugger;
+      if (mobile) {
+        const { width, height } = tab.bounds;
+        await client.sendCommand('Emulation.setDeviceMetricsOverride', { width, height, screenWidth: width,
+          screenHeight: height, deviceScaleFactor: 1, mobile: true });
+      } else {
+        await client.sendCommand('Emulation.clearDeviceMetricsOverride');
+      }
+      await client.sendCommand('Emulation.setTouchEmulationEnabled', { enabled: mobile });
+      await client.sendCommand('Emulation.setUserAgentOverride', mobile ? {
+        userAgent: MOBILE_USER_AGENT, platform: 'Linux armv8l',
+        userAgentMetadata: { platform: 'Android', platformVersion: '13.0.0', architecture: '', model: '', mobile: true,
+          brands: [{ brand: 'Chromium', version: CHROMIUM_VERSION.split('.')[0] }],
+          fullVersionList: [{ brand: 'Chromium', version: CHROMIUM_VERSION }] }
+      } : { userAgent: '' });
+    }).catch(() => { /* The view stays usable if an external debugger already owns the target. */ });
+    tab.viewportSetup = pending;
+    void pending.then(() => {
+      if (tab.viewportSetup !== pending) return;
+      tab.viewportSetup = undefined;
+      this.detachIdleDebugger(tab);
+    });
   }
 
   async context(sessionId: string, tabId: number): Promise<WorkbenchBrowserContext> {
@@ -475,10 +596,12 @@ export class WorkbenchBrowserController {
     this.restoreSessionTabs(sessionId);
     const state = this.state(sessionId);
     const tab = state.activeId === null ? undefined : this.tabs.get(state.activeId);
-    if (!tab || this.previewConflict(tab) || tab.view.webContents.isLoading()) return { ...state, image: null };
-    const pageId = tab.pageId;
+    if (!tab || tab.bootstrap || this.previewConflict(tab) || tab.view.webContents.isLoading()) return { ...state, image: null };
+    const pageId = tab.pageId, viewportVersion = tab.viewportVersion;
+    await tab.viewportSetup;
     const image = await this.capturePreview(tab);
-    if (!image || image.isEmpty() || !this.tabs.has(tab.id) || this.active.get(sessionId) !== tab.id || tab.pageId !== pageId) {
+    if (!image || image.isEmpty() || !this.tabs.has(tab.id) || this.active.get(sessionId) !== tab.id ||
+        tab.pageId !== pageId || tab.viewportVersion !== viewportVersion) {
       return { ...this.state(sessionId), image: null };
     }
     const sized = image.getSize().width > 1000 ? image.resize({ width: 1000 }) : image;
@@ -494,23 +617,15 @@ export class WorkbenchBrowserController {
     // Chromium can defer the PDF viewer's first background frame until the surface
     // receives a compositor capture request. Borrow CDP for that capture only.
     const capture = (async () => {
-      const debuggerClient = contents.debugger;
-      if (debuggerClient.isAttached() && !tab.attached) return null;
-      const temporary = !debuggerClient.isAttached();
       try {
-        if (temporary) debuggerClient.attach('1.3');
-        const result = await debuggerClient.sendCommand('Page.captureScreenshot', { format: 'jpeg', quality: 72, fromSurface: true });
+        this.ensureDebugger(tab);
+        const result = await contents.debugger.sendCommand('Page.captureScreenshot', { format: 'jpeg', quality: 72, fromSurface: true });
         return result.data ? nativeImage.createFromBuffer(Buffer.from(result.data, 'base64')) : null;
       } catch { return null; }
-      finally {
-        if (temporary && !contents.isDestroyed() && debuggerClient.isAttached()) {
-          try { debuggerClient.detach(); } catch { /* The tab closed or discarded its debugging context. */ }
-        }
-      }
     })();
     tab.previewCapture = capture;
     try { return await capture; }
-    finally { tab.previewCapture = undefined; }
+    finally { tab.previewCapture = undefined; this.detachIdleDebugger(tab); }
   }
 
   private invalidate(tab: BrowserTab): void { tab.pageId = randomUUID(); tab.contextId = null; tab.frameId = null; tab.screenshot = null; tab.dialog = null; }
@@ -522,7 +637,10 @@ export class WorkbenchBrowserController {
       if (!entry || !SESSION_ID.test(entry.sessionId) || typeof entry.url !== 'string' || typeof entry.active !== 'boolean') continue;
       try { safeUrl(entry.url); } catch { continue; }
       if (!await getSession(entry.sessionId)) continue;
-      const rows = this.restored.get(entry.sessionId) ?? []; rows.push({ url: entry.url, active: entry.active, managed: entry.managed === true }); this.restored.set(entry.sessionId, rows);
+      const rows = this.restored.get(entry.sessionId) ?? [];
+      rows.push({ url: entry.url, active: entry.active, managed: entry.managed === true,
+        viewport: isWorkbenchViewportMode(entry.viewport) ? entry.viewport : 'auto' });
+      this.restored.set(entry.sessionId, rows);
     }
   }
 
@@ -531,11 +649,11 @@ export class WorkbenchBrowserController {
     const liveSessions = new Set([...this.tabs.values()].map(tab => tab.sessionId));
     const tabs: BrowserRestoreState['tabs'] = [];
     for (const [sessionId, entries] of this.restored) if (!liveSessions.has(sessionId)) {
-      for (const entry of entries) tabs.push({ sessionId, url: entry.url, active: entry.active, managed: entry.managed });
+      for (const entry of entries) tabs.push({ sessionId, ...entry });
     }
     for (const tab of this.tabs.values()) {
-      const raw = tab.view.webContents.getURL() || 'about:blank'; let url: string; try { url = safeUrl(raw); } catch { continue; }
-      tabs.push({ sessionId: tab.sessionId, url, active: this.active.get(tab.sessionId) === tab.id, managed: tab.managed });
+      const raw = this.publicTab(tab).url; let url: string; try { url = safeUrl(raw); } catch { continue; }
+      tabs.push({ sessionId: tab.sessionId, url, active: this.active.get(tab.sessionId) === tab.id, managed: tab.managed, viewport: tab.viewport });
     }
     writeDurableSoon(STATE_NAME, { version: 1, tabs: tabs.slice(0, MAX_TABS) } satisfies BrowserRestoreState);
   }
@@ -553,6 +671,23 @@ export class WorkbenchBrowserController {
     return tab;
   }
 
+  private ensureDebugger(tab: BrowserTab): void {
+    const client = tab.view.webContents.debugger;
+    if (client.isAttached()) {
+      if (!tab.debuggerOwned) throw new Error('BROWSER_TAB_OWNED: another debugger owns this Workbench tab.');
+      return;
+    }
+    client.attach('1.3');
+    tab.debuggerOwned = true;
+  }
+
+  private detachIdleDebugger(tab: BrowserTab): void {
+    if (!tab.debuggerOwned || tab.attached || tab.device === 'mobile' || tab.previewCapture || tab.viewportSetup ||
+        tab.view.webContents.isDestroyed()) return;
+    try { tab.view.webContents.debugger.detach(); } catch { /* The debugging context closed. */ }
+    tab.debuggerOwned = false;
+  }
+
   private async send(tab: BrowserTab, method: string, params: object = {}, childSessionId?: string): Promise<any> {
     if (!tab.attached || !tab.view.webContents.debugger.isAttached()) throw new Error('BROWSER_DETACHED');
     return tab.view.webContents.debugger.sendCommand(method, params, childSessionId);
@@ -560,27 +695,30 @@ export class WorkbenchBrowserController {
 
   private async attach(tab: BrowserTab, command: BrowserCommand, allowed: () => Promise<boolean>): Promise<void> {
     await this.authorize(command, allowed);
-    while (tab.previewCapture) {
-      await tab.previewCapture;
+    while (tab.bootstrap || tab.previewCapture || tab.viewportSetup) {
+      await (tab.bootstrap ?? tab.previewCapture ?? tab.viewportSetup);
       await this.authorize(command, allowed);
     }
     this.requireOwnPreview(tab.sessionId, tab.requestedUrl);
     tab.managed = true;
     if (!tab.attached) {
-      if (tab.view.webContents.debugger.isAttached()) throw new Error('BROWSER_TAB_OWNED: another debugger owns this Workbench tab.');
-      tab.view.webContents.debugger.attach('1.3'); tab.attached = true;
+      this.ensureDebugger(tab); tab.attached = true;
       try {
         await this.send(tab, 'Page.enable'); await this.send(tab, 'Runtime.enable');
         await this.send(tab, 'Network.enable', { maxTotalBufferSize: 2_000_000, maxResourceBufferSize: 500_000, maxPostDataSize: 16000 });
         await this.send(tab, 'Log.enable'); await this.send(tab, 'Emulation.setFocusEmulationEnabled', { enabled: true });
-      } catch (error) { try { tab.view.webContents.debugger.detach(); } catch { /* already gone */ } tab.attached = false; throw error; }
+      } catch (error) { tab.attached = false; this.detachIdleDebugger(tab); throw error; }
       this.invalidate(tab); this.notify(tab.sessionId);
     }
   }
 
   private async release(tab: BrowserTab): Promise<void> {
-    if (tab.view.webContents.debugger.isAttached()) { try { tab.view.webContents.debugger.detach(); } catch { /* already gone */ } }
-    tab.attached = false; tab.contextId = null; tab.frameId = null; tab.screenshot = null; this.notify(tab.sessionId);
+    tab.attached = false; tab.contextId = null; tab.frameId = null; tab.screenshot = null;
+    if (tab.debuggerOwned && tab.device === 'mobile') {
+      await tab.view.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => undefined);
+    }
+    this.detachIdleDebugger(tab);
+    this.notify(tab.sessionId);
   }
 
   private async isolatedContext(tab: BrowserTab): Promise<{ id: number; frameId: string }> {
@@ -610,7 +748,9 @@ export class WorkbenchBrowserController {
 
   private async screenshot(tab: BrowserTab, args: Record<string, unknown>, command: BrowserCommand): Promise<BrowserResult> {
     this.syncPresentation();
-    const pageId = tab.pageId; const metrics = await this.send(tab, 'Page.getLayoutMetrics');
+    await tab.viewportSetup;
+    const pageId = tab.pageId, viewportVersion = tab.viewportVersion;
+    const metrics = await this.send(tab, 'Page.getLayoutMetrics');
     const viewport = metrics.cssVisualViewport;
     const rect = args.fullPage === true ? metrics.cssContentSize : { x: viewport.pageX, y: viewport.pageY, width: viewport.clientWidth, height: viewport.clientHeight };
     if (!(rect.width > 0 && rect.height > 0) || rect.width > 100000 || rect.height > 100000) throw new Error('BROWSER_CAPTURE_DIMENSIONS');
@@ -619,6 +759,7 @@ export class WorkbenchBrowserController {
     const result = await this.send(tab, 'Page.captureScreenshot', { format: 'jpeg', quality: 80, fromSurface: true,
       captureBeyondViewport: args.fullPage === true, clip: { ...rect, scale } });
     if (command.expiresAt <= Date.now() || tab.pageId !== pageId) throw new Error('BROWSER_PAGE_STALE: screenshot crossed navigation.');
+    if (tab.viewportVersion !== viewportVersion) throw new Error('BROWSER_SCREENSHOT_STALE: the viewport changed. Take another screenshot.');
     if (!result.data || result.data.length > Math.ceil(BROWSER_LIMITS.imageBytes * 4 / 3)) throw new Error('BROWSER_SCREENSHOT_TOO_LARGE');
     const shot: ScreenshotState = { id: randomUUID(), pageId, width, height, scale, viewport, fullPage: args.fullPage === true }; tab.screenshot = shot;
     return { value: { tabId: `${this.browserId}:${tab.id}`, pageId, screenshotId: shot.id, width, height, scale, fullPage: shot.fullPage },
@@ -657,9 +798,11 @@ export class WorkbenchBrowserController {
     } else if (action === 'select') {
       await this.page(tab, 'select', { ref: args.ref, values: args.values });
     } else {
+      const viewportVersion = tab.viewportVersion;
       const from = await this.point(tab, args);
       await this.authorize(command, allowed);
       if (tab.pageId !== args.pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
+      if (tab.viewportVersion !== viewportVersion) throw new Error('BROWSER_SCREENSHOT_STALE: the viewport changed. Observe the page again.');
       void this.page(tab, 'cursor', { ...from, pressed: action === 'click' || action === 'drag' }).catch(() => undefined);
       if (action === 'scroll') await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseWheel', ...from, deltaX: Number(args.deltaX) || 0, deltaY: Number(args.deltaY) || 0 });
       else {
@@ -674,6 +817,7 @@ export class WorkbenchBrowserController {
           const to = await this.point(tab, { ref: args.toRef, x: args.toX, y: args.toY, screenshotId: args.screenshotId });
           await this.authorize(command, allowed);
           if (tab.pageId !== args.pageId) throw new Error('BROWSER_PAGE_STALE: observe the page again.');
+          if (tab.viewportVersion !== viewportVersion) throw new Error('BROWSER_SCREENSHOT_STALE: the viewport changed. Observe the page again.');
           await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', ...from, button: 'left', clickCount: 1 });
           try {
             for (let step = 1; step <= 10; step++) await this.send(tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + (to.x - from.x) * step / 10,
@@ -718,6 +862,7 @@ export class WorkbenchBrowserController {
     const filter = String(command.args.filter ?? '').toLowerCase(), offset = Number(command.args.offset) || 0, limit = Number(command.args.limit) || 100;
     const owned = [...this.tabs.values()].filter(tab => tab.sessionId === sessionId).filter(tab => !filter || `${tab.view.webContents.getTitle()} ${tab.view.webContents.getURL()}`.toLowerCase().includes(filter));
     const values = owned.slice(offset, offset + limit).map(tab => ({ tabId: `${this.browserId}:${tab.id}`, title: this.publicTab(tab).title, url: this.publicTab(tab).url,
+      viewport: tab.viewport, device: tab.device,
       active: this.active.get(sessionId) === tab.id, pinned: false, status: tab.view.webContents.isLoading() ? 'loading' : 'complete', owned: tab.attached, claimed: tab.attached, protected: false,
       access: { snapshot: tab.attached ? 'interactive' : 'attach-required', input: tab.attached ? 'available' : 'attach-required' } }));
     const nextOffset = offset + values.length; return { value: { browserId: this.browserId, tabs: values, total: owned.length, truncated: nextOffset < owned.length,
@@ -739,21 +884,30 @@ export class WorkbenchBrowserController {
           if (args.action === 'open_file' && !file) throw new Error('BROWSER_FILE_UNAVAILABLE');
           const url = file?.url ?? safeUrl(String(args.url ?? 'about:blank'));
           this.requireOwnPreview(sessionId, url);
-          const existing = localWorkbenchUrl(url) ? this.findLocalTab(sessionId, url) : undefined;
-          const tab = existing ?? this.createTab(sessionId, url, true, true, file);
+          const viewport = isWorkbenchViewportMode(args.viewport) ? args.viewport : undefined;
+          const existing = localWorkbenchUrl(url) ? this.findLocalTab(sessionId, url, viewport) : undefined;
+          const tab = existing ?? this.createTab(sessionId, url, true, { managed: true, file, viewport });
           tab.managed = true;
           this.persistMetadata();
           this.reveal(tab, url, true);
           let attachError: string | undefined;
           try { await this.attach(tab, command, allowed); }
           catch (error) { attachError = error instanceof Error ? error.message.slice(0, 1500) : 'Browser attach failed'; }
-          return { value: { tabId: `${this.browserId}:${tab.id}`, pageId: tab.pageId, url: tab.view.webContents.getURL() || url,
+          const current = this.publicTab(tab);
+          return { value: { tabId: `${this.browserId}:${tab.id}`, pageId: tab.pageId, url: current.loading ? url : current.url,
             title: tab.view.webContents.getTitle(), attached: tab.attached, created: !existing, presentationRequested: true,
+            viewport: tab.viewport, device: tab.device,
             ...(localWorkbenchUrl(url) && !this.previews.get(workbenchLoopbackPort(url)!)?.some(row => row.sessionId === sessionId && row.url === url && row.isRunning())
               ? { previewOwnership: 'Unverified listener. Confirm this exact URL against your running command’s startup output and a project-specific marker before using its response as evidence.' } : {}),
             ...(!existing ? { navigationRequested: url } : {}), ...(attachError ? { attachError } : {}) } };
         }
         const tab = this.modelTab(command, false);
+        if (args.action === 'viewport') {
+          if (!isWorkbenchViewportMode(args.viewport)) throw new Error('BROWSER_VIEWPORT_REQUIRED: choose auto, desktop or mobile.');
+          await this.authorize(command, allowed);
+          await this.setViewport(sessionId, tab.id, args.viewport);
+          return { value: { tabId: `${this.browserId}:${tab.id}`, pageId: tab.pageId, viewport: tab.viewport, device: tab.device } };
+        }
         if (args.action === 'attach') {
           this.requireOwnPreview(tab.sessionId, tab.requestedUrl);
           this.requireOwnPreview(tab.sessionId, tab.view.webContents.getURL());
@@ -765,13 +919,17 @@ export class WorkbenchBrowserController {
         throw new Error('BROWSER_TABS_ACTION_UNKNOWN');
       }
       const tab = this.modelTab(command);
+      if (tab.viewportSetup) {
+        await tab.viewportSetup;
+        await this.authorize(command, allowed);
+      }
       if (tool !== 'browser_navigate') {
         this.requireOwnPreview(tab.sessionId, tab.requestedUrl);
         this.requireOwnPreview(tab.sessionId, tab.view.webContents.getURL());
       }
-      if (tool === 'browser_snapshot') return this.snapshot(tab, args);
-      if (tool === 'browser_screenshot') return this.screenshot(tab, args, command);
-      if (tool === 'browser_action') return this.action(tab, args, command, allowed);
+      if (tool === 'browser_snapshot') return await this.snapshot(tab, args);
+      if (tool === 'browser_screenshot') return await this.screenshot(tab, args, command);
+      if (tool === 'browser_action') return await this.action(tab, args, command, allowed);
       if (tool === 'browser_evaluate') {
         const result = await this.evaluate(tab, args, command, allowed);
         const url = localWorkbenchUrl(tab.view.webContents.getURL());
@@ -784,6 +942,7 @@ export class WorkbenchBrowserController {
         if (args.action === 'url') {
           const url = safeUrl(String(args.url ?? ''));
           this.requireOwnPreview(tab.sessionId, url);
+          tab.loadGeneration++;
           const prior = tab.requestedUrl;
           tab.requestedUrl = url;
           try {

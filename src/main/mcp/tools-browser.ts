@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { browserControl } from '../browser-control.js';
 import { browserToolWrites, BROWSER_LIMITS, type BrowserTool } from '../../shared/browser-control.js';
-import { workbenchSearchUrl } from '../../shared/workbench-browser.js';
+import { WORKBENCH_VIEWPORT_MODES, workbenchSearchUrl } from '../../shared/workbench-browser.js';
 import { effectiveCapabilities, getConfig } from '../config.js';
 import { currentCall } from './call-context.js';
 import { fail, failIdentity, resolveIn, type SurfaceRegistrar, type ToolResult } from './kernel.js';
@@ -23,12 +23,15 @@ const bounded = z.number().int().min(1).max(200);
 
 const declarations: Record<BrowserTool, { description: string; inputSchema: z.ZodType }> = {
   browser_tabs: {
-    description: 'List or open tabs in this chat’s Workbench. Use action:new with a URL or search query, or action:open_file with an approved path to a local document. Standalone HTML, PDF and browser media open in the tab. For a webapp with modules or a build process, open its running local server URL. Workbench remains usable with its pane closed. Attach for page refs, interaction and screenshots. Paired browser tabs use the Desktop connector and its returned browserId.',
-    inputSchema: z.object({ action: z.enum(['list', 'attach', 'new', 'open_file', 'release', 'close']), browserId: z.string().uuid().optional(), tabId: tabId.optional(), url: z.string().max(8192).optional(),
+    description: 'List or open tabs in this chat’s Workbench. Use action:new with a URL or search query, or action:open_file with an approved path. Choose viewport:mobile for a phone-sized 9:16 browser, viewport:desktop for normal browsing, or viewport:auto to follow the Workbench size. Use action:viewport with an exact Workbench tabId to change an existing tab and take a fresh screenshot before coordinate input. For a built webapp open its running local server URL. Workbench remains usable with its pane closed. Attach for page refs, interaction and screenshots. Paired browser tabs use the Desktop connector and its returned browserId.',
+    inputSchema: z.object({ action: z.enum(['list', 'attach', 'new', 'open_file', 'viewport', 'release', 'close']), browserId: z.string().uuid().optional(), tabId: tabId.optional(), url: z.string().max(8192).optional(),
+      viewport: z.enum(WORKBENCH_VIEWPORT_MODES).optional().describe('Workbench only. Choose auto, desktop, or a portrait mobile viewport.'),
       query: z.string().trim().min(1).max(500).optional(), path: z.string().min(1).max(4096).optional(),
       filter:z.string().max(200).optional().describe('List: match title or URL.'),offset:z.number().int().min(0).max(100000).default(0),limit:z.number().int().min(1).max(500).default(100) }).strict()
       .superRefine((v, c) => {
-        if (['attach', 'release', 'close'].includes(v.action) && !v.tabId) c.addIssue({ code: 'custom', path: ['tabId'], message: 'Required for this action' });
+        if (['attach', 'viewport', 'release', 'close'].includes(v.action) && !v.tabId) c.addIssue({ code: 'custom', path: ['tabId'], message: 'Required for this action' });
+        if ((v.action === 'viewport' && !v.viewport) || (v.viewport !== undefined && !['new', 'open_file', 'viewport'].includes(v.action)))
+          c.addIssue({ code: 'custom', path: ['viewport'], message: 'Specify a viewport when opening a Workbench tab or with action:viewport' });
         if (v.query !== undefined && (v.action !== 'new' || v.url !== undefined)) c.addIssue({ code: 'custom', path: ['query'], message: 'Use a query by itself with action:new' });
         if (v.action === 'open_file' ? !v.path || !!v.url : v.path !== undefined) c.addIssue({ code: 'custom', path: ['path'], message: 'Use a path only with action:open_file' });
       })
@@ -91,9 +94,10 @@ export function registerBrowserTools(reg: SurfaceRegistrar, workbenchOnly = fals
       const args = input as Record<string, unknown>;
       const fileMode = tool === 'browser_tabs' && args.action === 'open_file';
       const searching = tool === 'browser_tabs' && typeof args.query === 'string';
+      const settingViewport = tool === 'browser_tabs' && args.viewport !== undefined;
       const caller = currentCall()?.caller;
       const exact = caller?.sessionId ? caller : requestCorrelation(caller?.requestId);
-      const workbench = workbenchOnly || fileMode || searching || browserControl.isWorkbenchTarget(args) ||
+      const workbench = workbenchOnly || fileMode || searching || settingViewport || browserControl.isWorkbenchTarget(args) ||
         (!args.browserId && !args.tabId && Boolean(exact?.sessionId && effectiveCapabilities(getConfig()).workbench));
       const capability = workbench ? 'workbench' : browserToolWrites(tool, args) ? 'control' : 'screen';
       return reg.guarded(capability, tool, async () => {

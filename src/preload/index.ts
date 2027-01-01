@@ -21,7 +21,7 @@ import type { ProjectDirectoryListing, ProjectFileMutationResult, ProjectFilePre
 import type { ProjectGitChanged, ProjectGitDiff, ProjectGitSnapshot } from '../shared/project-git.js';
 import type { ArtifactExportResult, ArtifactOpenRequest, ArtifactPatchOperation, ArtifactSnapshot, ArtifactSummary } from '../shared/artifact.js';
 import type { NativeMediaItem, NativeMediaSaveResult, NativeVideoPlayback, NativeVideoPlaybackChunk } from '../shared/native-media.js';
-import type { WorkbenchBrowserBounds, WorkbenchBrowserContext, WorkbenchBrowserState } from '../shared/workbench-browser.js';
+import type { WorkbenchBrowserBounds, WorkbenchBrowserContext, WorkbenchBrowserState, WorkbenchViewportMode } from '../shared/workbench-browser.js';
 import type { PetLibraryState, PetOverlayControlState, PetRuntimeAsset } from '../shared/pets.js';
 import type { SkillSummary, ManagedSkill, GitHubSkillUpdateCheck, SkillLibrary, SkillsDraftScope } from '../shared/skills.js';
 import type { RunningToolActivity, SessionChange, SessionSearchReply, SessionSearchLocation, ToolEditReview } from '../shared/session.js';
@@ -374,6 +374,8 @@ const api = {
   workbenchBrowserEnsure: (sessionId: string, url?: string) => call<WorkbenchBrowserState>('workbenchBrowser:ensure', { sessionId, ...(url ? { url } : {}) }),
   workbenchBrowserNew: (sessionId: string, url?: string) => call<WorkbenchBrowserState>('workbenchBrowser:new', { sessionId, ...(url ? { url } : {}) }),
   workbenchBrowserSelect: (sessionId: string, tabId: number) => call<WorkbenchBrowserState>('workbenchBrowser:select', { sessionId, tabId }),
+  workbenchBrowserViewport: (sessionId: string, tabId: number, viewport: WorkbenchViewportMode) =>
+    call<WorkbenchBrowserState>('workbenchBrowser:viewport', { sessionId, tabId, viewport }),
   workbenchBrowserClose: (sessionId: string, tabId: number) => call<WorkbenchBrowserState>('workbenchBrowser:close', { sessionId, tabId }),
   workbenchBrowserNavigate: (sessionId: string, tabId: number, url: string) => call<WorkbenchBrowserState>('workbenchBrowser:navigate', { sessionId, tabId, url }),
   workbenchBrowserHistory: (sessionId: string, tabId: number, action: 'back' | 'forward' | 'reload' | 'stop') =>
