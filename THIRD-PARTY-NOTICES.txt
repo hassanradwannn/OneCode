@@ -207956,13 +207956,13 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 Exa Web Search
 License: Hosted service terms
 Source: https://exa.ai/docs/get-started/exa-mcp
-MCP endpoint: https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa
+MCP endpoint: https://mcp.exa.ai/mcp
 Service terms: https://exa.ai/assets/Exa_Labs_Terms_of_Service.pdf
 
 --- exa-SERVICE-NOTICE ---
 Exa Web Search hosted service reference
 
-MCP endpoint: https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa
+MCP endpoint: https://mcp.exa.ai/mcp
 Official setup: https://exa.ai/docs/get-started/exa-mcp
 Provider terms: https://exa.ai/assets/Exa_Labs_Terms_of_Service.pdf
 Checked: 2027-01-01
