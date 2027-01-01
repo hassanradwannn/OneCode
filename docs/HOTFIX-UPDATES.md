@@ -126,6 +126,14 @@ Linux capsule assets are platform-qualified:
 
 Native runtime changes, a different bootstrap, a different packaged Node/native module/tunnel/rg payload, or another incompatible immutable resource require a new full AppImage/DEB release.
 
+## macOS application hotfixes
+
+OneCode 2.0.0 is the first complete Mac base with in-app application updates. The app verifies a publisher-signed manifest with the public key embedded in the installed bundle. The manifest binds the OS, architecture, channel, compatible native runtime, and SHA-256 of every file. The immutable bootstrap checks the signature and inventory again before loading the layer. An interrupted layer launch restores the previous selection on the next start. A native runtime change requires a new DMG.
+
+Build each Mac architecture from the same release source and verify its native app launch. The release candidate workflow produces the DMGs, base descriptors, and unsigned capsule inputs. Locally, `node scripts/prepare-macos-release.mjs prepare release arm64` creates the same inputs after packaging. Use `x64` for Intel. To target an earlier compatible base, add its published version as the final argument. The preparer verifies the published descriptor and requires the matching runtime ID.
+
+Run `node scripts/prepare-macos-release.mjs sign release arm64` on the trusted signing workstation and supply the protected base64 Ed25519 PKCS#8 key over stdin. Repeat for `x64`. Keep the signing key in the operating system’s credential protection. Use the signed manifest, capsule ZIP, DMG, base descriptor, and platform checksum sidecar as the draft assets. Verify a packaged app can load the signed layer before publishing. Stage the Mac sidecars before the release job finalizes the combined `SHA256SUMS.txt`.
+
 ## Isolated Beta builds
 
 Build a Beta from the same canonical `release` checkout with `node scripts/package.mjs --channel beta --platform win32 --arch x64` (or `--platform linux`). The numeric package version stays three-part; the product displays that version followed by **Beta**. Windows uses its own NSIS identity and executable, Linux its own package name, and the default profile and Companion bridge ranges are separate from stable.

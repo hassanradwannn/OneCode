@@ -376,7 +376,7 @@ jobs:
           rm -rf checksum-finalize
           mkdir checksum-finalize
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir checksum-finalize \
-            --pattern 'SHA256SUMS-win32-x64.txt' --pattern 'SHA256SUMS-linux-x64.txt'
+            --pattern 'SHA256SUMS-win32-x64.txt' --pattern 'SHA256SUMS-linux-x64.txt' --pattern 'SHA256SUMS-darwin-*.txt'
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets > checksum-finalize/assets.json
           node workflow-source/scripts/merge-platform-release-checksums.mjs checksum-finalize
           existing="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.name == "SHA256SUMS.txt") | .name')"

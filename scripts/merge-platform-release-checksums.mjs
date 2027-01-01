@@ -3,11 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const [directoryArg, assetsArg = 'assets.json'] = process.argv.slice(2);
-if (!directoryArg) throw new Error('Supply the directory containing both platform checksum sidecars.');
+if (!directoryArg) throw new Error('Supply the directory containing the platform checksum sidecars.');
 
 const directory = path.resolve(directoryArg);
 const assetsPath = path.resolve(directory, assetsArg);
-const sidecarNames = ['SHA256SUMS-win32-x64.txt', 'SHA256SUMS-linux-x64.txt'];
 const canonicalName = 'SHA256SUMS.txt';
 
 function sha256(bytes) {
@@ -29,6 +28,8 @@ const assetsDocument = JSON.parse((await fs.readFile(assetsPath, 'utf8')).replac
 const assets = Array.isArray(assetsDocument) ? assetsDocument : assetsDocument.assets;
 if (!Array.isArray(assets)) throw new Error('assets.json does not contain a GitHub release asset list.');
 const byName = new Map(assets.map(asset => [asset.name, asset]));
+const macSidecars = ['SHA256SUMS-darwin-arm64.txt', 'SHA256SUMS-darwin-x64.txt'];
+const sidecarNames = ['SHA256SUMS-win32-x64.txt', 'SHA256SUMS-linux-x64.txt', ...macSidecars.filter(name => byName.has(name))];
 
 const merged = new Map();
 for (const name of sidecarNames) {
