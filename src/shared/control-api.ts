@@ -261,6 +261,8 @@ export type ControlApiEvent = {
   message?: ControlApiText;
   /** Reasoning explicitly returned by a local model, not a provider's hidden state. */
   localModelThinking?: true;
+  /** Stable across cumulative snapshots of one local model response. */
+  localModelThinkingId?: string;
   /** `user_message`. */
   messageId?: string;
   inputId?: string;

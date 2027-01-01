@@ -31,6 +31,12 @@ import '../renderer/workspace-deliverables.css';
 
 const label: DeliverableLabel = (message, args) => message.replace(/\{(\d+)\}/g, (whole, index) => String(args?.[Number(index)] ?? whole));
 
+type ModelThinkingGroup = {
+  thinkingKey: string | number;
+  position: number;
+  snapshots: Map<string | number, ControlApiEvent>;
+};
+
 async function copyText(value: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(value); return true; } catch { return false; }
 }
@@ -382,13 +388,28 @@ export function Transcript({ events, sessionId, conversationId, openRequestId, o
   const inlineIds = new Set(ordered.flatMap(row => row.kind === 'assistant_message'
     ? [...hiddenNativePresentations(row.nativeMarkup?.capture, row.nativeMarkup?.messageId, presentations, row.final === true,
       Boolean(row.turnId && activePresentationTurns.has(row.turnId)))] : []));
-  const rows: Array<ControlApiEvent | ControlApiEvent[]> = [];
+  const rows: Array<ControlApiEvent | ControlApiEvent[] | ModelThinkingGroup> = [];
+  const thinkingGroups = new Map<string | number, ModelThinkingGroup>();
   for (const event of ordered) {
     if (event.presentation && inlineIds.has(event.presentation.id)) continue;
     if (event.turnId && activePresentationTurns.has(event.turnId) && event.presentation?.provider === 'chatgpt' &&
         /^dil:\d+$/.test(event.presentation.nativeSource?.surface ?? '')) continue;
     if (event.kind === 'chat_error' && !hasChatErrorEvidence(event)) continue;
     if (!event.presentation && !['user_message', 'assistant_message', 'tool_call', 'chat_error', 'native_image', 'native_video', 'progress', 'page_tool'].includes(event.kind)) continue;
+    if (event.localModelThinking) {
+      const thinkingKey = event.turnId ?? event.position;
+      let group = thinkingGroups.get(thinkingKey);
+      if (!group) {
+        group = { thinkingKey, position: event.position, snapshots: new Map() };
+        thinkingGroups.set(thinkingKey, group);
+        rows.push(group);
+      }
+      // A response can publish many versions of the same growing text.
+      const id = event.localModelThinkingId ?? event.position;
+      const prior = group.snapshots.get(id);
+      if (!prior || event.seq >= prior.seq) group.snapshots.set(id, event);
+      continue;
+    }
     const previous = rows.at(-1);
     if (event.kind === 'tool_call' && !event.presentation) {
       if (Array.isArray(previous) && previous[0]?.turnId === event.turnId) previous.push(event); else rows.push([event]);
@@ -396,6 +417,11 @@ export function Transcript({ events, sessionId, conversationId, openRequestId, o
   }
   return <>{rows.map(row => {
     if (Array.isArray(row)) return <ToolGroup key={`tools:${row[0]!.position}`} events={row} />;
+    if ('thinkingKey' in row) return <details key={JSON.stringify(['thinking', sessionId, row.thinkingKey])}
+      data-history-position={row.position} className="muted local-model-thinking">
+      <summary>Model thinking</summary>
+      <div>{[...row.snapshots.values()].map(event => event.message?.text ?? event.detail ?? '').join('\n\n')}</div>
+    </details>;
     const rawText = row.message?.text ?? row.detail ?? '';
     const text = row.kind === 'assistant_message' && hasProviderDirective(rawText) ? withoutProviderDirectives(rawText) : rawText;
     const inline = row.kind === 'assistant_message'
@@ -406,7 +432,6 @@ export function Transcript({ events, sessionId, conversationId, openRequestId, o
     const changes = answerTurn ? summarizeTurnChanges(changeCalls.get(answerTurn) ?? []) : [];
     const readDocuments = answerTurn ? documentReads.get(answerTurn) : undefined;
     if (row.kind === 'assistant_message' && !text.trim() && !row.nativeMarkup && !resolvedCapture(row.referenceMarkup)) return null;
-    if (row.localModelThinking) return <details key={row.position} data-history-position={row.position} className="muted local-model-thinking"><summary>Model thinking</summary><div>{text}</div></details>;
     if (!row.presentation && ['progress', 'page_tool'].includes(row.kind)) return <div className="activity-row" key={row.position} data-history-position={row.position}><Icon name="check-circle" /><span>{text || row.label || 'Working'}</span></div>;
     return <article key={row.position} data-history-position={row.position} className={row.kind === 'user_message' ? 'human' : row.kind === 'chat_error' ? 'chat-error' : 'message'}>
       {row.presentation || row.kind === 'native_image' || row.kind === 'native_video'
