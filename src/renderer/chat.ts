@@ -3803,11 +3803,6 @@ function eventBody(event: SessionEvent, context?: { id: string; current: () => b
       }); box.append(meta, play, openMedia); return box;
     }
     case 'progress': {
-      if (event.progressId?.startsWith('api-thinking:')) {
-        const body = el('div', 'meta local-model-thinking', event.message.text);
-        body.style.whiteSpace = 'pre-wrap'; body.style.overflowWrap = 'anywhere';
-        return body;
-      }
       if (event.presentation) {
         const owner = context?.id ?? selectedId, generation = selectionGeneration;
         if (!owner) return el('p', 'meta', event.message.text);
@@ -4093,18 +4088,31 @@ function retainTimelinePage(source: SessionEvent[], direction: 'older' | 'newer'
   const pane = $('chatBody');
   const edge = pane.getBoundingClientRect().top;
   const protectedKeys = new Set<string>();
+  const openThinking = new Set<string>();
   for (const row of $('timeline').querySelectorAll<HTMLElement>('[data-timeline-key]')) {
     const rect = row.getBoundingClientRect();
     if (rect.height <= 0 || rect.bottom <= edge - pane.clientHeight) continue;
     if (rect.top >= edge + 2 * pane.clientHeight) break;
-    protectedKeys.add(row.dataset.timelineKey!);
+    const key = row.dataset.timelineKey!;
+    protectedKeys.add(key);
+    if (row.matches('.local-model-thinking[open]')) openThinking.add(key);
     if (row.matches('.tool-group:not([open])')) {
       for (const child of row.querySelectorAll<HTMLElement>('[data-timeline-key]')) protectedKeys.add(child.dataset.timelineKey!);
     }
   }
   const protectedSeqs = new Set<number>();
   for (const item of timelineItems(source)) {
-    if (item.kind !== 'compaction' || !protectedKeys.has(itemKey(item))) continue;
+    if (item.kind === 'event') continue;
+    const key = itemKey(item);
+    if (!protectedKeys.has(key)) continue;
+    if (item.kind === 'thinking') {
+      // While a reader has thoughts open, keep their end of the disclosure in view.
+      // A collapsed disclosure can keep its turn key as older phases age out.
+      const snapshots = item.block.snapshots;
+      const anchor = direction === 'newer' && openThinking.has(key) ? snapshots[0] : snapshots.at(-1);
+      if (anchor) protectedSeqs.add(anchor.seq);
+      continue;
+    }
     const block = item.block;
     protectedSeqs.add(block.seq);
     for (const event of [block.prompt, block.brief, block.end, block.handoff, block.resume, ...block.notes]) {
@@ -4154,7 +4162,27 @@ interface CompactionBlock {
   notes: Array<Extract<SessionEvent, { kind: 'note' }>>;
 }
 
-type TimelineItem = { kind: 'event'; event: SessionEvent } | { kind: 'compaction'; block: CompactionBlock };
+interface ModelThinkingBlock {
+  key: string;
+  time: number;
+  snapshots: Array<Extract<SessionEvent, { kind: 'progress' }>>;
+}
+
+type TimelineItem =
+  | { kind: 'event'; event: SessionEvent }
+  | { kind: 'compaction'; block: CompactionBlock }
+  | { kind: 'thinking'; block: ModelThinkingBlock };
+
+function modelThinkingText(block: ModelThinkingBlock): string {
+  return block.snapshots.map(snapshot => snapshot.message.text).join('\n\n');
+}
+
+function modelThinkingRow(block: ModelThinkingBlock, previous?: HTMLElement): HTMLElement {
+  const row = previous ?? el('details', 'local-model-thinking');
+  if (!previous) row.append(el('summary', '', () => t('Model thinking')), el('div', 'model-thinking-body'));
+  row.lastElementChild!.textContent = modelThinkingText(block);
+  return row;
+}
 
 function continuationMarker(event: SessionEvent): { kind: 'HANDOFF' | 'RESUME'; token: string } | null {
   if (event.kind !== 'user_message') return null;
@@ -4181,6 +4209,7 @@ function timelineItems(source: SessionEvent[]): TimelineItem[] {
   source = geminiVisibleEvents(source);
   const items: TimelineItem[] = [];
   const blocks = new Map<string, CompactionBlock>();
+  const thinking = new Map<string, ModelThinkingBlock>();
   let open: CompactionBlock | null = null;
   const blockFor = (token: string, event: SessionEvent): CompactionBlock => {
     let block = blocks.get(token);
@@ -4203,6 +4232,20 @@ function timelineItems(source: SessionEvent[]): TimelineItem[] {
     return block;
   };
   for (const event of source) {
+    if (event.kind === 'progress' && event.source === 'app' && !event.presentation && !event.apiCompaction &&
+        event.progressId?.startsWith('api-thinking:')) {
+      // The recorder keeps a cumulative event per model phase. Only those events
+      // enter this disclosure; public replies and tool receipts keep their rows.
+      const key = event.turnId ? 'turn:' + event.turnId : 'progress:' + event.progressId;
+      let block = thinking.get(key);
+      if (!block) {
+        block = { key, time: event.time, snapshots: [] };
+        thinking.set(key, block);
+        items.push({ kind: 'thinking', block });
+      }
+      block.snapshots.push(event);
+      continue;
+    }
     if(event.kind==='progress' && event.source==='app' && event.apiCompaction && /^api-[a-f0-9-]{36}$/i.test(event.apiCompaction.id)){
       const block=blockFor(event.apiCompaction.id,event);
       block.seq=Math.min(block.seq,event.origin??event.seq);
@@ -4438,6 +4481,7 @@ function compactionRow(block: CompactionBlock, previous?: HTMLElement, latest = 
 
 /** What a row was drawn from; a different signature is a different row. */
 function itemSignature(item: TimelineItem): string {
+  if (item.kind === 'thinking') return modelThinkingText(item.block);
   if (item.kind === 'compaction') {
     const { block } = item;
     return [
@@ -4512,6 +4556,7 @@ function itemSignature(item: TimelineItem): string {
 
 function itemKey(item: TimelineItem): string {
   if (item.kind === 'compaction') return `compaction:${item.block.token}`;
+  if (item.kind === 'thinking') return 'model-thinking:' + item.block.key;
   if (item.event.kind === 'user_message' && item.event.inputId) return `input:${item.event.inputId}`;
   if (item.event.kind === 'progress' && item.event.presentation)
     return `presentation:${item.event.presentation.id}:${item.event.origin ?? item.event.seq}`;
@@ -4910,7 +4955,8 @@ function paintDetail(followBottom = historyBefore === null): void {
       timelineRows.push(cached.row);
       continue;
     }
-    const row = item.kind === 'compaction' ? compactionRow(item.block, cached?.row, item === latestCompaction) : eventRow(item.event);
+    const row = item.kind === 'thinking' ? modelThinkingRow(item.block, cached?.row)
+      : item.kind === 'compaction' ? compactionRow(item.block, cached?.row, item === latestCompaction) : eventRow(item.event);
     const reportOwner = selectedId, reportGeneration = selectionGeneration;
     if (answerTurn && reportOwner && item.kind === 'event' && item.event.kind === 'assistant_message' &&
         item.event.messageId && (workspaceDeliverableLinks(item.event.message.text).size ||

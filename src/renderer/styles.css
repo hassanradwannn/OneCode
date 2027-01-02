@@ -2822,7 +2822,8 @@ input[readonly] {
 .tool > summary:hover {
   background: var(--hover);
 }
-.tool > summary:focus-visible, .tool-group > summary:focus-visible, .routine-activity > summary:focus-visible {
+.tool > summary:focus-visible, .tool-group > summary:focus-visible, .routine-activity > summary:focus-visible,
+.local-model-thinking > summary:focus-visible {
   outline: none; background: var(--hover); box-shadow: inset 2px 0 var(--accent);
 }
 /* Commands and edits read as rows like every other call. A bordered capsule per command turned a
@@ -3541,6 +3542,16 @@ nav button:hover, nav button.is-sel { background: var(--hover); color: var(--ink
 .activity-chevron { width: 12px; height: 12px; flex-shrink: 0; opacity: .65; }
 .tool-group[open] > summary .activity-chevron { transform: rotate(90deg); }
 .tool-group > summary:hover { color: var(--ink); }
+.local-model-thinking { margin: 4px 0; color: var(--soft); }
+.local-model-thinking > summary {
+  width: fit-content; max-width: 100%; min-height: var(--activity-row); padding: 3px 6px;
+  border-radius: 7px; font-size: var(--activity-size); cursor: pointer;
+}
+.local-model-thinking > summary:hover { color: var(--ink); background: var(--hover); }
+.model-thinking-body {
+  margin: 4px 0 8px 12px; padding: 2px 0 2px 12px; border-inline-start: 1px solid var(--line);
+  line-height: 1.55; font-size: calc(12px * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .routine-activity { color: var(--faint); }
 .routine-activity > summary { display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; min-height: var(--activity-row); padding: 0 7px; border-radius: 7px; font-size: var(--activity-size); list-style: none; cursor: pointer; }
 .routine-activity > summary::-webkit-details-marker { display: none; }
