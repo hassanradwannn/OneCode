@@ -6141,14 +6141,15 @@ const HANDLERS = {
    * and is still somewhere a goal can be written, so the sheet above that composer asks for
    * them directly. Read-only, and conversation-free by construction.
    */
-  async settings_get(_message, _sender, source) {
+  async settings_get(_message, sender, source) {
     await load();
     if (!ownsDocument(source)) return { ok: false, error: 'stale_document' };
-    const result = await call('/settings', { method: 'GET' });
+    const provider = providerForUrl(sender.url);
+    const result = await call(provider ? '/settings?provider=' + provider : '/settings', { method: 'GET' });
     return ownsDocument(source) ? result : { ok: false, error: 'stale_document' };
   },
   /** The composer's settings menu, which owns exactly two switches. */
-  async settings_set(message, _sender, source) {
+  async settings_set(message, sender, source) {
     await load();
     if (!ownsDocument(source)) return { ok: false, error: 'stale_document' };
     const requestedConversation = cleanConversationId(message.conversationId);
@@ -6166,6 +6167,8 @@ const HANDLERS = {
     // if stale UI state somehow reaches this handler.
     const conversationId = cleanConversationId(tabConversations[key]) ?? requestedConversation;
     const body = {};
+    const provider = providerForUrl(sender.url);
+    if (provider) body.provider = provider;
     if (typeof message.autoCompact === 'boolean') body.autoCompact = message.autoCompact;
     if (typeof message.loopAfterTurn === 'boolean') body.loopAfterTurn = message.loopAfterTurn;
     // Goal and Loop are one setting behind two switches, and the app refuses a body carrying

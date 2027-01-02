@@ -1,15 +1,16 @@
 /** OneCode-owned API turns: durable Send receipt, bounded model loop and no browser. */
 import { randomUUID } from "node:crypto";
 import { chatProviderForConversation, isLocalApiProvider } from '../../shared/chat-provider.js';
+import { providerContextPolicy } from '../../shared/provider-context.js';
 import { setTimeout as wait } from 'node:timers/promises';
 import { getConfig } from "../config.js";
 import { flushDurableName, readDurable, writeDurableNow } from "../durable.js";
 import { appendEvent, getSession, readLatestUserMessage, upsertMessageEvent, conversationWasSuperseded } from "../session/store.js";
 import { isChatBlocked } from '../session/blocked-chats.js';
-import { acknowledgeOpenRouterInput, claimOpenRouterInput, failBrowserInput, noteInputStartupError, noteApiInputRecovery, recordApiCancellationBeforeInsertion, listInputs, type InputEntry } from "../session/input.js";
+import { acknowledgeOpenRouterInput, claimOpenRouterInput, failBrowserInput, noteInputStartupError, noteApiInputRecovery, recordApiCancellationBeforeInsertion, fileApiCompactionResumeInput, listInputs, type InputEntry } from "../session/input.js";
 import { notifyChanged } from "../session/recorder.js";
 import { ApiError, type ApiMessage, type ApiModel, type ApiToolCall, type ApiUserPart } from "./types.js";
-import { apiProvider, apiInputOwner } from "./providers.js";
+import { apiProvider, apiInputOwner, apiConversationId } from "./providers.js";
 import { prepareSessionPrompt, prepareSkillFollowup } from "../session/prompt.js";
 import { apiWebPreview } from './web-preview.js';
 import { ARTIFACT_IMPORT_INSTRUCTIONS } from '../mcp/artifact-discovery.js';
@@ -44,9 +45,9 @@ type Thread = ApiThread;
 const stateName = (id: string): string => "or-" + id.replaceAll("-", "");
 const queues = new Map<string, Promise<void>>();
 let accepting = true;
-let checkingCompaction = 0;
+const queuedCompactions = new Map<string, AbortController>();
 export async function flushApiInputs(): Promise<void> { await Promise.allSettled([...queues.values()]); }
-export function hasActiveApiWork(): boolean { return checkingCompaction > 0 || queues.size > 0 || controllers.size > 0; }
+export function hasActiveApiWork(): boolean { return queues.size > 0 || controllers.size > 0; }
 export function resetApiRunnerForTests(): void { accepting = true; }
 
 function threadValid(value: unknown, sessionId: string, conversationId: string): value is Thread {
@@ -167,6 +168,7 @@ export function cancelApiInput(inputId: string): boolean {
 export function stopApiInputs(): void {
   accepting = false;
   stopApiTitles();
+  for (const pending of queuedCompactions.values()) pending.abort(new Error('The app is shutting down'));
   for (const active of controllers.values()) active.controller.abort(new Error('The app is shutting down'));
 }
 
@@ -194,69 +196,116 @@ export async function steerApiInput(entry: InputEntry): Promise<void> {
   }
 }
 
-/** Manual compaction joins the same session queue. A live task consumes its
- * request only at the next safe boundary; an idle/failed chat needs no new Send. */
-export async function requestApiCompaction(sessionId: string, expectedConversation: string): Promise<void> {
-  if (!accepting || isChatBlocked(expectedConversation)) throw new ApiError('API_TURN_NOT_CURRENT');
-  checkingCompaction++;
-  try {
-    if (await conversationWasSuperseded(expectedConversation) || !accepting) throw new ApiError('API_TURN_NOT_CURRENT');
-  } finally { checkingCompaction--; }
-  const running=[...controllers.values()].find(item=>item.sessionId===sessionId);
-  if(running){
-    if(running.compactionOnly)return;
+/** Manual compaction joins the API queue or is consumed by a running turn at a safe boundary. */
+export async function requestApiCompaction(sessionId: string, expectedConversation: string, sourceQuestionId?: string): Promise<void> {
+  const session = await getSession(sessionId);
+  if (!accepting || !getConfig().sessions.record || session?.conversationId !== expectedConversation ||
+      session.origin?.kind === 'worker' || session.origin?.kind === 'helper' || isChatBlocked(expectedConversation) ||
+      await conversationWasSuperseded(expectedConversation)) throw new ApiError('API_TURN_NOT_CURRENT');
+  const question = await readLatestUserMessage(sessionId);
+  if (!accepting) throw new ApiError('API_TURN_NOT_CURRENT');
+  if (queuedCompactions.has(sessionId) || sourceQuestionId && question?.messageId !== sourceQuestionId) return;
+  const running = [...controllers.values()].find(item => item.sessionId === sessionId);
+  if (running && !sourceQuestionId && !running.controller.signal.aborted) {
     running.manualCompaction ??= new AbortController();
     notifyChanged(sessionId);
     return;
   }
-  const previous=queues.get(sessionId) ?? Promise.resolve();
-  const work=previous.catch(()=>undefined).then(async()=>{
-    const session=await getSession(sessionId);
-    if(!accepting || !getConfig().sessions.record || !session || session.conversationId!==expectedConversation || isChatBlocked(expectedConversation))throw new ApiError('API_TURN_NOT_CURRENT');
-    const provider=apiProvider(chatProviderForConversation(expectedConversation));if(!provider)throw new ApiError('API_PROVIDER_UNAVAILABLE');
-    const controller=new AbortController(),key='compact:'+sessionId;
-    const workflowId='api-'+randomUUID(),progress=apiCompactionProgress(sessionId,workflowId,true);
-    const active:ActiveApiTurn={sessionId,turnId:null,controller,compactionOnly:true,activity:{phase:'compacting',since:Date.now()}};
-    controllers.set(key,active);notifyChanged(sessionId);
-    try{
-      await progress('Preparing Compact & Resume.',{state:'archiving'});
-      const input=(await listInputs()).filter(row=>row.sessionId===sessionId && row.chatProvider===provider.id && row.model).sort((a,b)=>b.createdAt-a.createdAt)[0];
-      const selected=session.selectedModel?.conversationId===expectedConversation ? session.selectedModel.model : input?.model;
-      const model=(await provider.models(controller.signal)).find(row=>row.id===selected) ?? (selected===provider.defaultModel.id?provider.defaultModel:undefined);
-      if(!model)throw new ApiError('MODEL_UNAVAILABLE');
-      const thread=await loadThread(sessionId,expectedConversation);
-      const current=async()=>!controller.signal.aborted && !isChatBlocked(expectedConversation) &&
-        !await conversationWasSuperseded(expectedConversation) && (await getSession(sessionId))?.conversationId===expectedConversation;
-      const compactSystem = isLocalApiProvider(provider.id) ? LOCAL_SYSTEM : SYSTEM;
-      const result=await compactApiContext({thread,provider,model,system:compactSystem,tools:[],reserveTokens:thread.toolContextTokens,signal:controller.signal,current,
-        progress:async(reason,update)=>{active.activity={phase:'compacting',since:Date.now(),reason};await progress(reason,update??{state:'summarizing'});}});
-      if(result){
-        if(!await current())throw new ApiError('API_TURN_NOT_CURRENT');
-        await progress('Saving the reduced working context.',{state:'saving'});
-        controller.signal.throwIfAborted();
-        const checkpoint={...result.checkpoint,workflowId,summary:result.summary,manual:true};
-        await saveThread({...thread,messages:result.messages,checkpoint,contextWindow:model.contextLength,lastPromptTokens:undefined,
-          systemContextTokens:contextTokens([{role:'system',content:compactSystem}])-contextTokens([])});
-        await progress('Summary saved — ready to continue in this chat.',{state:'saved',beforeTokens:checkpoint.beforeTokens,afterTokens:checkpoint.afterTokens,
-          summary:{text:result.summary,chars:result.summary.length,truncated:false}});
-      }else await progress('Context already fits; no history was replaced.',{state:'unchanged'});
-    }catch(error){
-      if(controller.signal.aborted){await progress('Compaction cancelled; original working context is retained.',{state:'cancelled'}).catch(()=>undefined);return;}
-      await progress(apiFailureDescription(error),{state:'failed',reasonCode:error instanceof ApiError?error.code:'LOCAL_STORAGE_UNAVAILABLE'}).catch(()=>undefined);
-      throw new Error(apiFailureDescription(error));
-    }finally{if(controllers.get(key)===active)controllers.delete(key);notifyChanged(sessionId);}
-  });
-  queues.set(sessionId,work);
-  try{await work;}finally{if(queues.get(sessionId)===work)queues.delete(sessionId);}
-}
-export function cancelApiCompaction(sessionId:string): void {
-  const active=[...controllers.values()].find(item=>item.sessionId===sessionId);
-  if(active?.compactionOnly)active.controller.abort(new Error('User cancelled context compaction'));
-  else if(active?.manualCompaction){
-    active.manualCompaction.abort(new Error('User cancelled context compaction'));
-    if(active.activity.phase !== 'compacting')active.manualCompaction=undefined;
+  const questionId = question?.messageId;
+  if (!questionId) throw new ApiError('API_TURN_NOT_CURRENT');
+
+  const controller = new AbortController();
+  queuedCompactions.set(sessionId, controller);
+  const previous = queues.get(sessionId) ?? Promise.resolve();
+  const work = previous.catch(() => undefined).then(async () => {
+    if (controller.signal.aborted) return;
+    const workflowId = 'api-' + randomUUID();
+    const progress = apiCompactionProgress(sessionId, workflowId, true);
+    const active: ActiveApiTurn = { sessionId, turnId: null, controller, compactionOnly: true,
+      activity: { phase: 'compacting', since: Date.now() } };
+    const key = 'compact:' + sessionId;
+    controllers.set(key, active);
     notifyChanged(sessionId);
-  }
+    const current = async () => accepting && !controller.signal.aborted && !isChatBlocked(expectedConversation) &&
+      !await conversationWasSuperseded(expectedConversation) && (await getSession(sessionId))?.conversationId === expectedConversation;
+    let saved = false;
+    try {
+      if (!await current() || (await readLatestUserMessage(sessionId))?.messageId !== questionId) return;
+      await progress('Preparing Compact & Resume.', { state: 'archiving' });
+      const provider = apiProvider(chatProviderForConversation(expectedConversation));
+      if (!provider) throw new ApiError('API_PROVIDER_UNAVAILABLE');
+      if (provider.endpointId && expectedConversation.split(':')[1] !== provider.endpointId)
+        throw new ApiError('COMPATIBLE_ENDPOINT_CHANGED');
+      const source = (await listInputs()).filter(row => row.sessionId === sessionId && row.conversationId === expectedConversation &&
+        row.chatProvider === provider.id && row.model).sort((a, b) => b.createdAt - a.createdAt)[0];
+      const selection = (await getSession(sessionId))?.selectedModel;
+      const observed = selection?.conversationId === expectedConversation ? selection : undefined;
+      const selected = observed?.model ?? source?.model;
+      const detected = (await provider.models(controller.signal, selected ?? undefined)).find(row => row.id === selected) ??
+        (selected === provider.defaultModel.id ? provider.defaultModel : undefined);
+      if (!detected) throw new ApiError('MODEL_UNAVAILABLE');
+      const { limit } = providerContextPolicy(getConfig(), provider.id, detected.contextReported === false ? 0 : detected.contextLength);
+      const model = { ...detected, contextLength: limit,
+        maxCompletionTokens: detected.maxCompletionTokens ?? (provider.id === 'openai-compatible' ? 4096 : null) };
+      const thread = await loadThread(sessionId, expectedConversation);
+      if (!thread.messages.length) throw new ApiError('THREAD_STORAGE_INVALID');
+      const system = isLocalApiProvider(provider.id) ? LOCAL_SYSTEM : SYSTEM;
+      const result = await compactApiContext({
+        thread, provider, model, system, tools: [], reserveTokens: thread.toolContextTokens,
+        signal: controller.signal, current,
+        progress: async (reason, update) => {
+          active.activity = { phase: 'compacting', since: Date.now(), reason };
+          await progress(reason, update ?? { state: 'summarizing' });
+        }
+      });
+      if (!await current()) throw new ApiError('API_TURN_NOT_CURRENT');
+      if (result) {
+        await progress('Saving the reduced working context.', { state: 'saving' });
+        controller.signal.throwIfAborted();
+        const checkpoint = { ...result.checkpoint, workflowId, summary: result.summary, manual: true };
+        await saveThread({ ...thread, messages: result.messages, checkpoint, contextWindow: detected.contextReported === false ? undefined : detected.contextLength,
+          lastPromptTokens: undefined, systemContextTokens: contextTokens([{ role: 'system', content: system }]) - contextTokens([]) });
+        saved = true;
+        await progress('Summary saved. Resuming the same task.', {
+          state: 'saved', beforeTokens: checkpoint.beforeTokens, afterTokens: checkpoint.afterTokens,
+          summary: { text: result.summary, chars: result.summary.length, truncated: false }
+        });
+      } else {
+        await progress('The working context already fits. Resuming the same task.', { state: 'unchanged' });
+      }
+      const resume = await fileApiCompactionResumeInput({ sessionId, conversationId: expectedConversation,
+        questionId, workflowId, model: model.id, reasoningEffort: observed?.reasoningEffort ?? source?.reasoningEffort ?? null,
+        signal: controller.signal });
+      // Enqueue behind this work item. Awaiting the continuation here would deadlock the session.
+      if (resume) scheduleApiInput(resume);
+    } catch (error) {
+      if (controller.signal.aborted) {
+        await progress(saved ? 'Resume cancelled. The compacted context was saved.' : 'Compaction cancelled. Original context was retained.',
+          { state: 'cancelled' }).catch(() => undefined);
+      } else {
+        await progress(apiFailureDescription(error), { state: 'failed',
+          reasonCode: error instanceof ApiError ? error.code : 'LOCAL_STORAGE_UNAVAILABLE' }).catch(() => undefined);
+      }
+    } finally {
+      controllers.delete(key);
+      notifyChanged(sessionId);
+    }
+  });
+  queues.set(sessionId, work);
+  void work.catch(() => undefined).finally(() => {
+    if (queues.get(sessionId) === work) queues.delete(sessionId);
+    if (queuedCompactions.get(sessionId) === controller) queuedCompactions.delete(sessionId);
+  });
+}
+
+export function cancelApiCompaction(sessionId: string): void {
+  const reason = new Error('User cancelled context compaction');
+  queuedCompactions.get(sessionId)?.abort(reason);
+  const active = [...controllers.values()].find(item => item.sessionId === sessionId);
+  if (!active?.manualCompaction) return;
+  active.manualCompaction.abort(reason);
+  if (active.activity.phase !== 'compacting') active.manualCompaction = undefined;
+  notifyChanged(sessionId);
 }
 
 async function perform(entry: InputEntry): Promise<void> {
@@ -273,6 +322,7 @@ async function perform(entry: InputEntry): Promise<void> {
   let admitted = false, accepted = false;
   let networkAttempted = false;
   let conversationId: string | null = null;
+  let questionId: string | undefined;
   let turnId: string | null = null;
   let painting = Promise.resolve();
   let paintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -286,12 +336,14 @@ async function perform(entry: InputEntry): Promise<void> {
   try {
     const provider = entry.chatProvider && apiProvider(entry.chatProvider);
     if (!provider) throw new ApiError("API_PROVIDER_UNAVAILABLE");
+    if (provider.endpointId && provider.endpointId !== entry.compatibleEndpointId)
+      throw new ApiError('COMPATIBLE_ENDPOINT_CHANGED');
 
     if (!getConfig().sessions.record) throw new ApiError("SESSION_RECORDING_REQUIRED");
     let models: ApiModel[];
     for (let attempt = 0; ; attempt++) {
       controller.signal.throwIfAborted();
-      try { models = await provider.models(controller.signal); break; }
+      try { models = await provider.models(controller.signal, entry.model); break; }
       catch (error) {
         controller.signal.throwIfAborted();
         const delay = apiRetryDelay(error, attempt);
@@ -309,18 +361,27 @@ async function perform(entry: InputEntry): Promise<void> {
     active.activity = { phase: 'preparing', inputId: entry.id, since: preparedAt };
     notifyChanged(entry.sessionId);
     logInfo(`api timing input=${entry.id} queue_wait_ms=${Math.max(0, startedAt - entry.createdAt)} catalog_ms=${preparedAt - startedAt}`);
-    const model = models.find(item => item.id === entry.model) ??
+    const detected = models.find(item => item.id === entry.model) ??
       (entry.model === provider.defaultModel.id ? provider.defaultModel : undefined);
-    if (!model) throw new ApiError("MODEL_UNAVAILABLE");
+    if (!detected) throw new ApiError("MODEL_UNAVAILABLE");
+    const { limit } = providerContextPolicy(getConfig(), provider.id, detected.contextReported === false ? 0 : detected.contextLength);
+    const model = { ...detected, contextLength: limit,
+      maxCompletionTokens: detected.maxCompletionTokens ?? (provider.id === 'openai-compatible' ? 4096 : null) };
     const session = await getSession(entry.sessionId);
     if (!session) throw new ApiError("SESSION_UNAVAILABLE");
-    conversationId = session.conversationId ?? provider.id + ":" + randomUUID();
+    conversationId = session.conversationId ?? apiConversationId(provider, randomUUID());
+    if (provider.endpointId && conversationId.split(':')[1] !== provider.endpointId)
+      throw new ApiError('COMPATIBLE_ENDPOINT_CHANGED');
     const thread = await loadThread(entry.sessionId, conversationId); ownedThread = thread;
     const claimed = await claimOpenRouterInput(entry.id, conversationId);
     if (!claimed) return;
     admitted = true;
-    const messageId = randomUUID(); answerId = randomUUID(); modelId = model.id;
-    turnId = (provider.id === "openrouter" ? "or-" : "api-") + randomUUID(); active.turnId = turnId;
+    const receiptMessageId = randomUUID();
+    const resume = claimed.apiCompactionResume;
+    const messageId = resume?.questionId ?? receiptMessageId;
+    questionId = messageId;
+    answerId = randomUUID(); modelId = model.id;
+    turnId = (provider.id === "openrouter" ? "or-" : "api-") + (resume ? entry.id : randomUUID()); active.turnId = turnId;
     const turn: OwnedTurn = { provider: provider.id, sessionId: entry.sessionId, conversationId, inputId: entry.id,
       messageId, turnId, signal: controller.signal };
     const preview = apiWebPreview(turn.sessionId);
@@ -348,7 +409,7 @@ async function perform(entry: InputEntry): Promise<void> {
       ? LOCAL_SYSTEM + inventoryText + toolGuidance + "\n" + provider.modelInstruction(model.id)
       : SYSTEM + "\n" + TOOL_USE_GUIDANCE + inventoryText + toolGuidance + "\n" + WORKSPACE_OUTPUT_INSTRUCTIONS + "\nPresent interactive web deliverables in OneCode by default. " + ARTIFACT_IMPORT_INSTRUCTIONS +
         " Follow this workflow over older saved artifact guidance that asks you to copy a file into create. After compaction, resume from the exact source path and pending presentation ID. For a new independent project with no assigned directory, inspect the workspace and create an unused directory even when another project has the same name. Build and start the app with exec_command workdir set to that actual project folder. Keep the server as an owned background command and use its actual bound loopback URL from startup output. For an explicitly requested Vite port use --strictPort and report a collision before switching ports. Confirm the owned process is still running and verify a project-specific page marker or response from the files you just built. An HTTP 200 by itself cannot prove that your server started. For a server-backed site, use browser_tabs action=new with the verified URL and test the returned Workbench tab. If Workbench reports a port conflict, use a different port for this chat’s server. For an offline artifact, import the actual HTML file or build with artifact action=import. Do not read, transcribe, simplify, or rewrite the build to fit tool output. Describe the presentation only when confirmed.\n" + provider.modelInstruction(model.id);
-    const prompt = entry.apiWorker ? entry.deliveryText ?? entry.text : thread.messages.length
+    const prompt = entry.apiWorker || resume ? entry.deliveryText ?? entry.text : thread.messages.length
       ? await prepareSkillFollowup(entry.text, entry.text, undefined, { sessionId: entry.sessionId, chatProvider: provider.id, autoSkills: entry.autoSkills })
       : await prepareSessionPrompt(entry.text, { sessionId: entry.sessionId, chatProvider: provider.id, autoSkills: entry.autoSkills });
     const submitted = entry.steerTurnId
@@ -382,13 +443,15 @@ async function perform(entry: InputEntry): Promise<void> {
     const firstAccepted = async () => {
       if (accepted) return;
       controller.signal.throwIfAborted();
-      if (!await acknowledgeOpenRouterInput(entry.id, conversationId!, messageId))
+      if (!await acknowledgeOpenRouterInput(entry.id, conversationId!, receiptMessageId))
         throw new ApiError("INPUT_RECEIPT_REJECTED");
       await appendEvent(turn.sessionId, { kind: "turn_start", source: "app", time: Date.now(), turnId: turn.turnId });
       accepted = true;
       active.deliveryPending = false;
       await acknowledgeApiWorker(entry);
-      thread.messages = messages;
+      // The app's nudge is for this dispatch. Keep the actual user objective as the
+      // latest user message in the working history and the anchor for future handoffs.
+      thread.messages = resume ? messages.slice(0, -1) : messages;
       await saveThread(thread);
       notifyChanged(turn.sessionId);
     };
@@ -486,6 +549,8 @@ async function perform(entry: InputEntry): Promise<void> {
           {state:signal.aborted && !saving?'cancelled':'failed',reasonCode:error instanceof ApiError?error.code:undefined}).catch(()=>undefined);
         if (manual && !saving && !controller.signal.aborted &&
             (manual.signal.aborted || error instanceof ApiError && error.code !== 'API_TURN_NOT_CURRENT')) return false;
+        if (!manual && !aggressive && !saving && !signal.aborted && error instanceof ApiError &&
+            (error.code.startsWith('COMPACTION_') || error.code === 'CONTEXT_PINNED_TOO_LARGE')) return false;
         throw error;
       }finally{
         if (manual && active.manualCompaction === manual) active.manualCompaction = undefined;
@@ -493,6 +558,8 @@ async function perform(entry: InputEntry): Promise<void> {
       }
     };
     let roundId = 0;
+    let resumeReported = false;
+    let lastProactiveAttempt = 0;
     for (let round = 0; ; round += 1) {
       controller.signal.throwIfAborted();
       let preparationBeganAt = round === 0 ? preparedAt : Date.now();
@@ -504,10 +571,19 @@ async function perform(entry: InputEntry): Promise<void> {
       declarations = model.supportsTools && !inventory ? tools.declarations : [];
       thread.toolContextTokens=contextTokens([],declarations)-contextTokens([]);
       thread.systemContextTokens=contextTokens([{role:'system',content:system}])-contextTokens([]);
-      thread.contextWindow=model.contextLength;
+      thread.contextWindow = detected.contextReported === false ? undefined : detected.contextLength;
+      const { auto, threshold } = providerContextPolicy(getConfig(), provider.id, detected.contextReported === false ? 0 : detected.contextLength);
       let requestMessages = inferenceMessages();
-      if(active.manualCompaction || getConfig().compaction.auto && apiContextNeedsCompaction(model,requestMessages,declarations)){
-        await compactContext();
+      const used = auto ? contextTokens(requestMessages, declarations) : 0;
+      // A low threshold may already be below the pinned handoff or tool schemas.
+      // Wait for new work before attempting the same reduction again.
+      const lastReduction = Math.max(lastProactiveAttempt, thread.checkpoint?.afterTokens ?? 0);
+      const proactive = auto && (!resume || accepted) && (!lastReduction || used > lastReduction + 1024) &&
+        apiContextNeedsCompaction(model, requestMessages, declarations, threshold);
+      if (active.manualCompaction || proactive) {
+        if (proactive) lastProactiveAttempt = used;
+        const reduced = await compactContext();
+        if (reduced) lastProactiveAttempt = 0;
         if (accepted && await yieldToDirection()) return;
         requestMessages = inferenceMessages();
       }
@@ -526,7 +602,8 @@ async function perform(entry: InputEntry): Promise<void> {
       };
       let inference: AbortController | null = null;
       const complete = () => provider.complete({ model: model.id, sessionId: turn.conversationId,
-        messages: requestMessages, inputModalities: model.inputModalities, tools: declarations, maxCompletionTokens: output,
+        messages: requestMessages, inputModalities: model.inputModalities, tools: declarations,
+        contextLength: model.contextLength, supportedParameters: model.supportedParameters, maxCompletionTokens: output,
         signal: inference ? AbortSignal.any([controller.signal, inference.signal]) : controller.signal,
         reasoningEffort: reasoning, onAccepted: async () => {
           if (dispatchedAt) logInfo(`api timing input=${entry.id} round=${round} header_wait_ms=${Date.now() - dispatchedAt}`);
@@ -537,6 +614,13 @@ async function perform(entry: InputEntry): Promise<void> {
             await apiCompactionProgress(turn.sessionId,checkpoint.workflowId,checkpoint.manual??false,turn.turnId)(
               'Task resumed in the same chat from the saved handoff.',{state:'resumed',beforeTokens:checkpoint.beforeTokens,afterTokens:checkpoint.afterTokens,
                 ...(checkpoint.summary?{summary:{text:checkpoint.summary,chars:checkpoint.summary.length,truncated:false}}:{})});
+          }
+          if (resume && !resumeReported) {
+            resumeReported = true;
+            if (checkpoint?.workflowId !== resume.workflowId) {
+              await apiCompactionProgress(turn.sessionId, resume.workflowId, true, turn.turnId)(
+                'Task resumed in the same chat.', { state: 'resumed' });
+            }
           }
           // A direction can be queued while the initial Send receipt is being
           // committed. Recheck it before consuming the response stream.
@@ -624,7 +708,8 @@ async function perform(entry: InputEntry): Promise<void> {
             preparationBeganAt = Date.now();
             continue;
           }
-          if(getConfig().compaction.auto && error instanceof ApiError && error.code==='CONTEXT_LIMIT' && contextRecoveries++<2){
+          if (providerContextPolicy(getConfig(), provider.id, detected.contextReported === false ? 0 : detected.contextLength).auto &&
+              error instanceof ApiError && error.code === 'CONTEXT_LIMIT' && contextRecoveries++ < 2) {
             clearPaintTimer();await painting;
             if(accepted && displayed)await upsertMessageEvent(turn.sessionId,assistantRow(displayed,answerId,messageId,turn.turnId,model.id,false));
             displayed='';answerId=randomUUID();paintedAt=0;
@@ -727,7 +812,8 @@ async function perform(entry: InputEntry): Promise<void> {
         throw new ApiError('TOOL_INVENTORY_ONLY');
       }
       if (!calls.length) {
-        if(active.manualCompaction)await compactContext();
+        // A manual request received during the last inference still owns a resume.
+        // Commit this answer, then let the queue start its follow-up.
         await painting;
         await upsertMessageEvent(turn.sessionId, assistantRow(displayed || resultContent, answerId, messageId, turn.turnId, response.model || model.id, true));
         if (!entry.apiWorker) await preview.present(turn, startedAt).catch(async (error: unknown) => {
@@ -854,7 +940,7 @@ async function perform(entry: InputEntry): Promise<void> {
     if (active.manualCompaction && !active.manualCompaction.signal.aborted && !controller.signal.aborted && conversationId) {
       // The response can finish between accepting Compact and the last model boundary.
       // Requeue this still-unconsumed request behind the turn that is settling now.
-      void requestApiCompaction(entry.sessionId, conversationId).catch(() => undefined);
+      await requestApiCompaction(entry.sessionId, conversationId, accepted ? questionId : undefined).catch(() => undefined);
     }
   }
 }

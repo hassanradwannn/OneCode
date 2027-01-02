@@ -14,6 +14,9 @@ export function apiRetryDelay(error: unknown, attempt: number): number | null {
 
 /** No raw exception/provider text: it can contain a key, private URL or echoed prompt. */
 export function apiFailureDescription(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'COMPATIBLE_ENDPOINT_CHANGED')
+    return 'This chat belongs to an earlier API endpoint. Restore that API base URL or start a new chat.';
+
   const code = error instanceof ApiError ? error.code :
     ['EACCES', 'EPERM', 'EBUSY', 'ENOSPC', 'EIO'].includes(String((error as NodeJS.ErrnoException)?.code))
       ? 'LOCAL_STORAGE_UNAVAILABLE' : 'LOCAL_EXECUTION_FAILED';

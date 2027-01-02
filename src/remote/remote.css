@@ -51,3 +51,38 @@ aside{display:flex;flex-direction:column;min-height:0;overflow:hidden;gap:8px;pa
 .delivery-notice { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .dismiss-delivery-notice { flex: 0 0 auto; min-width: 36px; min-height: 36px; background: transparent; border: 0; color: var(--muted); font-size: 20px; }
 .composer .send-control { touch-action: manipulation; }
+
+.composer-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 30px;
+  min-width: 0;
+  padding-inline: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.composer-context-usage {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.composer-context button {
+  flex: none;
+  min-height: 30px;
+  padding: 4px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: inherit;
+}
+.composer-context button:not(:disabled):hover { background: var(--wash); }
+@media (max-width: 700px) {
+  .composer-context button { min-height: 34px; }
+}
+@media (max-width: 380px) {
+  .composer-context-percent { display: none; }
+}

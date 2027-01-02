@@ -11,6 +11,8 @@ import { OllamaClient } from '../ollama/client.js';
 import { cachedOllamaModel } from '../ollama/catalog.js';
 import { DEFAULT_STRATA } from '../../shared/strata.js';
 import { StrataClient } from '../strata/client.js';
+import { compatibleClient, compatibleEndpointId, readCompatibleKey, cachedCompatibleModel, loadCompatibleModels } from '../openai-compatible/catalog.js';
+import { DEFAULT_COMPATIBLE_CONTEXT_TOKENS } from '../../shared/openai-compatible.js';
 import { cachedStrataModel } from '../strata/catalog.js';
 export type { OpenRouterFreeRequests };
 
@@ -18,7 +20,8 @@ export interface ApiProvider {
   id: ChatProvider;
   defaultModel: ApiModel;
   cachedModel?(id: string): ApiModel | undefined;
-  models(signal: AbortSignal): Promise<ApiModel[]>;
+  models(signal: AbortSignal, selected?: string): Promise<ApiModel[]>;
+  endpointId?: string;
   complete(input: ApiCompleteOptions): Promise<ApiCompletion>;
   modelInstruction(model: string): string;
   freeRequests?(): OpenRouterFreeRequests | null;
@@ -118,6 +121,28 @@ export function apiProvider(provider: ChatProvider): ApiProvider | null {
         '. Use only declared tools; never claim unverified tool results or external network access.'
     };
   }
+  if (provider === 'openai-compatible') {
+    const settings = getConfig().ui.openAICompatible;
+    if (!settings) return null;
+    const endpointId = compatibleEndpointId(settings.baseUrl);
+    const client = compatibleClient(settings.baseUrl);
+    return {
+      id: provider, endpointId,
+      defaultModel: { id: '', name: '', contextLength: DEFAULT_COMPATIBLE_CONTEXT_TOKENS, contextReported: false,
+        maxCompletionTokens: null, supportsTools: false, supportedParameters: [], pricing: { prompt: '', completion: '' } },
+      cachedModel: cachedCompatibleModel,
+      models: (signal, selected) => loadCompatibleModels(settings, signal, selected),
+      complete: async input => {
+        if (getConfig().ui.openAICompatible?.baseUrl !== settings.baseUrl || !input.sessionId.startsWith(provider + ':' + endpointId + ':'))
+          throw new ApiError('COMPATIBLE_ENDPOINT_CHANGED');
+        const apiKey = await readCompatibleKey(settings.baseUrl);
+        if (getConfig().ui.openAICompatible?.baseUrl !== settings.baseUrl) throw new ApiError('COMPATIBLE_ENDPOINT_CHANGED');
+        return client.complete({ ...input, apiKey,
+          signal: AbortSignal.any([input.signal ?? new AbortController().signal, AbortSignal.timeout(10 * 60_000)]) });
+      },
+      modelInstruction: model => 'Model: ' + JSON.stringify(model) + '. Use the tools actually supplied with the request.'
+    };
+  }
   if (provider !== 'openrouter') return null;
   const client = new OpenRouterClient();
   const key = async () => {
@@ -150,6 +175,10 @@ export function apiProvider(provider: ChatProvider): ApiProvider | null {
       : 'Model identity: OneCode requested the exact OpenRouter model ID ' + requested +
         '. Report that requested ID without claiming independent proof of underlying provider routing.'
   };
+}
+
+export function apiConversationId(provider: ApiProvider, id: string): string {
+  return provider.id + ':' + (provider.endpointId ? provider.endpointId + ':' : '') + id;
 }
 
 export const apiInputOwner = (provider: ChatProvider): string => `onecode:${provider}-api`;

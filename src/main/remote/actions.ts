@@ -1,6 +1,6 @@
 import { chatScheduler } from '../chat-schedules.js';
 import { z } from 'zod';
-import { CHAT_PROVIDERS, chatProviderForConversation } from '../../shared/chat-provider.js';
+import { CHAT_PROVIDERS, chatProviderForConversation, isBrowserChatProvider } from '../../shared/chat-provider.js';
 import { REASONING_EFFORTS } from '../../shared/session.js';
 import { getSession, renameSession } from '../session/store.js';
 import { sendDesktopInput, cancelDesktopInput, sendQueuedDesktopInputNow } from '../session/start-input.js';
@@ -84,7 +84,7 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   }
   const session = body.sessionId ? await getSession(body.sessionId) : null;
   if (body.sessionId && !session?.conversationId) throw new Error('This task has no attached provider chat.');
-  if (body.action === 'selectChat') return session?.conversationId && ['openrouter', 'ollama', 'strata'].includes(chatProviderForConversation(session.conversationId))
+  if (body.action === 'selectChat') return session?.conversationId && !isBrowserChatProvider(chatProviderForConversation(session.conversationId))
     ? { ready: true, sessionId: body.sessionId, conversationId: session.conversationId }
     : ensureSelectedChatReady(body.sessionId);
   if (body.action === 'answerApproval') {
@@ -102,7 +102,8 @@ export async function remoteAction(body: z.infer<typeof remoteActionSchema>): Pr
   if (body.action === 'stop') return stopSessionTurn(body.sessionId, body.expectedTurnId);
   if (body.action === 'compact' || body.action === 'cancelCompaction') {
     if (session?.conversationId !== body.expectedConversationId) throw new Error('This chat changed. Open its latest conversation.');
-    return body.action === 'compact' ? compactSession(body.sessionId) : cancelSessionCompaction(body.sessionId);
+    return body.action === 'compact' ? compactSession(body.sessionId, body.expectedConversationId)
+      : cancelSessionCompaction(body.sessionId, body.expectedConversationId);
   }
   if (body.action === 'sendQueuedNow') {
     const input = (await listInputs()).find(row => row.id === body.inputId);

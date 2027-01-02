@@ -3,7 +3,7 @@ import { connect, getStatus, onStatusChange } from '../connection.js';
 import { startBridge } from '../bridge.js';
 import { wakeBrowserUrl, resetBrowserStartupForTests } from '../browser-startup.js';
 import { getConfig } from '../config.js';
-import { DEFAULT_CHAT_PROVIDER, chatProviderConversationUrl, chatProviderForConversation, chatProviderHomeUrl } from '../../shared/chat-provider.js';
+import { DEFAULT_CHAT_PROVIDER, chatProviderConversationUrl, chatProviderForConversation, chatProviderHomeUrl, isBrowserChatProvider } from '../../shared/chat-provider.js';
 import { enqueueInput, cancelInput, listInputs, noteInputStartupError, releaseSteeringInput, sendQueuedInputNow, type InputArgs, type InputEntry } from './input.js';
 import { getSession } from './store.js';
 import type { QueuedInputNowIntent } from '../../shared/input.js';
@@ -161,7 +161,7 @@ export async function sendDesktopInput(input: InputArgs, scheduleId?: string, im
   const selected = input.provider ?? chatProviderForConversation(existing?.conversationId,
     getConfig().ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
   const api = apiProvider(selected);
-  if ((selected === 'ollama' || selected === 'strata' || selected === 'openrouter') && !api)
+  if (!isBrowserChatProvider(selected) && !api)
     throw new Error('The selected API provider is unavailable.');
   if (api) {
     if (input.mode === 'finish' || input.delivery ||
@@ -173,13 +173,16 @@ export async function sendDesktopInput(input: InputArgs, scheduleId?: string, im
       ? (await import('../ollama/catalog.js')).getOllamaModels()
       : selected === 'strata'
         ? (await import('../strata/catalog.js')).getStrataModels()
-        : null;
+        : selected === 'openai-compatible'
+          ? (await import('../openai-compatible/catalog.js')).getCompatibleModels() : null;
     const sendModel = input.model || (existing?.conversationId
       ? existing.selectedModel?.model : localCatalog?.preferredModel) || api.defaultModel.id;
     if (selected === 'ollama' && (!getConfig().ui.ollama?.enabled || !sendModel))
       throw new Error('Enable Ollama and select a detected local model in Models & providers.');
     if (selected === 'strata' && (!getConfig().ui.strata?.enabled || !sendModel))
       throw new Error('Enable Strata and select a detected local model in Models & providers.');
+    if (selected === 'openai-compatible' && !sendModel)
+      throw new Error('Select a detected model from the OpenAI-compatible endpoint.');
     const knownModel = api.cachedModel?.(sendModel) ?? (sendModel === api.defaultModel.id ? api.defaultModel : undefined);
     if (knownModel) {
       try { assertApiAttachmentsSupported(knownModel, input); }

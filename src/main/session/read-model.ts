@@ -3,6 +3,8 @@ import { primeForOwnedConversation } from '../agents.js';
 import { sessionActivityExpiresAt } from '../bridge.js';
 import { getConfig } from '../config.js';
 import { tokenPressure } from '../../shared/session.js';
+import { chatProviderForConversation, isBrowserChatProvider } from '../../shared/chat-provider.js';
+import { providerContextPolicy } from '../../shared/provider-context.js';
 import { listInputs } from './input.js';
 import { activeSessionId } from './recorder.js';
 import { blockedChatIds } from './blocked-chats.js';
@@ -65,13 +67,12 @@ export async function readSessionList(options: { cursor?: SessionListCursor; lim
     // Explicit roots only. Renderer projects committed resume lineage from each returned summary;
     // keeping the roots here avoids copying derived trust into a second authority surface.
     trusted: trustedChatIds(),
-    pressure: sessions.map((summary) => ({
-      id: summary.id,
-      // Pressure belongs to the currently attached Gemini context. `estimatedTokens` is
-      // deliberately lifetime history and therefore never resets across Compact & Resume;
-      // using it here made a fresh B look fuller than the A it had just replaced.
-      ...tokenPressure(summary.contextTokens, config.sessions.advisoryTokens, config.sessions.limitTokens)
-    }))
+    pressure: sessions.flatMap(summary => {
+      const provider = chatProviderForConversation(summary.conversationId);
+      if (!isBrowserChatProvider(provider)) return [];
+      const { warn, limit } = providerContextPolicy(config, provider);
+      return [{ id: summary.id, ...tokenPressure(summary.contextTokens, warn, limit) }];
+    })
   };
 }
 

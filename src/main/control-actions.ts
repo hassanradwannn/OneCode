@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CHAT_PROVIDERS } from '../shared/chat-provider.js';
+import { CHAT_PROVIDERS, isBrowserChatProvider } from '../shared/chat-provider.js';
 import { serveWorkerAction } from './control-workers.js';
 import type { ControlApiCancelResult, ControlApiSendResult, ControlApiStopResult } from '../shared/control-api.js';
 import { stopSessionTurn } from './bridge.js';
@@ -242,7 +242,7 @@ async function cancel(id: string, rawBody: unknown, acp = false, clientId?: stri
       throw new RequestError(409, 'acp_session_changed');
     requireAcpEnabled();
     if (row.state === 'browser' && deliveryProof(row) === 'unconfirmed' &&
-        (owner.provider === 'ollama' || owner.provider === 'strata' || owner.provider === 'openrouter') && cancelAcpApiInput(id, owner.id))
+        !isBrowserChatProvider(owner.provider) && cancelAcpApiInput(id, owner.id))
       return { status: 202, body: { input: projectInput(row), cancelled: false, stopping: true } };
   }
 

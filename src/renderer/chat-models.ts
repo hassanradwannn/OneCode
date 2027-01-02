@@ -1,7 +1,7 @@
 import { EFFORT_NAMES, COMPOSER_EFFORTS } from '../shared/chat-models.js';
 import { ui, uiText, t } from './i18n.js';
 import type { ChatModelAffinity, ChatModelCatalog, NativeModelSurface } from '../shared/chat-models.js';
-import { chatModelDisplayLabel, currentModelChoiceLabel, currentEffortChoiceLabel, nativeReasoningControl, DEFAULT_HELPER_CHAT_MODEL, resolveChatModel, chatModelsNeedRefresh } from '../shared/chat-models.js';
+import { chatModelDisplayLabel, currentModelChoiceLabel, currentEffortChoiceLabel, nativeReasoningControl, DEFAULT_HELPER_CHAT_MODEL, resolveChatModel, chatModelsNeedRefresh, requiresDetectedApiModel } from '../shared/chat-models.js';
 import type { ChatModelOption, NativeReasoningControl } from '../shared/chat-models.js';
 import type { Config } from '../shared/types.js';
 import type { ReasoningEffort } from '../shared/session.js';
@@ -78,9 +78,8 @@ function exactModelRequested(): boolean {
   // A new chat asks for the configured default; an existing chat already has its own model.
   return !composerContext || composerContext.scope === null ? !!ordinaryDefaults.model : false;
 }
-const isLocalProvider = (provider: ChatProvider): boolean => provider === 'ollama' || provider === 'strata';
 function automaticApplies(): boolean {
-  if (isLocalProvider(activeProvider)) return false;
+  if (requiresDetectedApiModel(activeProvider)) return false;
   const keepNative = activeProvider === 'claude' && !exactModelRequested() &&
     !(document.getElementById('composerModel') as HTMLSelectElement | null)?.value;
   return composerContext?.automatic === true || implicitWorkDefault() || keepNative || (!catalog.models.length && !exactModelRequested());
@@ -133,7 +132,7 @@ function rememberComposerModel(model: string, changed = true): void {
   composerContext.edited = true;
   if (model) composerContext.automatic = false;
   composerContext.affinity = model && surface ? { provider: activeProvider, model, surface } : undefined;
-  if (isLocalProvider(activeProvider) && catalog.models.some(choice => choice.id === model)) {
+  if (requiresDetectedApiModel(activeProvider) && catalog.models.some(choice => choice.id === model)) {
     composerContext.localModel = model;
     composerContext.localEffort = changed ? '' : $<HTMLSelectElement>('composerReasoning').value;
     if (changed) void (activeProvider === 'strata' ? window.api.rememberStrataModel(model) : window.api.rememberOllamaModel(model)).catch(() => undefined);
@@ -150,7 +149,7 @@ export function chatModelName(model: string, reasoningEffort: string | undefined
 }
 
 function paintComposerContext(): void {
-  if (!composerContext && isLocalProvider(activeProvider)) {
+  if (!composerContext && requiresDetectedApiModel(activeProvider)) {
     paintPair('composerModel', 'composerReasoning', catalog.preferredModel ?? ordinaryDefaults.model,
       catalog.preferredModel ? '' : ordinaryDefaults.reasoningEffort);
     return;
@@ -162,12 +161,12 @@ function paintComposerContext(): void {
     return;
   }
   if (!composerContext || composerContext.edited) {
-    if (isLocalProvider(activeProvider) && composerContext?.localModel)
+    if (requiresDetectedApiModel(activeProvider) && composerContext?.localModel)
       paintPair('composerModel', 'composerReasoning', composerContext.localModel, composerContext.localEffort ?? '');
     return;
   }
   if (composerContext.scope === null) {
-    const preferred = isLocalProvider(activeProvider) ? catalog.preferredModel : undefined;
+    const preferred = requiresDetectedApiModel(activeProvider) ? catalog.preferredModel : undefined;
     paintPair('composerModel', 'composerReasoning', preferred ?? ordinaryDefaults.model, preferred ? '' : ordinaryDefaults.reasoningEffort);
     return;
   }
@@ -181,7 +180,7 @@ function paintComposerContext(): void {
   const match = observed && observedModel(observed.model);
   // An unknown session model must not inherit the previous chat's valid Send choice.
   paintPair('composerModel', 'composerReasoning', match?.id ?? observed?.model ?? 'not-observed',
-    observed?.reasoningEffort ?? (activeProvider === 'openrouter' || isLocalProvider(activeProvider) || match && !match.efforts.length ? '' : 'not-observed'));
+    observed?.reasoningEffort ?? (activeProvider === 'openrouter' || requiresDetectedApiModel(activeProvider) || match && !match.efforts.length ? '' : 'not-observed'));
 }
 
 /** Scope comes from the caller's session + selection generation; no browser mutation.
@@ -204,7 +203,7 @@ export function applyComposerSessionModel(scope: string | null, observation: Obs
     composerContext = { scope, observation, edited: Boolean(carried), ...(carried ? { automatic: carried.automatic,
       ...(!carried.automatic && carried.modelSurface ? { affinity: { provider: activeProvider, model: carried.model, surface: carried.modelSurface } } : {}) } : {}) };
     if (carried) {
-      if (isLocalProvider(activeProvider)) { composerContext.localModel = carried.model; composerContext.localEffort = carried.effort; }
+      if (requiresDetectedApiModel(activeProvider)) { composerContext.localModel = carried.model; composerContext.localEffort = carried.effort; }
       paintPair('composerModel', 'composerReasoning', carried.automatic ? '' : carried.model, carried.automatic ? '' : carried.effort);
     }
   } else if (observation && (!composerContext.observation || observation.observedAt >= composerContext.observation.observedAt)) {
@@ -215,7 +214,7 @@ export function applyComposerSessionModel(scope: string | null, observation: Obs
     composerContext.automatic = inputSelection.model === null || inputSelection.model === 'gemini-current';
     composerContext.affinity = !composerContext.automatic && inputSelection.model && inputSelection.modelSurface
       ? { provider: activeProvider, model: inputSelection.model, surface: inputSelection.modelSurface } : undefined;
-    if (isLocalProvider(activeProvider)) { composerContext.localModel = inputSelection.model ?? ''; composerContext.localEffort = inputSelection.reasoningEffort ?? ''; }
+    if (requiresDetectedApiModel(activeProvider)) { composerContext.localModel = inputSelection.model ?? ''; composerContext.localEffort = inputSelection.reasoningEffort ?? ''; }
     paintPair('composerModel', 'composerReasoning', composerContext.automatic ? '' : inputSelection.model ?? '',
       composerContext.automatic ? '' : inputSelection.reasoningEffort ?? '');
   }
@@ -353,10 +352,10 @@ function paintPair(modelId: string, effortId: string, modelValue?: string, effor
   // No saved sub-agent default starts workers on Gemini's current model. The select says so as
   // Automatic instead of naming a model nothing would use; a model picked there still gets its
   // preferred effort.
-  const automaticModel = !isLocalProvider(pairProvider) && (allowEmpty || modelId === 'workerModel' || modelId === 'composerModel' && pairProvider === 'claude');
+  const automaticModel = !requiresDetectedApiModel(pairProvider) && (allowEmpty || modelId === 'workerModel' || modelId === 'composerModel' && pairProvider === 'claude');
   let nextModel = modelValue ?? model.value;
   let nextEffort = effortValue ?? effort.value;
-  if (isLocalProvider(pairProvider) && !models.some(item => item.id === nextModel)) { nextModel = ''; nextEffort = ''; }
+  if (requiresDetectedApiModel(pairProvider) && !models.some(item => item.id === nextModel)) { nextModel = ''; nextEffort = ''; }
   const currentHelper = pairProvider === 'claude' && modelId === 'helperModel' && nextModel === DEFAULT_HELPER_CHAT_MODEL;
   if (currentHelper) nextEffort = '';
   if (automaticModel && nextModel === 'gemini-current') nextModel = '';
@@ -375,19 +374,19 @@ function paintPair(modelId: string, effortId: string, modelValue?: string, effor
     return;
   }
   nextModel = observed?.id ?? nextModel;
-  if (!isLocalProvider(pairProvider) && models.length && !nextModel && !automaticModel && !(modelId === 'composerModel' && composerContext?.automatic)) {
+  if (!requiresDetectedApiModel(pairProvider) && models.length && !nextModel && !automaticModel && !(modelId === 'composerModel' && composerContext?.automatic)) {
     // A preference selects only a model/effort actually observed in this catalog.
     const preferred = models.find(item => /^gpt[ -]?6$/i.test(item.label) && item.efforts.includes('high'));
     nextModel = (preferred ?? models[0]!).id;
     nextEffort = '';
   }
   const supported = models.find(item => item.id === nextModel)?.efforts;
-  const keepNativeEffort = pairProvider === 'claude' || pairProvider === 'openrouter' || isLocalProvider(pairProvider);
+  const keepNativeEffort = pairProvider === 'claude' || pairProvider === 'openrouter' || requiresDetectedApiModel(pairProvider);
   if (supported?.length && !nextEffort && !allowEmpty && !keepNativeEffort) {
     nextEffort = supported.includes('high') ? 'high' : supported[0] ?? '';
   }
   const modelChoices = distinctModelChoices(models).filter(choice => !automaticModel || choice.id !== 'gemini-current');
-  if (isLocalProvider(pairProvider)) modelChoices.unshift({ id: '', label: () => 'Select a detected local model' });
+  if (requiresDetectedApiModel(pairProvider)) modelChoices.unshift({ id: '', label: () => 'Select a detected model' });
   if (automaticModel) modelChoices.unshift({ id: '', label: emptyModelLabel });
   const effortChoices: Array<{ id: string; label: string | (() => string) }> =
     (models.find(item => item.id === nextModel)?.efforts ?? []).map(id => ({ id, label: () => {
@@ -481,7 +480,7 @@ function paintComposerChoices(): void {
     if (title) ui(title, 'textContent', () => catalog.state === 'pending' ? t("Loading models…") : t("Models unavailable"));
     if (subtitle) ui(subtitle, 'textContent', () => catalog.state === 'pending' ? t("Reading your {0} account", [t("provider")]) : t("Reload models"));
     // An exact model was asked for and no list can confirm it. Automatic is offered, never assumed.
-    if (isLocalProvider(activeProvider)) return;
+    if (requiresDetectedApiModel(activeProvider)) return;
     const use = el('button', 'btn', () => t("Use {0}’s current model", [t("provider")])) as HTMLButtonElement;
     use.type = 'button';
     use.dataset.useCurrentModel = '';
@@ -494,7 +493,7 @@ function paintComposerChoices(): void {
     modelMenu.open = false;
     if (focused) modelMenu.querySelector<HTMLElement>('summary')?.focus();
   };
-  if (!isLocalProvider(activeProvider)) {
+  if (!requiresDetectedApiModel(activeProvider)) {
     // Automatic sits first in the list, as a deliberate choice that switches nothing.
     const button = el('button', 'model-choice') as HTMLButtonElement;
     button.type = 'button'; button.dataset.keepMenu = 'true'; button.dataset.model = '';
@@ -546,13 +545,13 @@ function paintComposerChoices(): void {
     if (subtitle) ui(subtitle, 'textContent', () => t("Sent without choosing a model"));
     return;
   }
-  if (title) ui(title, 'textContent', () => (!supported.length || activeProvider === 'claude' || isLocalProvider(activeProvider)) && !effort.value
+  if (title) ui(title, 'textContent', () => (!supported.length || activeProvider === 'claude' || requiresDetectedApiModel(activeProvider)) && !effort.value
     ? currentEffortLabel() : current < 0 ? t('Previous selection unavailable') : effortLabel(effort.value));
   const selectedLabel = distinctModelChoices(choices).find(choice => choice.id === selected.value)?.label;
   if (subtitle) ui(subtitle, 'textContent', () => typeof selectedLabel === 'function' ? selectedLabel() : selectedLabel ?? t('Select model'));
   const choice = choices.find(choice => choice.id === selected.value);
   const control = nativeReasoningControl(choice, activeProvider);
-  if (isLocalProvider(activeProvider) && !choice) {
+  if (requiresDetectedApiModel(activeProvider) && !choice) {
     powers.hidden = true;
     if (title) ui(title, 'textContent', () => t('Local models'));
     return;
@@ -693,7 +692,7 @@ function paintComposerChoices(): void {
 /** Admission guard for desktop sends: a stale selection is not permission to use defaults. */
 /** What Send uses: the confirmed pair, or Automatic (see {@link automaticApplies}). */
 export function composerSendModel(): SendModel | null {
-  if (isLocalProvider(activeProvider)) return confirmedComposerModel();
+  if (requiresDetectedApiModel(activeProvider)) return confirmedComposerModel();
   if (composerContext?.automatic || implicitWorkDefault()) return { ...AUTOMATIC };
   const confirmed = confirmedComposerModel();
   if (confirmed) return confirmed;
@@ -717,7 +716,7 @@ export function confirmedComposerModel(): { model: string; reasoningEffort: Reas
   const choice = composerModels().find(choice => choice.id === model);
   const modelSurface = composerModelSurface(model), surface = modelSurface ? { modelSurface } : {};
   if (modelSurface && choice?.nativeSurface && choice.nativeSurface !== modelSurface) return null;
-  if (choice && (!choice.efforts.length || activeProvider === 'claude' || activeProvider === 'openrouter' || isLocalProvider(activeProvider)) && !reasoningEffort) return { model, reasoningEffort: null, ...surface };
+  if (choice && (!choice.efforts.length || activeProvider === 'claude' || activeProvider === 'openrouter' || requiresDetectedApiModel(activeProvider)) && !reasoningEffort) return { model, reasoningEffort: null, ...surface };
   const confirmed = choice?.efforts.find(effort => effort === reasoningEffort);
   return confirmed ? { model, reasoningEffort: confirmed, ...surface } : null;
 }
@@ -966,7 +965,7 @@ export function initChatModels(onPaint?: () => void): void {
       const provider = modelId === 'composerModel' ? activeProvider : settingsProvider;
       const choices = modelId === 'composerModel' ? catalog : catalogs[settingsProvider] ?? (settingsProvider === activeProvider ? catalog : undefined);
       const supported = choices?.models.find(item => item.id === model.value)?.efforts ?? [];
-      const nextEffort = provider === 'claude' || provider === 'openrouter' || isLocalProvider(provider) ? '' : allowEmpty
+      const nextEffort = provider === 'claude' || provider === 'openrouter' || requiresDetectedApiModel(provider) ? '' : allowEmpty
         ? supported.includes(effort.value as ReasoningEffort) ? effort.value : ''
         : model.value ? supported.includes('high') ? 'high' : supported[0] ?? '' : '';
       paintPair(modelId, effortId, model.value, nextEffort, allowEmpty);

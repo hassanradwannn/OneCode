@@ -36,6 +36,7 @@ import { authorizedPluginRefreshPublications, hasRequestedPluginRefresh, pending
 import { attachBrowserWake, wakeBrowserWork } from './browser-wake.js';
 import { tunnelRouteSettling } from './tunnel/route-settle.js';
 import { armProjectCreate, claimProjectCreate, completeProjectCreate, failProjectCreate, getProject, markProjectGone, pendingProjectCreates } from './projects.js';
+import { providerContextPolicy, type SessionContextView } from '../shared/provider-context.js';
 import { CHAT_PROVIDERS, DEFAULT_CHAT_PROVIDER, isBrowserChatProvider, chatProviderCapabilities, chatProviderConversationUrl, chatProviderForConversation, chatProviderHomeUrl, isChatProviderConversationId, type ChatProvider } from '../shared/chat-provider.js';
 import { wakeBrowserUrl } from './browser-startup.js';
 import { deferUnsettledRecoveryInput, hasPendingBrowserSteer, noteBrowserInputRouting, recordedBrowserSteer } from './session/input.js';
@@ -2527,6 +2528,7 @@ export type SessionControlsView = {
   canSendDirectly?: boolean;
   apiActivity?: ApiActivity | null;
   apiContext?: {tokens:number;limit:number} | null;
+  context?: SessionContextView;
   canSendQueuedWhenIdle?: boolean;
   finishWaiting?: boolean;
   stopPending?: boolean;
@@ -2564,14 +2566,18 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   const activeTurnId = session.browserRecoveryDismissedAt === undefined && session.activeTurnId &&
     (apiTurn !== null || stopping || runningToolProgress(id) !== null || (activityExpiry !== undefined ? activityExpiry !== null && activityExpiry > Date.now() :
       live?.activeTurnId === session.activeTurnId)) ? session.activeTurnId : null;
-  if (!isBrowserChatProvider(chatProviderForConversation(id))) {
+  const provider = chatProviderForConversation(id);
+  if (!isBrowserChatProvider(provider)) {
     const policy = await sessionInputPolicy(sessionId);
+    const apiContext = await (await import('./api/runner.js')).apiContextForSession(sessionId, id);
+    const context = providerContextPolicy(getConfig(), provider, apiContext?.limit);
     return { sessionId, conversationId: id, activeTurnId, unfinishedTurnId: session.activeTurnId ?? null,
       plan: await readSessionPlan(sessionId), userRequests, recovery: [], finishHeld: false, finishWaiting: false,
       queueAtFinish: false, canInject: false, canSendDirectly: allowManualInput && !!policy.directTurn,
       canSendQueuedWhenIdle: allowManualInput && policy.settled, stopPending: apiTurn === 'stopping',
       apiActivity: apiActivity(sessionId, session.activeTurnId ?? null), objective: '', loopAfterTurn: false,
-      apiContext: await (await import('./api/runner.js')).apiContextForSession(sessionId,id),
+      apiContext,
+      context: { auto: context.auto, limit: context.limit, threshold: context.threshold, tokens: apiContext?.tokens ?? 0 },
       proLoopDelivery: false, automation: 'off', blocked, job: null };
   }
   const finishHeld = !blocked && await sessionFinishHeld(sessionId, activeTurnId, id);
@@ -2580,7 +2586,9 @@ export async function sessionControlsFor(sessionId: string): Promise<SessionCont
   const plan = await readSessionPlan(sessionId);
   const finishWaiting = await sessionFinishWaiting(sessionId, activeTurnId, id);
   const recovery = await sessionRecoveryCountdowns(sessionId, id);
-  return { sessionId, plan, conversationId: id, activeTurnId, unfinishedTurnId: session.activeTurnId ?? null, finishHeld,
+  const { auto, limit, threshold } = contextView(provider, !blocked && automaticCompactionAllowed(session));
+  const context = { auto, limit, threshold, tokens: session.contextTokens };
+  return { sessionId, plan, context, conversationId: id, activeTurnId, unfinishedTurnId: session.activeTurnId ?? null, finishHeld,
     recovery, userRequests,
     queueAtFinish: !blocked && inputPolicy.queueAtFinish, canInject: !blocked && inputPolicy.canInject,
     canSendDirectly: allowManualInput && !!inputPolicy.directTurn,
@@ -2803,8 +2811,9 @@ async function fileCompactionTicket(sessionId: string, id: string, automatic = f
   changed();
   return { opened: continuationByToken(opened.token) ?? opened, started: !existing };
 }
-export async function compactSession(sessionId: string): Promise<SessionControlsView> {
-  const conversation=await controlledConversation(sessionId);
+export async function compactSession(sessionId: string, expectedConversation?: string): Promise<SessionControlsView> {
+  const conversation = await controlledConversation(sessionId);
+  if (expectedConversation && conversation !== expectedConversation) throw new Error('conversation_changed');
   if(!isBrowserChatProvider(chatProviderForConversation(conversation))){
     if(goalWorkerChat(conversation))throw new Error('worker_compaction_disabled');
     if(isChatBlocked(conversation))throw new Error('chat_blocked');
@@ -2831,8 +2840,9 @@ export async function resumeFromSavedSummary(sessionId: string, handoffId: strin
   changed();
   return sessionControlsFor(sessionId);
 }
-export async function cancelSessionCompaction(sessionId: string): Promise<SessionControlsView> {
-  const conversation=await controlledConversation(sessionId);
+export async function cancelSessionCompaction(sessionId: string, expectedConversation?: string): Promise<SessionControlsView> {
+  const conversation = await controlledConversation(sessionId);
+  if (expectedConversation && conversation !== expectedConversation) throw new Error('conversation_changed');
   if(!isBrowserChatProvider(chatProviderForConversation(conversation))){
     (await import('./api/runner.js')).cancelApiCompaction(sessionId);return sessionControlsFor(sessionId);
   }
@@ -4303,7 +4313,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 // own auto-compaction switch projection off even when this worker has no live
                 // recorder attachment yet, so a reload cannot briefly inherit the global
                 // auto=true setting and manufacture a worker compaction attempt.
-                context: contextView(false)
+                context: contextView(chatProviderForConversation(id), false)
               }
             : {}),
           ...approvalReply(),
@@ -4564,7 +4574,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         // different conversation, while the continuation transaction only knows how to move a
         // run's prime binding, so a worker that compacted would be stranded in B while the
         // broker still authorised A.
-        context: contextView(!workerBlocked && !superseded && automaticCompactionAllowed(summary)),
+        context: contextView(chatProviderForConversation(id), !workerBlocked && !superseded && automaticCompactionAllowed(summary)),
         // "Follow new output" applies to the Gemini page too; the page owns the scrolling.
         followOutput: getConfig().ui.followOutput !== false,
         mentionCore: getConfig().ui.mentionCore !== false,
@@ -5396,11 +5406,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
    * conversation-scoped, so nothing here can be: no objective, no block, no draft.
    */
   if (route === '/settings' && req.method === 'GET') {
+    const provider = browserSettingsProvider(url.searchParams.get('provider')) ?? DEFAULT_CHAT_PROVIDER;
     return json(
       res,
       200,
       {
-        context: contextView(),
+        context: contextView(provider),
         followOutput: getConfig().ui.followOutput !== false,
         mentionCore: getConfig().ui.mentionCore !== false,
         goal: {
@@ -5431,6 +5442,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const goal = typeof body['goal'] === 'boolean' ? (body['goal'] as boolean) : null;
     const loop = typeof body['loop'] === 'boolean' ? (body['loop'] as boolean) : null;
     const settingsConversation = conversationId(body['conversationId']);
+    const settingsProvider = browserSettingsProvider(body['provider']);
+    const exactProvider = chatProviderForConversation(settingsConversation, settingsProvider ?? DEFAULT_CHAT_PROVIDER);
+    if (settingsProvider && exactProvider !== settingsProvider)
+      return json(res, 409, { error: 'provider_changed' }, origin);
     if (typeof body['loopAfterTurn'] === 'boolean') {
       if (!settingsConversation || auto !== null || goal !== null || loop !== null) return json(res, 400, { error: 'bad_loop_delivery' }, origin);
       const session = await findSessionByConversation(settingsConversation, { requireUnique: true });
@@ -5501,7 +5516,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       driving = config.goal.enabled ? config.goal.mode : null;
       return {
         ...config,
-        compaction: auto === null ? config.compaction : { ...config.compaction, auto },
+        compaction: auto === null ? config.compaction : settingsProvider
+          ? { ...config.compaction, byProvider: { ...config.compaction.byProvider,
+            [settingsProvider]: { ...config.compaction.byProvider?.[settingsProvider], auto } } }
+          : { ...config.compaction, auto },
         goal: scoped ? config.goal : applyGoalSwitch(config.goal, which, goal ?? loop)
       };
     });
@@ -5510,7 +5528,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       : null;
     if (auto === false) {
       try {
-        await cancelAutomaticResumesNow();
+        await cancelAutomaticResumesNow(undefined, true);
       } catch (err) {
         logWarn(`bridge: Auto Off could not durably cancel its compaction ticket(s) — ${err instanceof Error ? err.message : String(err)}`);
         return json(res, 503, { error: 'auto_compaction_cancel_not_durable', retryable: true }, origin);
@@ -5558,7 +5576,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       res,
       200,
       {
-        context: contextView(),
+        context: contextView(exactProvider),
         goal: {
           // What this chat's switch now says, which is the only answer its composer can draw.
           enabled: chatSwitch ? chatSwitch.enabled : next.goal.enabled,
@@ -7519,19 +7537,13 @@ export function resumeJobFor(sessionId: string): ResumeJobView | null {
  * one the user set for automatic compaction, and it only means anything while `auto` is
  * on. The page decides which to show, but it is not allowed to invent any of them.
  */
-function contextView(autoAllowed = true): {
-  auto: boolean;
-  threshold: number;
-  warn: number;
-  limit: number;
-} {
-  const config = getConfig();
-  return {
-    auto: autoAllowed && automaticCompactionAllowed(),
-    threshold: config.compaction.autoTokens,
-    warn: config.sessions.advisoryTokens,
-    limit: config.sessions.limitTokens
-  };
+function browserSettingsProvider(value: unknown) {
+  return CHAT_PROVIDERS.find(provider => provider === value && isBrowserChatProvider(provider));
+}
+
+function contextView(provider: ChatProvider, autoAllowed = true) {
+  const context = providerContextPolicy(getConfig(), provider);
+  return { ...context, auto: autoAllowed && context.auto };
 }
 
 /**
@@ -7612,11 +7624,12 @@ export async function cancelResumeNow(sessionId: string): Promise<boolean> {
 }
 
 /** Auto Off owns only threshold-created tickets; manual Compact & Resume remains explicit. */
-async function cancelAutomaticResumesNow(sessionId?: string): Promise<number> {
+async function cancelAutomaticResumesNow(sessionId?: string, disabledOnly = false): Promise<number> {
   let cancelled = 0;
   for (const entry of pendingContinuations()) {
     if (!entry.automatic) continue;
     if (sessionId && entry.sessionId !== sessionId) continue;
+    if (disabledOnly && providerContextPolicy(getConfig(), chatProviderForConversation(entry.from)).auto) continue;
     if (await cancelResumeNow(entry.sessionId)) cancelled += 1;
     compactionWatch.delete(entry.from);
     if (repairsInFlight.get(entry.from)?.reason === 'compaction') repairsInFlight.delete(entry.from);
@@ -8534,7 +8547,7 @@ async function failedCompactionTurnCurrent(conversationId: string, sessionId: st
 }
 
 async function considerAutomaticCompaction(conversationId: string, sessionId: string, failedTurn?: string): Promise<void> {
-  if (!getConfig().compaction.auto || compactionFilings.has(conversationId)) return;
+  if (!providerContextPolicy(getConfig(), chatProviderForConversation(conversationId)).auto || compactionFilings.has(conversationId)) return;
   if (goalFencedChat(conversationId) || continuationForSession(sessionId) || stopRequestedFor(conversationId)) return;
   // Exact tool attribution already owns this grant and consumes it on final/Stop.
   // Re-read it after storage awaits, rather than carrying a stale boolean or
@@ -8557,7 +8570,7 @@ async function considerAutomaticCompaction(conversationId: string, sessionId: st
     if (!current || current.conversationId !== conversationId || current.endedAt !== null || current.browserRecoveryDismissedAt !== undefined || !autoCompactionReady(current, hasCurrentWork())) return;
     if (failedTurn && !await failedCompactionTurnCurrent(conversationId, sessionId, failedTurn)) return;
     if ((!failedTurn && !hasCurrentWork()) || continuationForSession(sessionId) || goalFencedChat(conversationId) ||
-        stopRequestedFor(conversationId) || !getConfig().compaction.auto || !automaticCompactionAllowed(current)) return;
+        stopRequestedFor(conversationId) || !automaticCompactionAllowed(current)) return;
     if (await hasPendingBrowserSteer(conversationId)) return;
     const opened = await openContinuationNow(sessionId, conversationId, true);
     rememberToken(sessionId, opened.token);

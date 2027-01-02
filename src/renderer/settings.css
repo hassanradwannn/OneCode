@@ -484,3 +484,27 @@ details.connector[open] > summary .connector-chevron { transform: rotate(90deg);
 .is-found { animation: setting-found 1600ms ease-out; }
 @keyframes setting-found { from, 35% { background-color: var(--accent-wash); box-shadow: 0 0 0 8px var(--accent-wash); } }
 @media (prefers-reduced-motion: reduce) { .is-found { animation: none; background-color: var(--accent-wash); box-shadow: 0 0 0 8px var(--accent-wash); } }
+
+.provider-context-row {
+  display: grid;
+  grid-template-columns: minmax(88px, 1fr) repeat(3, minmax(0, 1.1fr));
+  align-items: end;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.provider-context-row > b { align-self: center; }
+.provider-context-row > .field { min-width: 0; }
+.provider-context-row input, .provider-context-row select { box-sizing: border-box; min-width: 0; width: 100%; }
+@media (max-width: 600px) {
+  .provider-context-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; }
+  .provider-context-row > b { grid-column: 1 / -1; }
+}
+
+.compatible-api-url { padding-block: 12px; }
+.compatible-api-url input { width: 100%; }
+#compatibleKeyForm input { min-width: 100px; max-width: 220px; }
+@media (max-width: 670px) {
+  #compatibleKeyForm { flex-wrap: wrap; }
+  #compatibleKeyForm .setting-text { flex-basis: 100%; }
+}

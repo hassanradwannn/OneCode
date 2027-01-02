@@ -4,7 +4,7 @@ import { effectiveCapabilities, getConfig } from '../config.js';
 import { currentCoreInstructions, USER_STEP_INSTRUCTIONS } from '../mcp/instructions.js';
 import { withMcpProvider } from '../mcp/provider-context.js';
 import { geminiBindingsEnabled } from '../gemini/bindings.js';
-import { chatProviderForConversation, DEFAULT_CHAT_PROVIDER, isLocalApiProvider, type ChatProvider } from '../../shared/chat-provider.js';
+import { chatProviderForConversation, DEFAULT_CHAT_PROVIDER, isBrowserChatProvider, isLocalApiProvider, type ChatProvider } from '../../shared/chat-provider.js';
 import { getSession } from './store.js';
 import { getSessionProject, projectWorkspace, relatedFolderContext } from '../projects.js';
 import { resolvePath } from '../sandbox.js';
@@ -35,7 +35,7 @@ const promptFolder = (scope: PromptScope) => scope.sessionId ? getSessionProject
   : scope.projectId ? projectWorkspace(scope.projectId) : Promise.resolve(null);
 
 function userStepInstructions(provider: ChatProvider): string {
-  return provider === 'openrouter' || isLocalApiProvider(provider)
+  return !isBrowserChatProvider(provider)
     ? 'For a step only the person can do, use ask_user_to_run if exposed. Check their answer with user_request_status before continuing dependent work.'
     : `Current Core connector: ${JSON.stringify(configuredConnectorName('core'))}. ${USER_STEP_INSTRUCTIONS}`;
 }
@@ -91,7 +91,7 @@ function localApiOpeningInstructions(): string {
   ].join('\n\n');
 }
 /** API-only provider; no browser mention, native skill or extension prerequisite. */
-function openRouterOpeningInstructions(): string {
+function apiOpeningInstructions(): string {
   const config = getConfig();
   return [
     'OneCode API sessions execute tool calls locally. Use only the function schemas exposed in the API request.',
@@ -216,14 +216,14 @@ export async function prepareSessionPrompt(text: string, scope: PromptScope = {}
   const provider = chatProviderForConversation(session?.conversationId, scope.chatProvider ?? config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
   const chatgptSkill = provider === 'chatgpt' && config.mcp.useChatgptWebSkill === true;
   const localApi = isLocalApiProvider(provider);
-  const compact = provider === 'claude' || provider === 'openrouter' || localApi || chatgptSkill || provider === 'gemini' && (geminiBindingsEnabled() || config.mcp.useGeminiWebSkill === true);
+  const compact = provider === 'claude' || !isBrowserChatProvider(provider) || chatgptSkill || provider === 'gemini' && (geminiBindingsEnabled() || config.mcp.useGeminiWebSkill === true);
   // Gemini does not need an unselected local catalog in every opening. Explicit
   // selections still resolve through the same scoped library and revision checks.
   const library = compact ? undefined : await listSkillLibrary(scope.autoSkills !== undefined ? { ...skillScope, managedFromCatalog: true } : skillScope);
   const greeting = /^(?:hi|hello|hey|thanks|thank you)[!.?]*$/i.test(authored.trim());
   const core = [provider === 'chatgpt' ? scope.routingInstructions : null,
-    compact ? (provider === 'claude' ? claudeOpeningInstructions() : localApi ? localApiOpeningInstructions() : provider === 'openrouter' ? openRouterOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions(!scope.opening && config.mcp.useGeminiWebSkill === true, greeting)) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
-    ...(compact ? [provider === 'openrouter' || localApi ? null : FIRST_TURN_TOOLS, localApi ? null : WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record && !greeting && !localApi ? userStepInstructions(provider) : null] : []), related,
+    compact ? (provider === 'claude' ? claudeOpeningInstructions() : localApi ? localApiOpeningInstructions() : !isBrowserChatProvider(provider) ? apiOpeningInstructions() : chatgptSkill ? chatgptSkillInstructions() : geminiOpeningInstructions(!scope.opening && config.mcp.useGeminiWebSkill === true, greeting)) : await withMcpProvider(provider, () => currentCoreInstructions(library)),
+    ...(compact ? [!isBrowserChatProvider(provider) ? null : FIRST_TURN_TOOLS, localApi ? null : WORKSPACE_OUTPUT_INSTRUCTIONS, config.sessions.record && !greeting && !localApi ? userStepInstructions(provider) : null] : []), related,
     provider !== 'chatgpt' ? scope.routingInstructions : null].filter(Boolean).join('\n\n');
   const skills = await selectedSkillInstructions(authored, skillScope, library, scope.autoSkills, localApi);
   fitSessionPrompt(text, core, null, budget, [], scope.workingDirectory, compact); // Only Core/task overflow is mandatory.
@@ -250,14 +250,14 @@ export async function prepareSkillFollowup(text: string, authored: string, budge
     ].join('\n\n');
     return skills.length || localExtra ? fitSessionPrompt(text, localExtra, null, budget, skills) : text;
   }
-  const compactSkill = provider === 'chatgpt' && getConfig().mcp.useChatgptWebSkill === true || provider === 'claude' || provider === 'openrouter';
+  const compactSkill = provider === 'chatgpt' && getConfig().mcp.useChatgptWebSkill === true || provider === 'claude' || !isBrowserChatProvider(provider);
   const discovery = [
     ...(scope.routingInstructions ? [scope.routingInstructions] : []),
-    ...(provider === 'openrouter' ? [] : [TOOL_USE_GUIDANCE]),
+    ...(isBrowserChatProvider(provider) ? [TOOL_USE_GUIDANCE] : []),
     ...(related ? [related] : []),
     WORKSPACE_OUTPUT_INSTRUCTIONS,
     ...(getConfig().sessions.record ? [userStepInstructions(provider)] : []),
-    ...((provider === 'gemini' || provider === 'claude' || provider === 'openrouter') && effectiveCapabilities(getConfig()).create ? [ARTIFACT_FLOW_REMINDER] : []),
+    ...((provider === 'gemini' || provider === 'claude' || !isBrowserChatProvider(provider)) && effectiveCapabilities(getConfig()).create ? [ARTIFACT_FLOW_REMINDER] : []),
     ...(effectiveCapabilities(getConfig()).read ? compactSkill
       ? [`${provider === 'chatgpt' ? 'Use the installed onecode-chatgpt skill. ' : ''}Live references: /skills/.catalog.json and /sessions/.catalog.json; read only relevant entries.`]
       : [SKILL_DISCOVERY_INSTRUCTIONS, SESSION_HISTORY_INSTRUCTIONS] : []),

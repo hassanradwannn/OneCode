@@ -75,6 +75,17 @@ export const CHAT_PROVIDER_DEFINITIONS = {
       receipt: 'native-question' as const
     }
   },
+  'openai-compatible': {
+    transport: 'api',
+    label: 'OpenAI Compatible',
+    homeUrl: '',
+    conversationPrefix: '',
+    conversationId: /^openai-compatible:[0-9a-f]{32}:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i,
+    capabilities: {
+      maxMessageChars: 96_000, nativeProjects: false, nativePluginRefresh: false,
+      generatedImageExport: false, handoff: 'markdown-tool' as const, receipt: 'native-question' as const
+    }
+  },
   openrouter: {
     transport: 'api',
     label: 'OpenRouter',
@@ -159,7 +170,8 @@ export function chatProviderConnectionsUrl(provider: ChatProvider): string {
     claude: 'https://claude.ai/customize/connectors',
     openrouter: 'https://openrouter.ai/settings/keys',
     ollama: '',
-    strata: ''
+    strata: '',
+    'openai-compatible': ''
   }[provider];
 }
 

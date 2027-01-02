@@ -2,7 +2,7 @@ import { isNewer, type AppState, type ChatBrowser } from '../shared/types.js';
 import { $, toast } from './dom.js';
 import { onLanguageChange, t, ui } from './i18n.js';
 import { extensionPicture, quoted, renderExtensionPicture } from './extension-pictures.js';
-import { chatProviderLabel, chatProviderHomeUrl, DEFAULT_CHAT_PROVIDER, type ChatProvider } from '../shared/chat-provider.js';
+import { chatProviderLabel, chatProviderHomeUrl, isBrowserChatProvider, DEFAULT_CHAT_PROVIDER, type ChatProvider } from '../shared/chat-provider.js';
 import { selectedBrowserConnected } from '../shared/browser-readiness.js';
 
 type ExternalBrowser = Exclude<ChatBrowser, 'cos'>;
@@ -120,7 +120,7 @@ export function initBrowserSetup(actions: {
     const browser = state.config.ui.chatBrowser ?? 'chrome';
     const provider = state.config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
     const providerName = chatProviderLabel(provider);
-    const apiOnly = provider === 'openrouter' || provider === 'ollama' || provider === 'strata';
+    const apiOnly = !isBrowserChatProvider(provider);
     $('openRouterSetup').hidden = provider !== 'openrouter';
     $('ollamaSetup').hidden = provider !== 'ollama';
     $('strataSetup').hidden = provider !== 'strata';
@@ -131,6 +131,7 @@ export function initBrowserSetup(actions: {
       $('browserLocationStage').hidden = true;
       if (provider === 'ollama') return { ready: state.config.ui.ollama?.enabled === true, choosingLocation: false };
       if (provider === 'strata') return { ready: state.config.ui.strata?.enabled === true, choosingLocation: false };
+      if (provider === 'openai-compatible') return { ready: !!state.config.ui.openAICompatible, choosingLocation: false };
       const secure = state.secureStorage?.available ?? true;
       const key = $<HTMLInputElement>('openRouterSetupKey');
       key.disabled = !secure || savingKey;

@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { MCP_CHAT_PROVIDERS, type ChatProvider, type McpChatProvider } from '../../shared/chat-provider.js';
+import { MCP_CHAT_PROVIDERS, isBrowserChatProvider, type ChatProvider, type McpChatProvider } from '../../shared/chat-provider.js';
 import { startMcpServer, type McpEndpoint } from './server.js';
 import { SURFACE_IDS, type SurfaceId } from './surfaces.js';
 import type { ToolContext } from './kernel.js';
@@ -96,7 +96,7 @@ export async function startProviderMcpServers(
     gateway.once('error', reject); gateway.listen(0, '127.0.0.1', () => { gateway.off('error', reject); resolve(); });
   }); } catch (error) { await Promise.allSettled(started.map(endpoint => endpoint.stop())); throw error; }
   const port = (gateway.address() as AddressInfo).port;
-  const selectedConnector = (): McpChatProvider => { const provider = selected(); return provider === 'ollama' || provider === 'strata' ? 'gemini' : provider; };
+  const selectedConnector = (): McpChatProvider => { const provider = selected(); return provider === 'openrouter' || isBrowserChatProvider(provider) ? provider : 'gemini'; };
   const urls = (provider: McpChatProvider) => Object.fromEntries(SURFACE_IDS.map(id =>
     [id, `http://127.0.0.1:${port}${new URL(providers[provider].urls[id]).pathname}`])) as Record<SurfaceId, string>;
   let stopped: Promise<void> | null = null;

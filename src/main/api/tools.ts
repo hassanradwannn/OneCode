@@ -24,11 +24,13 @@ export async function currentApiTurn(turn: OwnedTurn): Promise<boolean> {
   if (!session || session.conversationId !== turn.conversationId || session.activeTurnId !== turn.turnId) return false;
   const input = (await listInputs()).find(row => row.id === turn.inputId);
   if (!input || input.sessionId !== turn.sessionId || input.conversationId !== turn.conversationId ||
-      input.messageId !== turn.messageId || input.owner !== apiInputOwner(turn.provider ?? 'openrouter') ||
+      input.owner !== apiInputOwner(turn.provider ?? 'openrouter') ||
       input.state !== "sent" || input.deliveredAt === undefined || input.cancelledByUser) return false;
   if (input.apiWorker && !await (await import('./workers.js')).apiWorkerInputCurrent(input)) return false;
   const latest = await readLatestUserMessage(turn.sessionId);
-  return !turn.signal.aborted && latest?.messageId === turn.messageId && latest.inputId === turn.inputId;
+  if (turn.signal.aborted || latest?.messageId !== turn.messageId) return false;
+  if (input.purpose === 'api-compaction-resume') return input.apiCompactionResume?.questionId === turn.messageId;
+  return input.messageId === turn.messageId && latest.inputId === turn.inputId;
 }
 
 function compactText(value: unknown, limit: number): string | undefined {

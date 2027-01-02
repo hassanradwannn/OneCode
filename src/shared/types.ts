@@ -1,3 +1,4 @@
+import { isBrowserChatProvider } from './chat-provider.js';
 import { displayReleaseVersion } from './release-version.js';
 import type { ReasoningEffort, RecordingStorageLimitGiB } from './session.js';
 import type { PluginRefreshStatus } from './plugin-refresh.js';
@@ -142,6 +143,7 @@ export interface UiPrefs {
   chatProvider?: import('./chat-provider.js').ChatProvider;
   ollama?: import('./ollama.js').OllamaSettings;
   strata?: import('./strata.js').StrataSettings;
+  openAICompatible?: import('./openai-compatible.js').OpenAICompatibleSettings;
   /** Recover an unfinished silent executor turn only while Goal and Loop are both off. */
   autoContinue?: boolean;
   /** Preferred account-observed model for a fresh ordinary chat; omitted keeps the catalog fallback. */
@@ -240,14 +242,9 @@ export interface SessionSettings {
   storageLimitGiB?: RecordingStorageLimitGiB;
 }
 
-/**
- * Automatic Compact & Resume.
- *
- * The whole of it: whether it fires, and at what size. There is no provider to choose and
- * no model to configure, because there is one way a session is compacted — the chat writes
- * its own brief and the app moves the session to a fresh chat carrying it.
- */
+/** Shared defaults and optional provider overrides for Compact & Resume. */
 export interface CompactionSettings {
+  byProvider?: Partial<Record<import('./chat-provider.js').ChatProvider, import('./provider-context.js').ProviderCompactionSettings>>;
   /**
    * Compact without being asked, once a conversation grows past `autoTokens`.
    *
@@ -911,7 +908,7 @@ export function browserExtensionRequired(_config: Pick<Config, 'sessions' | 'mul
 
 /** Only UI readiness and provider-specific notices depend on the selected default. */
 export function selectedProviderNeedsBrowser(config: Pick<Config, 'ui'>): boolean {
-  return config.ui?.chatProvider !== 'openrouter' && config.ui?.chatProvider !== 'ollama' && config.ui?.chatProvider !== 'strata';
+  return config.ui?.chatProvider === undefined || isBrowserChatProvider(config.ui.chatProvider);
 }
 
 export interface AppState {
@@ -943,6 +940,7 @@ export interface AppState {
   hasGoalKey: boolean;
   /** True when a custom-provider key is stored. Only meaningful beside a custom endpoint, which may also run keyless. */
   hasCustomProviderKey: boolean;
+  hasOpenAICompatibleKey?: boolean;
   /** Resolved path of the tunnel binary we would run, or null if we cannot find one. */
   resolvedBinary: string | null;
   /** Version of the tunnel-client copy shipped inside the app, for diagnostics. */

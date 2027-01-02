@@ -8,8 +8,11 @@ export type ApiModel = {
   id: string;
   name: string;
   contextLength: number;
+  /** False when the endpoint omitted a context window. */
+  contextReported?: false;
   maxCompletionTokens: number | null;
   supportsTools: boolean;
+  toolsUnreported?: true;
   inputModalities?: ApiInputModality[];
   supportedParameters: string[];
   reasoningMandatory?: boolean;
@@ -43,6 +46,9 @@ export type ApiCompletion = {
   usage: { promptTokens: number; completionTokens: number; totalTokens: number } | null;
 };
 export type ApiCompleteOptions = {
+  /** Budgeted window for the selected model, also used by transports that can set it per request. */
+  contextLength?: number;
+  supportedParameters?: string[];
   model: string;
   sessionId: string;
   messages: ApiMessage[];

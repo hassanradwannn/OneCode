@@ -26,18 +26,21 @@ export function nativeReasoningControl(model: ChatModelOption | undefined, provi
 }
 export type ChatModelDiscoveryRequest = { nonce: string; expiresAt: number; allowOpen: boolean;
   provider: import('./chat-provider.js').ChatProvider; model?: string };
+export function requiresDetectedApiModel(provider?: import('./chat-provider.js').ChatProvider): boolean {
+  return provider === 'ollama' || provider === 'strata' || provider === 'openai-compatible';
+}
 /** Empty intent keeps native settings; it must not invent a provider's Automatic mode. */
 export function currentModelChoiceLabel(provider?: import('./chat-provider.js').ChatProvider): string {
-  if (provider === 'ollama' || provider === 'strata') return 'Select a local model';
+  if (requiresDetectedApiModel(provider)) return 'Select a detected model';
   return provider === 'claude' ? 'Current model' : 'Automatic';
 }
 export function currentEffortChoiceLabel(provider?: import('./chat-provider.js').ChatProvider): string {
-  if (provider === 'ollama' || provider === 'strata') return 'Model default';
+  if (requiresDetectedApiModel(provider)) return 'Model default';
   return provider === 'claude' ? 'Current effort' : provider === 'openrouter' ? 'Provider default' : 'Automatic';
 }
 /** Native label identifiers are opaque; syntax alone never proves account availability. */
 export function isNativeModelId(value: unknown, provider?: import('./chat-provider.js').ChatProvider): value is string {
-  if (provider === 'openrouter' || provider === 'ollama' || provider === 'strata') return typeof value === 'string' && value.length > 0 && value.length <= 200 &&
+  if (provider === 'openrouter' || requiresDetectedApiModel(provider)) return typeof value === 'string' && value.length > 0 && value.length <= 200 &&
     value.trim() === value && /^[A-Za-z0-9._:\/-]+$/.test(value);
   return typeof value === 'string' && value.length > 0 && value.length <= 80 && value.trim() === value &&
     (provider === 'claude' ? !/[\u0000-\u001f\u007f]/.test(value) : /^[A-Za-z0-9._-]+$/.test(value));

@@ -197,6 +197,9 @@ export interface ControlApiRecovery {
 }
 
 export interface ControlApiLive {
+  context?: import('./provider-context.js').SessionContextView;
+  compactionBusy?: boolean;
+  canCancelCompaction?: boolean;
   /** The turn Gemini is running now, if the app judges it still running. */
   activeTurnId: string | null;
   /** Durable unfinished turn, retained even when the short-lived activity projection expires. */

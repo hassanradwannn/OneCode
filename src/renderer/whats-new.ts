@@ -16,6 +16,14 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.0.4': {
+    lead: () => 'Set context limits per provider and continue API tasks after compaction.',
+    highlights: [
+      { icon: 'i-retry', title: () => 'Compact and resume', text: () => 'Set each provider’s context limit and compaction threshold in History & storage. API chats resume the saved task.' },
+      { icon: 'i-chat', title: () => 'Context in Remote', text: () => 'Check estimated tokens and start Compact & Resume above Send.' },
+      { icon: 'i-plug', title: () => 'OpenAI-compatible APIs', text: () => 'Connect an API base URL and optional key in Models & providers. OneCode discovers models and reads the capabilities they report.' }
+    ]
+  },
   '2.0.3': {
     lead: () => 'Resume Gemini chats after a reported per-turn tool limit.',
     highlights: [

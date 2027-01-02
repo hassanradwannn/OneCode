@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [2.0.4] — 2027-01-02
+
+Configure context and automatic compaction per provider, resume API tasks after compaction, and check tokens and compact from Remote. Connect OpenAI-compatible chat endpoints with model discovery. See [2.0.4 notes](docs/release-notes/v2.0.4.md).
+
 ## [2.0.3] — 2027-01-01
 
 Recognize more of Gemini’s per-turn tool limit reports and queue one continuation from the last recorded tool results. See [2.0.3 notes](docs/release-notes/v2.0.3.md).

@@ -1268,6 +1268,26 @@
                 <div id="strataModelDetails" class="setting" style="display:block" hidden></div>
               </div>
             </details>
+            <details class="settings-advanced" id="compatibleApiOptions">
+              <summary>OpenAI-compatible API</summary>
+              <div class="settings-surface pane">
+                <div class="field compatible-api-url">
+                  <label for="compatibleApiUrl">API base URL</label>
+                  <input id="compatibleApiUrl" type="url" placeholder="https://api.example.com/v1" maxlength="2048" spellcheck="false" />
+                </div>
+                <label class="setting"><span class="setting-text"><b>Allow tool calls if support is unknown</b>
+                  <em>Use this when your endpoint supports tools but leaves them out of model discovery.</em></span>
+                  <input id="compatibleToolsWhenUnknown" type="checkbox" /></label>
+                <form id="compatibleKeyForm" class="setting" autocomplete="off">
+                  <label class="setting-text" for="compatibleApiKey"><b>API key</b><em>Optional for endpoints that accept unauthenticated requests. OneCode stores it for this URL.</em></label>
+                  <input id="compatibleApiKey" type="password" autocomplete="off" maxlength="512" />
+                  <button class="btn" id="compatibleSaveKey" type="submit">Save key</button>
+                  <button class="btn" id="compatibleRemoveKey" type="button">Remove</button>
+                </form>
+                <div class="setting"><span class="setting-text"><b>Detected models</b><em id="compatibleApiStatus" role="status">Enter an API base URL to detect models.</em></span>
+                  <button id="compatibleRefresh" type="button" class="btn">Detect models</button></div>
+              </div>
+            </details>
             <details class="settings-advanced" id="automationApiOptions">
               <summary>API for automation</summary>
               <div class="settings-surface pane">
@@ -1378,7 +1398,7 @@
             <div class="settings-surface pane">
               <div class="setting">
               <span class="setting-text">
-              <b id="autoCompactTitle">Compact long chats automatically</b>
+              <b id="autoCompactTitle">Default automatic compaction</b>
               <em id="autoCompactHint"></em>
               </span>
               <input id="autoCompactTokens" aria-labelledby="autoCompactTitle" class="num" type="number" min="10000" max="4000000" step="10000" />
@@ -1397,6 +1417,13 @@
               </select>
               </div>
               <label class="setting"><span class="setting-text"><b>Include tool results in Compact &amp; Resume</b><em>Keep tool calls and results in the handoff.</em></span><input id="goalIncludeToolCalls" type="checkbox" /></label>
+            </div>
+            <header class="settings-section-head automation-section-head">
+              <div><h2 class="settings-section-title">Context by provider</h2></div>
+            </header>
+            <div class="settings-surface pane">
+              <p class="hint">Blank fields use the default. Browser windows are estimates. API windows are capped by the selected model.</p>
+              <div id="providerContextSettings"></div>
             </div>
             <details class="settings-advanced">
               <summary>Handoff prompt</summary>

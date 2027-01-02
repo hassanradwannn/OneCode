@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { EFFORT_NAMES, COMPOSER_EFFORTS, resolveChatModel, currentModelChoiceLabel, currentEffortChoiceLabel, nativeReasoningControl, chatModelsNeedRefresh, type ChatModelCatalog, type ChatModelOption, type NativeReasoningControl } from '../shared/chat-models.js';
+import { EFFORT_NAMES, COMPOSER_EFFORTS, resolveChatModel, currentModelChoiceLabel, currentEffortChoiceLabel, nativeReasoningControl, chatModelsNeedRefresh, requiresDetectedApiModel, type ChatModelCatalog, type ChatModelOption, type NativeReasoningControl } from '../shared/chat-models.js';
 import type { ChatProvider } from '../shared/chat-provider.js';
 import type { ReasoningEffort } from '../shared/session.js';
 
@@ -63,7 +63,7 @@ export function ModelMenu({ models, catalog, model, effort, disabled, provider, 
     <div className="model-popover" role="group" aria-label="Model choices">
       <header className="power-header"><Icon name="bolt" /><strong>{control?.label ?? 'Model'}</strong><button type="button" title="Refresh models" aria-label="Refresh models" disabled={disabled} onClick={refresh}><Icon name="refresh" /></button></header>
       <button type="button" className="power-model" aria-expanded={showModels} onClick={() => setShowModels(value => !value)}>{selected?.label ?? 'Choose model'}<Icon name="chevron" /></button>
-      {showModels ? <div className="model-choices">{provider !== 'ollama' && provider !== 'strata' && <button type="button" data-model="" aria-pressed={!model} disabled={disabled} onClick={() => { choose('', ''); if (root.current) root.current.open = false; }}>{currentModelChoiceLabel(provider)}</button>}
+      {showModels ? <div className="model-choices">{!requiresDetectedApiModel(provider) && <button type="button" data-model="" aria-pressed={!model} disabled={disabled} onClick={() => { choose('', ''); if (root.current) root.current.open = false; }}>{currentModelChoiceLabel(provider)}</button>}
         {models.filter(row => !row.id.endsWith('-current')).map((row, index, available) => <div key={row.id}>
           {row.group && row.group !== available[index - 1]?.group && <div className="model-choice-group">{row.group}</div>}
           <button type="button" data-model={row.id} disabled={disabled} aria-pressed={!unverified && row.id === selected?.id} onClick={() => { choose(row.id, ''); setShowModels(false); if (provider === 'claude' && (row.effortsObserved === false || !row.reasoningControl && row.efforts.length > 0)) requestEfforts?.(row.id); else if (!nativeReasoningControl(row, provider) && root.current) root.current.open = false; }}><span className="model-choice-caption">{row.label}{row.description && <small>{row.description}</small>}</span>{!unverified && row.id === selected?.id && <span>✓</span>}</button>
@@ -81,7 +81,7 @@ export function ModelMenu({ models, catalog, model, effort, disabled, provider, 
         {effortUnavailable ? <p className="hint">This model no longer offers the saved effort. Choose an available level or Provider default.</p>
           : selected?.effortHints?.[effort as ReasoningEffort] && <p className="hint model-effort-hint">{selected.effortHints[effort as ReasoningEffort]}</p>}
         <button type="button" className="effort-default" data-effort="" aria-pressed={!effort} disabled={disabled}
-          onClick={() => choose(selected!.id, '')}>{provider === 'claude' || provider === 'openrouter' || provider === 'ollama' || provider === 'strata' ? currentEffortChoiceLabel(provider) : 'Automatic effort'}</button>
+          onClick={() => choose(selected!.id, '')}>{provider === 'claude' || provider === 'openrouter' || requiresDetectedApiModel(provider) ? currentEffortChoiceLabel(provider) : 'Automatic effort'}</button>
       </div>}
     </div>
   </details>;

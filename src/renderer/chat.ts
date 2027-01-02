@@ -51,7 +51,8 @@ import { nativeMessageMarkup, openImagePreview, stageNativeMessageContent, type 
 import { captureRenderedMath, drawMath, mathExtensions, separateDisplayMath, type MathSlots } from './math.js';
 import { DEFAULT_HELPER_CHAT_MODEL, isAstraModel } from '../shared/chat-models.js';
 import { supportsFinishAutomation } from '../shared/finish.js';
-import { DEFAULT_CHAT_PROVIDER, isBrowserChatProvider, chatProviderConversationUrl, chatProviderForConversation, providerTrustValidationEnabled, type ChatProvider } from '../shared/chat-provider.js';
+import { MIN_PROVIDER_CONTEXT_TOKENS, MAX_PROVIDER_CONTEXT_TOKENS, type ProviderCompactionSettings } from '../shared/provider-context.js';
+import { CHAT_PROVIDERS, DEFAULT_CHAT_PROVIDER, isBrowserChatProvider, chatProviderLabel, chatProviderConversationUrl, chatProviderForConversation, providerTrustValidationEnabled, type ChatProvider } from '../shared/chat-provider.js';
 import { populateProviderPicker } from './provider-settings.js';
 import { answerAnchors } from '../shared/markdown-export.js';
 import { isWorkspaceArchive, workspaceDeliverableHref, workspaceDeliverableLinks, workspaceLinkPath, workspaceReadDocumentPaths } from '../shared/workspace-link.js';
@@ -2346,7 +2347,7 @@ async function refreshSessionControls(): Promise<void> {
   menu.hidden = !controls;
   $('compactSession').hidden = !controls;
   const compactLabel=$('compactSession').querySelector('span');
-  if(compactLabel) ui(compactLabel,'textContent',()=>isBrowserChatProvider(selectedChatProvider())?t('Compact & resume'):t('Compact context'));
+  if (compactLabel) ui(compactLabel, 'textContent', () => t('Compact & resume'));
   if (!controls) { $('cancelCompaction').hidden = true; return; }
   const objective = $<HTMLTextAreaElement>('sessionObjective');
   if (objective.dataset.sessionId !== id || !objective.dataset.edited) {
@@ -6005,6 +6006,7 @@ export function chatSettingsPatch(current: Config, provider: ChatProvider = curr
     compaction: {
       auto: $<HTMLInputElement>('autoCompact').checked,
       autoTokens: threshold,
+      byProvider: readProviderContextSettings(),
       handoffPrompt: $<HTMLTextAreaElement>('handoffPrompt').value.trim() || DEFAULT_HANDOFF_PROMPT,
       handoffLength: (HANDOFF_LENGTHS as readonly string[]).includes($<HTMLSelectElement>('handoffLength').value)
         ? $<HTMLSelectElement>('handoffLength').value as HandoffLength
@@ -6407,10 +6409,70 @@ function wireGoal(save: () => Promise<void>): void {
  * One clause under the row, not a paragraph: what the switch will do, and the fact that
  * the number it fires on is this app's own estimate rather than Gemini's accounting.
  */
+const PROVIDER_CONTEXT_FIELDS = ['contextTokens', 'auto', 'autoTokens'] as const;
+
+function providerContextInputId(provider: ChatProvider, field: keyof ProviderCompactionSettings): string {
+  return provider + '-context-' + field;
+}
+
+function initProviderContextSettings(): void {
+  const root = $('providerContextSettings');
+  for (const provider of CHAT_PROVIDERS) {
+    const row = document.createElement('div');
+    row.className = 'provider-context-row';
+    const name = document.createElement('b');
+    name.textContent = chatProviderLabel(provider);
+    row.append(name);
+    for (const field of PROVIDER_CONTEXT_FIELDS) {
+      const label = document.createElement('label');
+      label.className = 'field';
+      const title = field === 'auto' ? 'Auto-compaction' : field === 'contextTokens' ? 'Context limit' : 'Compact at';
+      const caption = document.createElement('span');
+      ui(caption, 'textContent', () => t(title));
+      const control = field === 'auto' ? document.createElement('select') : document.createElement('input');
+      if (control instanceof HTMLSelectElement) {
+        for (const [value, text] of [['', 'Default'], ['true', 'On'], ['false', 'Off']] as const) {
+          const option = new Option(t(text), value);
+          control.add(option);
+        }
+      } else {
+        control.type = 'number';
+        control.min = String(MIN_PROVIDER_CONTEXT_TOKENS);
+        control.max = String(MAX_PROVIDER_CONTEXT_TOKENS);
+        control.placeholder = 'Default';
+      }
+      control.id = providerContextInputId(provider, field);
+      ui(control, 'aria-label', () => chatProviderLabel(provider) + ' · ' + t(title));
+      label.append(caption, control);
+      row.append(label);
+    }
+    root.append(row);
+  }
+}
+
+function readProviderContextSettings(): Config['compaction']['byProvider'] {
+  const byProvider: NonNullable<Config['compaction']['byProvider']> = {};
+  for (const provider of CHAT_PROVIDERS) {
+    const settings: ProviderCompactionSettings = {};
+    for (const field of PROVIDER_CONTEXT_FIELDS) {
+      const value = $<HTMLSelectElement | HTMLInputElement>(providerContextInputId(provider, field)).value;
+      if (!value) continue;
+      if (field === 'auto') settings.auto = value === 'true';
+      else {
+        const tokens = Number(value);
+        if (Number.isFinite(tokens)) settings[field] =
+          Math.min(MAX_PROVIDER_CONTEXT_TOKENS, Math.max(MIN_PROVIDER_CONTEXT_TOKENS, Math.round(tokens)));
+      }
+    }
+    if (Object.keys(settings).length) byProvider[provider] = settings;
+  }
+  return byProvider;
+}
+
 function applyAutoCompactHint(config: Config): void {
   ui($('autoCompactHint'), 'textContent', () => config.compaction.auto
-    ? t("Interrupts an active answer at this many tokens, writes a handoff, and opens a fresh chat.")
-    : providerText("Off — only the Compact & resume button in the Gemini tab compacts."));
+    ? t('Browser chats use this threshold. API chats use the selected model window.')
+    : t('Use Compact & resume at any time or enable automatic compaction for a provider.'));
 }
 
 /**
@@ -6431,6 +6493,7 @@ const CHAT_INPUTS = [
   'helperModel', 'helperReasoning',
   'autoCompact',
   'autoCompactTokens',
+  ...CHAT_PROVIDERS.flatMap(provider => PROVIDER_CONTEXT_FIELDS.map(field => providerContextInputId(provider, field))),
   'maWorkers', 'globalMaWorkers',
   'allowUnattributedCalls',
   'strictChatAllowlist',
@@ -6513,6 +6576,14 @@ export function chatApply(state: AppState, previous?: Config): void {
     String(config.sessions.storageLimitGiB ?? DEFAULT_RECORDING_STORAGE_GIB),
     previous === undefined ? undefined : String(previous.sessions.storageLimitGiB ?? DEFAULT_RECORDING_STORAGE_GIB)
   );
+  for (const provider of CHAT_PROVIDERS) {
+    for (const field of PROVIDER_CONTEXT_FIELDS) {
+      const value = config.compaction.byProvider?.[provider]?.[field];
+      const prior = previous?.compaction.byProvider?.[provider]?.[field];
+      applyChatValue($<HTMLInputElement | HTMLSelectElement>(providerContextInputId(provider, field)),
+        String(value ?? ''), previous ? String(prior ?? '') : undefined);
+    }
+  }
   applyAutoCompactHint(config);
   $<HTMLInputElement>('autoCompactTokens').disabled = !config.compaction.auto;
 
@@ -8096,6 +8167,7 @@ export function initChat(next: Deps): void {
     );
   });
 
+  initProviderContextSettings();
   for (const id of CHAT_INPUTS) {
     $(id).addEventListener('change', () => void deps.save());
   }

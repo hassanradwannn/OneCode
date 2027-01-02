@@ -8,6 +8,7 @@ export type { ApiModel as OpenRouterModel, ApiTool as OpenRouterTool, ApiToolCal
 export type CompleteOptions = ApiCompleteOptions & { apiKey: string };
 import { apiTransportError } from '../api/recovery.js';
 import { OPENROUTER_ATTRIBUTION_HEADERS } from './attribution.js';
+import { DEFAULT_COMPATIBLE_CONTEXT_TOKENS } from '../../shared/openai-compatible.js';
 import { API_INPUT_MODALITIES } from '../../shared/chat-models.js';
 import type { OpenRouterFreeRequests } from '../../shared/usage.js';
 export type { OpenRouterFreeRequests };
@@ -40,9 +41,9 @@ const str = (value: unknown): string => typeof value === "string" ? value : "";
 const count = (value: unknown): number | null =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 10_000_000 ? value : null;
 
-function authHeaders(apiKey: string): HeadersInit {
-  if (!apiKey || apiKey.length > 512 || /[\r\n]/.test(apiKey)) throw new OpenRouterApiError("INVALID_KEY");
-  return { ...OPENROUTER_ATTRIBUTION_HEADERS, Authorization: "Bearer " + apiKey,
+function authHeaders(apiKey: string, compatible = false): HeadersInit {
+  if (!apiKey && !compatible || apiKey.length > 512 || /[\r\n]/.test(apiKey)) throw new OpenRouterApiError("INVALID_KEY");
+  return { ...(!compatible ? OPENROUTER_ATTRIBUTION_HEADERS : {}), ...(apiKey ? { Authorization: "Bearer " + apiKey } : {}),
     "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
 }
 
@@ -202,13 +203,13 @@ async function streamCompletion(response: Response, onText?: (increment: string)
 
 export class OpenRouterClient {
   constructor(private readonly transport: typeof fetch = fetch, private readonly baseUrl = OPENROUTER_API,
-    private readonly headerTimeoutMs: number = DEFAULT_HEADER_TIMEOUT_MS) {
+    private readonly headerTimeoutMs: number = DEFAULT_HEADER_TIMEOUT_MS, private readonly compatible = false) {
     if (!Number.isFinite(headerTimeoutMs) || headerTimeoutMs <= 0)
       throw new Error('Invalid header timeout');
   }
 
   async models(apiKey: string, signal?: AbortSignal): Promise<OpenRouterModel[]> {
-    const response = await this.transport(this.baseUrl + "/models", { headers: authHeaders(apiKey), signal }).catch(error => {
+    const response = await this.transport(this.baseUrl + "/models", { headers: authHeaders(apiKey, this.compatible), signal, ...(this.compatible ? { redirect: 'error' } : {}) }).catch(error => {
       if (signal?.aborted && signal.reason?.name !== 'TimeoutError') throw error;
       throw apiTransportError(error);
     });
@@ -220,32 +221,68 @@ export class OpenRouterClient {
     const raw = await boundedText(response);
     try { value = JSON.parse(raw); } catch { throw new OpenRouterApiError("INVALID_CATALOG"); }
     if (!isObject(value) || !Array.isArray(value.data)) throw new OpenRouterApiError("INVALID_CATALOG");
-    return value.data.flatMap((entry: unknown): OpenRouterModel[] => {
-      if (!isObject(entry)) return [];
-      const id = str(entry.id), name = str(entry.name) || id;
-      const top = isObject(entry.top_provider) ? entry.top_provider : {};
-      const contextLength = positive(top.context_length) ?? positive(entry.context_length);
-      if (!id || id.length > 200 || !/^[A-Za-z0-9._:\/-]+$/.test(id) || !contextLength) return [];
-      const supportedParameters = Array.isArray(entry.supported_parameters) ?
-        entry.supported_parameters.filter((item: unknown): item is string => typeof item === "string") : [];
-      const pricing = isObject(entry.pricing) ? entry.pricing : {};
-      const reasoning = isObject(entry.reasoning) ? entry.reasoning : null;
-      const efforts = reasoning?.supported_efforts;
-      const reasoningEfforts = reasoning ? API_REASONING_EFFORTS.filter(effort =>
-        (effort !== 'none' || reasoning.mandatory !== true) &&
-        (efforts === null || Array.isArray(efforts) && efforts.includes(effort))) : undefined;
-      const architecture = isObject(entry.architecture) ? entry.architecture : {};
-      const reported = architecture.input_modalities;
-      const inputModalities = Array.isArray(reported)
-        ? API_INPUT_MODALITIES.filter(modality => reported.includes(modality))
-        : id === FREE_ROUTER_MODEL.id ? FREE_ROUTER_MODEL.inputModalities : undefined;
-      return [{ id, name: name.slice(0, 200), contextLength, maxCompletionTokens: positive(top.max_completion_tokens),
-        supportsTools: supportedParameters.includes("tools"), supportedParameters,
-        ...(inputModalities ? { inputModalities } : {}),
-        ...(typeof reasoning?.mandatory === 'boolean' ? { reasoningMandatory: reasoning.mandatory } : {}),
-        ...(reasoningEfforts ? { reasoningEfforts } : {}),
-        pricing: { prompt: str(pricing.prompt), completion: str(pricing.completion) } }];
+    return value.data.flatMap(entry => {
+      const model = this.parseModel(entry);
+      return model ? [model] : [];
     });
+  }
+
+  /** Optional rich metadata for the selected model. Some compatible APIs only offer a list. */
+  async model(apiKey: string, id: string, signal: AbortSignal): Promise<OpenRouterModel | null> {
+    const response = await this.transport(this.baseUrl + '/models/' + encodeURIComponent(id), {
+      headers: authHeaders(apiKey, true), redirect: 'error', signal
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    const raw = await boundedText(response);
+    try {
+      const model = this.parseModel(JSON.parse(raw));
+      return model?.id === id ? model : null;
+    } catch { return null; }
+  }
+
+  private parseModel(entry: unknown): OpenRouterModel | null {
+    if (!isObject(entry)) return null;
+    const id = str(entry.id), name = str(entry.name) || id;
+    if (!id || id.length > 200 || !/^[A-Za-z0-9._:\/-]+$/.test(id)) return null;
+    const top = isObject(entry.top_provider) ? entry.top_provider : {};
+    const capabilities = isObject(entry.capabilities) ? entry.capabilities : {};
+    const contextLength = positive(top.context_length) ?? positive(entry.context_length) ??
+      (this.compatible ? positive(entry.context_window) ?? positive(entry.context_size) ?? positive(entry.max_context_length) ??
+        positive(entry.max_model_len) ?? positive(entry.max_input_tokens) ?? positive(capabilities.context_length) : null);
+    if (!contextLength && !this.compatible) return null;
+    const supportedParameters = Array.isArray(entry.supported_parameters) ?
+      entry.supported_parameters.filter((item: unknown): item is string => typeof item === 'string') : [];
+    const tools = this.compatible
+      ? [entry.supports_tools, entry.supports_tool_calls, capabilities.tools, capabilities.tool_calling]
+          .find((value): value is boolean => typeof value === 'boolean') ??
+        (Array.isArray(entry.supported_parameters) ? supportedParameters.includes('tools') : undefined)
+      : supportedParameters.includes('tools');
+    const pricing = isObject(entry.pricing) ? entry.pricing : {};
+    const reasoning = isObject(entry.reasoning) ? entry.reasoning : null;
+    const efforts = reasoning ? reasoning.supported_efforts : this.compatible ? entry.reasoning_efforts : undefined;
+    const reasoningEfforts = reasoning || Array.isArray(efforts) ? API_REASONING_EFFORTS.filter(effort =>
+      (effort !== 'none' || reasoning?.mandatory !== true) &&
+      (efforts === null || Array.isArray(efforts) && efforts.includes(effort))) : undefined;
+    const architecture = isObject(entry.architecture) ? entry.architecture : {};
+    const reported = architecture.input_modalities ?? (this.compatible ? entry.input_modalities ?? capabilities.input_modalities : undefined);
+    const inputModalities = Array.isArray(reported)
+      ? API_INPUT_MODALITIES.filter(modality => reported.includes(modality))
+      : this.compatible && (entry.supports_vision === true || capabilities.vision === true) ? ['text' as const, 'image' as const]
+        : id === FREE_ROUTER_MODEL.id && !this.compatible ? FREE_ROUTER_MODEL.inputModalities : undefined;
+    return { id, name: name.slice(0, 200), contextLength: contextLength ?? DEFAULT_COMPATIBLE_CONTEXT_TOKENS,
+      ...(!contextLength ? { contextReported: false as const } : {}),
+      maxCompletionTokens: positive(top.max_completion_tokens) ?? (this.compatible
+        ? positive(entry.max_completion_tokens) ?? positive(entry.max_output_tokens) : null),
+      supportsTools: tools ?? false,
+      ...(tools === undefined ? { toolsUnreported: true as const } : {}),
+      supportedParameters,
+      ...(inputModalities ? { inputModalities } : {}),
+      ...(typeof reasoning?.mandatory === 'boolean' ? { reasoningMandatory: reasoning.mandatory } : {}),
+      ...(reasoningEfforts ? { reasoningEfforts } : {}),
+      pricing: { prompt: str(pricing.prompt), completion: str(pricing.completion) } };
   }
 
   /** GET /key free-model budget. Absent or invalid counts return null. Never logs the key. */
@@ -279,7 +316,14 @@ export class OpenRouterClient {
     const hasPdf = input.messages.some(message => message.role === 'user' && Array.isArray(message.content) &&
       message.content.some(part => part.type === 'file'));
     const plugins = [{ id: 'context-compression', enabled: false }];
-    const body = JSON.stringify({ model: input.model, session_id: input.sessionId, messages: input.messages,
+    const completionLimit = input.supportedParameters?.includes('max_completion_tokens') || this.compatible && new URL(this.baseUrl).hostname === 'api.openai.com'
+      ? 'max_completion_tokens' : 'max_tokens';
+    const body = JSON.stringify(this.compatible ? {
+      model: input.model, messages: input.messages, stream: streaming,
+      ...(input.tools?.length ? { tools: input.tools } : {}),
+      ...(input.maxCompletionTokens ? { [completionLimit]: input.maxCompletionTokens } : {}),
+      ...(input.reasoningEffort ? { reasoning_effort: input.reasoningEffort } : {})
+    } : { model: input.model, session_id: input.sessionId, messages: input.messages,
       // Local handoffs retain task/tool custody. Do not let the router silently
       // remove messages (enabled by default for some short-context endpoints).
       plugins: hasPdf ? [...plugins, { id: 'file-parser', pdf: {
@@ -292,7 +336,7 @@ export class OpenRouterClient {
       stream: streaming, ...(streaming ? { stream_options: { include_usage: true } } : {}) });
     const requestBytes = Buffer.byteLength(body);
     if (requestBytes > MAX_API_REQUEST_BYTES) throw new OpenRouterApiError("REQUEST_TOO_LARGE");
-    const headers = authHeaders(input.apiKey);
+    const headers = authHeaders(input.apiKey, this.compatible);
     input.onDispatch?.(requestBytes);
     // One transport attempt only. The harness can retry inference from a saved checkpoint;
     // no local tool is executed until a complete validated response has been returned.
@@ -313,7 +357,7 @@ export class OpenRouterClient {
     let response: Response;
     try {
       response = await this.transport(this.baseUrl + "/chat/completions", { method: "POST",
-        headers, body, signal: headerController.signal }).catch(error => {
+        headers, body, signal: headerController.signal, ...(this.compatible ? { redirect: 'error' } : {}) }).catch(error => {
           if (callerSignal?.aborted && callerSignal.reason?.name !== 'TimeoutError') throw error;
           throw apiTransportError(error);
         });
@@ -329,7 +373,8 @@ export class OpenRouterClient {
     await input.onAccepted?.();
     // Await (not return) the stream so the caller-abort link above stays
     // registered for the whole body; a bare return would run finally first.
-    if (streaming) return await streamCompletion(response, input.onText, input.onToolCall);
+    if (streaming && (!this.compatible || !response.headers.get('content-type')?.includes('application/json')))
+      return await streamCompletion(response, input.onText, input.onToolCall);
     let value: unknown;
     const raw = await boundedText(response);
     try { value = JSON.parse(raw); } catch { throw new OpenRouterApiError("INVALID_RESPONSE"); }

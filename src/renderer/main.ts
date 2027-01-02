@@ -3,8 +3,9 @@ import { displayBuildVersion } from '../shared/release-version.js';
 import { PRODUCT_LABEL } from '../shared/build-channel.js';
 document.title = PRODUCT_LABEL;
 document.querySelector('.sidebar-brand strong')?.replaceChildren(PRODUCT_LABEL);
-import { initProviderCopy, initProviderSettings, setOllamaPickerAvailability, setStrataPickerAvailability } from './provider-settings.js';
+import { initProviderCopy, initProviderSettings, setOllamaPickerAvailability, setStrataPickerAvailability, setCompatiblePickerAvailability } from './provider-settings.js';
 import { DEFAULT_OLLAMA } from '../shared/ollama.js';
+import { normalizeCompatibleBaseUrl } from '../shared/openai-compatible.js';
 import { DEFAULT_STRATA } from '../shared/strata.js';
 import { initRemoteSettings } from './remote-settings.js';
 import { providerCopy } from '../shared/provider-copy.js';
@@ -13,7 +14,7 @@ import { pluginCreated } from './connector-presence.js';
 import { settingsModelAffinity } from './chat-models.js';
 import { selectedBrowserConnected } from '../shared/browser-readiness.js';
 import { chatProviderLabel, chatProviderConnectionsUrl } from '../shared/chat-provider.js';
-import { DEFAULT_CHAT_PROVIDER, chatProviderCapabilities, type ChatProvider } from '../shared/chat-provider.js';
+import { DEFAULT_CHAT_PROVIDER, chatProviderCapabilities, isBrowserChatProvider, type ChatProvider } from '../shared/chat-provider.js';
 import { initChatgptSkillSetup } from './setup-chatgpt-skill.js';
 import { initGeminiSkillSetup } from './setup-gemini-skill.js';
 import { initClaudeSkillSetup } from './setup-claude-skill.js';
@@ -779,8 +780,13 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; appearance?:
   const strata = { enabled: $<HTMLInputElement>('strataEnabled').checked,
     port: Number($<HTMLInputElement>('strataPort').value), contextTokens: Number($<HTMLInputElement>('strataContext').value) };
   if (!Number.isInteger(strata.port) || strata.port < 1 || strata.port > 65535) { toast('Enter a valid local Strata port.'); return Promise.resolve(); }
+  const compatibleUrl = $<HTMLInputElement>('compatibleApiUrl').value.trim();
+  const baseUrl = normalizeCompatibleBaseUrl(compatibleUrl);
+  if (compatibleUrl && !baseUrl) { toast('Enter a valid HTTP or HTTPS API base URL.'); return Promise.resolve(); }
+  const openAICompatible = baseUrl ? { baseUrl, toolsWhenUnknown: $<HTMLInputElement>('compatibleToolsWhenUnknown').checked } : undefined;
   const requestedProvider = $<HTMLSelectElement>('chatProvider').value as ChatProvider;
-  const chatProvider = (requestedProvider === 'ollama' && !ollama.enabled) || (requestedProvider === 'strata' && !strata.enabled)
+  const chatProvider = (requestedProvider === 'ollama' && !ollama.enabled) || (requestedProvider === 'strata' && !strata.enabled) ||
+    (requestedProvider === 'openai-compatible' && !openAICompatible)
     ? DEFAULT_CHAT_PROVIDER : requestedProvider;
   const defaultChatModel = $<HTMLSelectElement>('defaultChatModel').value || undefined;
   const chatPatch = chatSettingsPatch(previous, chatProvider);
@@ -807,6 +813,7 @@ function save(over: { readOnly?: boolean; theme?: 'light' | 'dark'; appearance?:
       chatProvider,
       ollama,
       strata,
+      openAICompatible,
       chatBrowser: $<HTMLSelectElement>('chatBrowser').value as ChatBrowser,
       cosBrowserMinimize: $<HTMLSelectElement>('cosBrowserMinimize').value === 'tray' ? 'tray' : 'taskbar',
       finishTool: $<HTMLInputElement>('finishTool').checked,
@@ -993,6 +1000,8 @@ function missingStep(
   }
   if (config.ui.chatProvider === 'ollama') return config.ui.ollama?.enabled ? null : { step: 'browser', text: 'Enable local Ollama in Models & providers.' };
   if (config.ui.chatProvider === 'strata') return config.ui.strata?.enabled ? null : { step: 'browser', text: 'Enable local Strata in Models & providers.' };
+  if (config.ui.chatProvider === 'openai-compatible') return config.ui.openAICompatible ? null
+    : { step: 'browser', text: 'Set an API base URL in Models & providers.' };
   if ((config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER) === 'openrouter') {
     if (next.secureStorage?.available === false) return { step: 'browser', text: next.secureStorage.detail || t('Secure credential storage is unavailable.') };
     return next.hasGoalKey ? null : { step: 'browser', text: t('Add an OpenRouter API key.') };
@@ -1868,6 +1877,17 @@ function apply(next: AppState): void {
   paintStrataContextLabel(Number($<HTMLInputElement>('strataContext').value) || strata.contextTokens);
   $<HTMLButtonElement>('strataRefresh').disabled = !strata.enabled;
   if (!strata.enabled) paintStrataCatalog(null);
+  const compatible = config.ui.openAICompatible, previousCompatible = previousState?.config.ui.openAICompatible;
+  setCompatiblePickerAvailability(!!compatible);
+  applyValue($<HTMLInputElement>('compatibleApiUrl'), compatible?.baseUrl ?? '', previousCompatible?.baseUrl ?? '');
+  applyChecked($<HTMLInputElement>('compatibleToolsWhenUnknown'), compatible?.toolsWhenUnknown ?? false, previousCompatible?.toolsWhenUnknown);
+  const compatibleKey = $<HTMLInputElement>('compatibleApiKey');
+  compatibleKey.placeholder = next.hasOpenAICompatibleKey ? '•••••••• stored' : '';
+  compatibleKey.disabled = !compatible || next.secureStorage?.available === false;
+  $<HTMLButtonElement>('compatibleSaveKey').disabled = compatibleKey.disabled;
+  $<HTMLButtonElement>('compatibleRemoveKey').disabled = compatibleKey.disabled || !next.hasOpenAICompatibleKey;
+  $<HTMLButtonElement>('compatibleRefresh').disabled = !compatible;
+  if (!compatible) paintCompatibleCatalog(null);
   applyValue($<HTMLSelectElement>('chatProvider'), provider, previousProvider);
   applyValue($<HTMLSelectElement>('setupChatProvider'), provider, previousProvider);
   applyValue($<HTMLSelectElement>('chatBrowser'), requestedSettings?.ui.chatBrowser ?? config.ui.chatBrowser ?? 'chrome', previousState?.config.ui.chatBrowser ?? 'chrome');
@@ -1987,7 +2007,7 @@ function apply(next: AppState): void {
   }
 
   const openai = config.tunnel.kind === 'openai';
-  const apiOnly = provider === 'openrouter' || provider === 'ollama' || provider === 'strata';
+  const apiOnly = !isBrowserChatProvider(provider);
   step('tunnel').hidden = apiOnly || !openai;
   step('key').hidden = apiOnly || !openai;
   // This step also owns the provider picker and API-key form. It remains
@@ -1996,7 +2016,7 @@ function apply(next: AppState): void {
   step('connect').hidden = apiOnly;
   step('chatgpt').hidden = apiOnly;
   const browserRail = document.querySelector<HTMLElement>('[data-rail-step="browser"] .setup-rail-label');
-  if (browserRail) browserRail.textContent = (provider === 'ollama' || provider === 'strata') ? 'Local models' : provider === 'openrouter' ? 'API key' : 'Browser';
+  if (browserRail) browserRail.textContent = (provider === 'ollama' || provider === 'strata') ? 'Local models' : apiOnly ? 'API connection' : 'Browser';
   const cosBrowser = (config.ui.chatBrowser ?? 'chrome') === 'cos';
   const browserProgress = browserSetup.render(next);
   if (apiOnly) $('browserBack').hidden = true;
@@ -2954,6 +2974,7 @@ function paintOllamaCatalog(catalog: import('../shared/chat-models.js').ChatMode
 api.onChatModelsChanged(catalog => {
   if (catalog.provider === 'ollama') paintOllamaCatalog(catalog);
   if (catalog.provider === 'strata') paintStrataCatalog(catalog);
+  if (catalog.provider === 'openai-compatible') paintCompatibleCatalog(catalog);
 });
 $('ollamaRefresh').addEventListener('click', async () => {
   await save();
@@ -2987,6 +3008,27 @@ $('strataRefresh').addEventListener('click', async () => {
 });
 $('strataContext').addEventListener('input', () => paintStrataContextLabel(Number($<HTMLInputElement>('strataContext').value)));
 for (const id of ['strataEnabled', 'strataPort', 'strataContext']) $(id).addEventListener('change', () => void save());
+function paintCompatibleCatalog(catalog: import('../shared/chat-models.js').ChatModelCatalog | null): void {
+  $('compatibleApiStatus').textContent = catalog?.state === 'pending' ? 'Checking the API endpoint…'
+    : catalog?.state === 'ready' ? catalog.models.length + ' models detected.'
+      : catalog?.error ?? 'Enter an API base URL to detect models.';
+}
+$('compatibleRefresh').addEventListener('click', async () => {
+  await save();
+  const catalog = await run(api.requestChatModels('openai-compatible'));
+  if (catalog) paintCompatibleCatalog(catalog);
+});
+async function saveCompatibleKey(remove: boolean): Promise<void> {
+  const field = $<HTMLInputElement>('compatibleApiKey');
+  const baseUrl = normalizeCompatibleBaseUrl($<HTMLInputElement>('compatibleApiUrl').value);
+  if (!baseUrl || !remove && !field.value.trim()) return;
+  await save();
+  const saved = await run(api.setOpenAICompatibleKey(remove ? '' : field.value, baseUrl));
+  if (saved) { field.value = ''; apply(saved); }
+}
+$('compatibleKeyForm').addEventListener('submit', event => { event.preventDefault(); void saveCompatibleKey(false); });
+$('compatibleRemoveKey').addEventListener('click', () => void saveCompatibleKey(true));
+for (const id of ['compatibleApiUrl', 'compatibleToolsWhenUnknown']) $(id).addEventListener('change', () => void save());
 initRemoteSettings();
 initChatSchedules();
 $('pickBinary').addEventListener('click', async () => {

@@ -1,6 +1,6 @@
 import { chatScheduler } from './chat-schedules.js';
 import { registerWorkspaceTerminalIpc } from './workspace-terminal-ipc.js';
-import { CHAT_PROVIDERS, chatProviderConversationUrl, DEFAULT_CHAT_PROVIDER, chatProviderCapabilities, chatProviderForConversation, chatProviderForStoredConversation, chatProviderHomeUrl, isChatProviderConversationId, type ChatProvider } from '../shared/chat-provider.js';
+import { CHAT_PROVIDERS, chatProviderConversationUrl, DEFAULT_CHAT_PROVIDER, chatProviderCapabilities, chatProviderForConversation, chatProviderForStoredConversation, chatProviderHomeUrl, isBrowserChatProvider, isChatProviderConversationId, type ChatProvider } from '../shared/chat-provider.js';
 import type { ChatModelAffinity } from '../shared/chat-models.js';
 import { forgetSurfaceTokens } from './mcp/persistent-paths.js';
 import { firefoxAddonUrl } from '../shared/firefox-addon.js';
@@ -97,7 +97,7 @@ import {
 import { MAX_GOAL_SYSTEM_PROMPT_CHARS } from '../shared/goal.js';
 import { DEFAULT_HANDOFF_LENGTH, HANDOFF_LENGTHS, MAX_HANDOFF_PROMPT_CHARS } from '../shared/handoff.js';
 import { applySettings, connect, disconnect, getStatus, onStatusChange, rememberRunningSurfaceTokens, repairTailscaleConnection } from './connection.js';
-import { effectiveCapabilities, getConfig, updateConfig, MAX_MCP_INSTRUCTIONS_CHARS, browserBridgePortSchema, settingsRecovered } from './config.js';
+import { effectiveCapabilities, getConfig, updateConfig, MAX_MCP_INSTRUCTIONS_CHARS, browserBridgePortSchema, openAICompatibleSchema, providerCompactionSchema, settingsRecovered } from './config.js';
 import { UI_LANGUAGES } from '../shared/ui-language.js';
 import { MAX_RELATED_FOLDERS, PROJECT_COLORS } from '../shared/projects.js';
 import { bridgePortSelection } from './bridge-ports.js';
@@ -258,6 +258,7 @@ const settingsPatch = z.object({
     defaultChatReasoning: z.enum(REASONING_EFFORTS).optional(),
     chatProvider: z.enum(CHAT_PROVIDERS).optional(),
     ollama: z.object({ enabled: z.boolean(), port: z.number().int().min(1).max(65535), contextTokens: z.number().int().min(4096).max(262144) }).strict().optional(),
+    openAICompatible: openAICompatibleSchema.optional(),
     strata: z.object({ enabled: z.boolean(), port: z.number().int().min(1).max(65535), contextTokens: z.number().int().min(4096).max(1048576) }).strict().optional(),
     chatBrowser: z.enum(CHAT_BROWSERS).optional(),
     browserExecutables: z.object({ chrome: z.string().max(4096).optional(), edge: z.string().max(4096).optional(), brave: z.string().max(4096).optional(), firefox: z.string().max(4096).optional() }).strict().optional(),
@@ -304,6 +305,7 @@ const settingsPatch = z.object({
       .transform(size => size as RecordingStorageLimitGiB).optional()
   }),
   compaction: z.object({
+    byProvider: providerCompactionSchema.optional(),
     auto: z.boolean(),
     // Floored well above what a fresh chat holds, so a threshold cannot be set somewhere
     // every conversation is already past the moment it opens.
@@ -482,6 +484,8 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       defaultChatReasoning: pick(current.ui.defaultChatReasoning, base.ui.defaultChatReasoning, wanted.ui.defaultChatReasoning),
       chatProvider,
       ollama: JSON.stringify(base.ui.ollama) === JSON.stringify(wanted.ui.ollama) ? current.ui.ollama : wanted.ui.ollama,
+      openAICompatible: JSON.stringify(base.ui.openAICompatible) === JSON.stringify(wanted.ui.openAICompatible)
+        ? current.ui.openAICompatible : wanted.ui.openAICompatible,
       strata: JSON.stringify(base.ui.strata) === JSON.stringify(wanted.ui.strata) ? current.ui.strata : wanted.ui.strata,
       chatBrowser: pick(current.ui.chatBrowser, base.ui.chatBrowser, wanted.ui.chatBrowser),
       // Only the local file picker owns these paths; a stale settings snapshot cannot erase them.
@@ -539,6 +543,17 @@ function mergeSettings(current: Config, base: SettingsSnapshot, wanted: Settings
       storageLimitGiB: pick(current.sessions.storageLimitGiB, base.sessions.storageLimitGiB, wanted.sessions.storageLimitGiB)
     },
     compaction: {
+      byProvider: Object.fromEntries(CHAT_PROVIDERS.flatMap(provider => {
+        const currentPolicy = current.compaction.byProvider?.[provider];
+        const basePolicy = base.compaction.byProvider?.[provider];
+        const wantedPolicy = wanted.compaction.byProvider?.[provider];
+        const policy = {
+          contextTokens: pick(currentPolicy?.contextTokens, basePolicy?.contextTokens, wantedPolicy?.contextTokens),
+          auto: pick(currentPolicy?.auto, basePolicy?.auto, wantedPolicy?.auto),
+          autoTokens: pick(currentPolicy?.autoTokens, basePolicy?.autoTokens, wantedPolicy?.autoTokens)
+        };
+        return Object.values(policy).some(value => value !== undefined) ? [[provider, policy]] : [];
+      })),
       auto: pick(current.compaction.auto, base.compaction.auto, wanted.compaction.auto),
       autoTokens: pick(current.compaction.autoTokens, base.compaction.autoTokens, wanted.compaction.autoTokens),
       handoffPrompt: pick(
@@ -679,9 +694,11 @@ function resolvedBinary(config: Config): string | null {
 async function buildState(): Promise<AppState> {
   const config = getConfig();
   const provider = config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
-  const [refreshes, refreshUnreadable, secureStorage, apiKey, goalKey, customKey, bridge] = await Promise.all([
+  const compatible = config.ui.openAICompatible;
+  const [refreshes, refreshUnreadable, secureStorage, apiKey, goalKey, customKey, bridge, compatibleKey] = await Promise.all([
     pluginRefreshStatuses(), pluginRefreshUnreadable(), secureStorageStatus(),
-    hasSecret(setupApiKeySlot(config.tunnel.profileId)), hasSecret('openRouterApiKey'), hasSecret('customProviderApiKey'), bridgeStatus()
+    hasSecret(setupApiKeySlot(config.tunnel.profileId)), hasSecret('openRouterApiKey'), hasSecret('customProviderApiKey'), bridgeStatus(),
+    compatible ? import('./openai-compatible/catalog.js').then(({ compatibleKeySlot }) => hasSecret(compatibleKeySlot(compatible.baseUrl))) : false
   ]);
   // A real settings change invalidates this projection. Unrelated connection
   // activity does not: otherwise a busy bridge can prevent every state delivery.
@@ -703,6 +720,7 @@ async function buildState(): Promise<AppState> {
     hasApiKey: apiKey,
     hasGoalKey: goalKey,
     hasCustomProviderKey: customKey,
+    hasOpenAICompatibleKey: compatibleKey,
     // After the reads above: only a read can find the file unreadable.
     credentialsUnreadable: storedSecretsUnreadable(),
     resolvedBinary: resolvedBinary(config),
@@ -751,7 +769,7 @@ export async function openSessionChat(id: string): Promise<void> {
   if (!isChatProviderConversationId(conversationId)) {
     throw new Error('This session has no valid provider conversation');
   }
-  if (['openrouter', 'ollama'].includes(chatProviderForConversation(conversationId)))
+  if (!isBrowserChatProvider(chatProviderForConversation(conversationId)))
     throw new Error('API chats live in OneCode; there is no provider browser page.');
   await openManagedConversation(conversationId, chatUrl(conversationId));
 }
@@ -857,7 +875,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       if (proposed.ui.chatProvider === 'ollama' && !proposed.ui.ollama?.enabled) {
         proposed.ui = { ...proposed.ui, chatProvider: 'gemini', defaultChatModel: undefined, defaultChatReasoning: undefined, defaultChatModelAffinity: undefined };
       }
-      if (proposed.ui.chatProvider === 'strata' && !proposed.ui.strata?.enabled) {
+      if (proposed.ui.chatProvider === 'strata' && !proposed.ui.strata?.enabled ||
+          proposed.ui.chatProvider === 'openai-compatible' && !proposed.ui.openAICompatible) {
         proposed.ui = { ...proposed.ui, chatProvider: 'gemini', defaultChatModel: undefined, defaultChatReasoning: undefined, defaultChatModelAffinity: undefined };
       }
       if (!config.agentApi.enabled && proposed.agentApi.enabled && !(await isEncryptionAvailable())) {
@@ -948,6 +967,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       const { invalidateStrataModels, startStrataModelDiscovery } = await import('./strata/catalog.js');
       invalidateStrataModels();
       if (next.ui.strata?.enabled) void startStrataModelDiscovery(true);
+    }
+    if (JSON.stringify(before.ui.openAICompatible) !== JSON.stringify(next.ui.openAICompatible)) {
+      const { invalidateCompatibleModels, startCompatibleModelDiscovery } = await import('./openai-compatible/catalog.js');
+      invalidateCompatibleModels();
+      if (next.ui.openAICompatible) void startCompatibleModelDiscovery(true);
     }
     if ((before.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER) !== (next.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER)) {
       await setChatModelProvider(next.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER);
@@ -1570,6 +1594,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return buildState();
   });
 
+  handle('compatible:setKey', async (payload) => {
+    const { value, baseUrl } = z.object({ value: z.string().max(512), baseUrl: z.string().max(2048) }).parse(payload);
+    if (getConfig().ui.openAICompatible?.baseUrl !== baseUrl) throw new Error('Save this API base URL first.');
+    if (!(await isEncryptionAvailable())) throw new Error('Secure OS credential storage is unavailable.');
+    const { compatibleKeySlot, invalidateCompatibleModels, startCompatibleModelDiscovery } = await import('./openai-compatible/catalog.js');
+    await setSecret(compatibleKeySlot(baseUrl), value);
+    invalidateCompatibleModels();
+    void startCompatibleModelDiscovery(true);
+    return buildState();
+  });
+
   /**
    * The OpenRouter catalogue, newest first, one page at a time.
    *
@@ -1693,7 +1728,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
     return true;
   }, getWindow);
   handle('acp:copyConfig', async payload => {
-    const { provider, clientId } = z.object({ provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama', 'strata']),
+    const { provider, clientId } = z.object({ provider: z.enum(CHAT_PROVIDERS),
       clientId: z.string().uuid().optional() }).strict().parse(payload);
     const { json } = await saveAcpConfiguration(app.getPath('userData'), provider, clientId);
     await clipboard.writeText(json);
@@ -1701,7 +1736,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   }, getWindow);
   handle('acp:configFile', async payload => {
     const { provider, action, clientId } = z.object({
-      provider: z.enum(['chatgpt', 'gemini', 'claude', 'openrouter', 'ollama', 'strata']),
+      provider: z.enum(CHAT_PROVIDERS),
       clientId: z.string().uuid().optional(),
       action: z.enum(['save', 'open', 'reveal'])
     }).strict().parse(payload);

@@ -7,11 +7,12 @@ import { logInfo } from './logger.js';
 import type { ChatModelCatalog, ChatModelDiscoveryRequest } from '../shared/chat-models.js';
 import { resolveChatModel, isNativeModelId, type NativeModelSurface, type ChatModelAffinity } from '../shared/chat-models.js';
 import { readDurable, writeDurableSoon } from './durable.js';
-import { CHAT_PROVIDERS, chatProviderLabel, type ChatProvider } from '../shared/chat-provider.js';
+import { CHAT_PROVIDERS, BROWSER_CHAT_PROVIDERS, chatProviderLabel, type ChatProvider } from '../shared/chat-provider.js';
 import { getOpenRouterModels, onOpenRouterModelsChanged, restoreOpenRouterModels,
   requestOpenRouterModels, startOpenRouterModelDiscovery, resetOpenRouterModelsForTests } from './openrouter/catalog.js';
 import { getOllamaModels, onOllamaModelsChanged, requestOllamaModels, startOllamaModelDiscovery, invalidateOllamaModels } from './ollama/catalog.js';
 import { getStrataModels, onStrataModelsChanged, requestStrataModels, startStrataModelDiscovery, invalidateStrataModels } from './strata/catalog.js';
+import { getCompatibleModels, onCompatibleModelsChanged, startCompatibleModelDiscovery, invalidateCompatibleModels } from './openai-compatible/catalog.js';
 const modelId = z.string().trim().min(1).max(80).regex(/^[^\u0000-\u001f\u007f]+$/);
 const observation = z.object({
   nonce: z.string().uuid(),
@@ -239,7 +240,9 @@ const owners = Object.fromEntries(CHAT_PROVIDERS.map(provider => [provider, crea
 let activeProvider: ChatProvider = 'gemini';
 let notify: ((catalog: ChatModelCatalog) => void) | null = null;
 export async function restoreChatModels(): Promise<void> {
-  await Promise.all([...Object.entries(owners).filter(([provider]) => provider !== 'openrouter' && provider !== 'ollama' && provider !== 'strata').map(([, owner]) => owner.restoreChatModels()), restoreOpenRouterModels(), startOllamaModelDiscovery(), startStrataModelDiscovery()]);
+  await Promise.all([...BROWSER_CHAT_PROVIDERS.map(provider => owners[provider].restoreChatModels()),
+    restoreOpenRouterModels(), startOllamaModelDiscovery(), startStrataModelDiscovery()]);
+  void startCompatibleModelDiscovery();
 }
 export async function setChatModelProvider(provider: ChatProvider): Promise<void> {
   if (activeProvider === provider) return;
@@ -250,6 +253,9 @@ export async function setChatModelProvider(provider: ChatProvider): Promise<void
   } else if (provider === 'strata') {
     notify?.(getStrataModels());
     void startStrataModelDiscovery();
+  } else if (provider === 'openai-compatible') {
+    notify?.(getCompatibleModels());
+    void startCompatibleModelDiscovery();
   } else if (provider === 'openrouter') {
     await restoreOpenRouterModels();
     notify?.(getOpenRouterModels());
@@ -259,7 +265,7 @@ export async function setChatModelProvider(provider: ChatProvider): Promise<void
   }
 }
 export const getChatModels = (provider: ChatProvider = activeProvider): ChatModelCatalog => provider === 'ollama' ? getOllamaModels() : provider === 'strata' ? getStrataModels() : provider === 'openrouter'
-  ? getOpenRouterModels() : owners[provider].getChatModels();
+  ? getOpenRouterModels() : provider === 'openai-compatible' ? getCompatibleModels() : owners[provider].getChatModels();
 /** Freeze only an explicitly observed native mode; never derive it from a model slug. */
 export function observedModelSurface(model: string | null | undefined, provider: ChatProvider, affinity?: ChatModelAffinity): NativeModelSurface | undefined {
   if (provider !== 'chatgpt' || !model) return undefined;
@@ -267,13 +273,16 @@ export function observedModelSurface(model: string | null | undefined, provider:
   return resolveChatModel(owners.chatgpt.getChatModels().models, model)?.nativeSurface;
 }
 export const requestChatModels = (allowOpen = true, provider: ChatProvider = activeProvider, model?: string): ChatModelCatalog => provider === 'ollama' ? requestOllamaModels() : provider === 'strata' ? requestStrataModels() : provider === 'openrouter'
-  ? requestOpenRouterModels() : owners[provider].requestChatModels(allowOpen, model);
+  ? requestOpenRouterModels() : provider === 'openai-compatible'
+    ? (void startCompatibleModelDiscovery(false, model), getCompatibleModels()) : owners[provider].requestChatModels(allowOpen, model);
 export const startChatModelDiscovery = (allowOpen = true, provider: ChatProvider = activeProvider, model?: string): Promise<ChatModelCatalog> => provider === 'ollama' ? startOllamaModelDiscovery(allowOpen) : provider === 'strata' ? startStrataModelDiscovery(allowOpen) : provider === 'openrouter'
-  ? startOpenRouterModelDiscovery(allowOpen) : owners[provider].startChatModelDiscovery(allowOpen, model);
+  ? startOpenRouterModelDiscovery(allowOpen) : provider === 'openai-compatible'
+    ? startCompatibleModelDiscovery(allowOpen, model) : owners[provider].startChatModelDiscovery(allowOpen, model);
 export const refreshForUnoffered = (saved: string, provider: ChatProvider = activeProvider): void => {
   if (provider === 'openrouter') { void startOpenRouterModelDiscovery(); return; }
   if (provider === 'ollama') { void startOllamaModelDiscovery(); return; }
   if (provider === 'strata') { void startStrataModelDiscovery(); return; }
+  if (provider === 'openai-compatible') { void startCompatibleModelDiscovery(true, saved); return; }
   owners[provider].refreshForUnoffered(saved);
 };
 export function configureChatModelDiscovery(options: { changed: (catalog: ChatModelCatalog) => void; wake: (nonce: string, allowOpen: boolean, provider: ChatProvider) => Promise<void> }): void {
@@ -281,12 +290,13 @@ export function configureChatModelDiscovery(options: { changed: (catalog: ChatMo
   onOpenRouterModelsChanged(options.changed);
   onOllamaModelsChanged(options.changed);
   onStrataModelsChanged(options.changed);
-  for (const provider of CHAT_PROVIDERS.filter(provider => provider !== 'openrouter' && provider !== 'ollama' && provider !== 'strata'))
+  onCompatibleModelsChanged(options.changed);
+  for (const provider of BROWSER_CHAT_PROVIDERS)
     owners[provider].configureChatModelDiscovery({ changed: () => options.changed(owners[provider].getChatModels()), wake: (nonce, allowOpen) => options.wake(nonce, allowOpen, provider) });
 }
 export function pendingChatModelRequest() {
-  const pending = [activeProvider, ...CHAT_PROVIDERS.filter(provider => provider !== activeProvider)].filter(provider => provider !== 'openrouter' && provider !== 'ollama' && provider !== 'strata')
-    .map(provider => owners[provider].pendingChatModelRequest()).filter(value => value !== null);
+  const pending = BROWSER_CHAT_PROVIDERS.map(provider => owners[provider].pendingChatModelRequest()).filter(value => value !== null);
+  pending.sort((a, b) => Number(b.provider === activeProvider) - Number(a.provider === activeProvider));
   return pending.find(value => value.allowOpen) ?? pending[0] ?? null;
 }
 export function observeChatModels(raw: unknown): boolean {
@@ -294,4 +304,4 @@ export function observeChatModels(raw: unknown): boolean {
   const owner = Object.values(owners).find(value => value.pendingChatModelRequest()?.nonce === nonce);
   return owner?.observeChatModels(raw) ?? false;
 }
-export function resetChatModelsForTests(): void { for (const owner of Object.values(owners)) owner.resetChatModelsForTests(); resetOpenRouterModelsForTests(); invalidateOllamaModels(); invalidateStrataModels(); activeProvider = 'gemini'; notify = null; }
+export function resetChatModelsForTests(): void { for (const owner of Object.values(owners)) owner.resetChatModelsForTests(); resetOpenRouterModelsForTests(); invalidateOllamaModels(); invalidateStrataModels(); invalidateCompatibleModels(); activeProvider = 'gemini'; notify = null; }

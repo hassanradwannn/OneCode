@@ -4,6 +4,8 @@ import { DEFAULT_RECORDING_STORAGE_GIB, REASONING_EFFORTS, RECORDING_STORAGE_LIM
 import { appearanceSchema } from './appearance-schema.js';
 import { BROWSER_BRIDGE_PORTS } from '../shared/browser-bridge.js';
 import { CHAT_PROVIDERS } from '../shared/chat-provider.js';
+import { normalizeCompatibleBaseUrl } from '../shared/openai-compatible.js';
+import { MIN_PROVIDER_CONTEXT_TOKENS, MAX_PROVIDER_CONTEXT_TOKENS } from '../shared/provider-context.js';
 import { CONNECTOR_SUFFIX_MAX, CONNECTOR_SUFFIX_PATTERN } from '../shared/connector-names.js';
 /**
  * Non-secret settings, stored as one small JSON file in the app's userData folder.
@@ -54,6 +56,22 @@ import {
   MAX_COMMAND_ALLOWLIST_RULE_CHARS,
   validateCommandAllowlistRule
 } from '../shared/command-allowlist.js';
+
+export const openAICompatibleSchema = z.object({
+  baseUrl: z.string().trim().min(1).max(2048).transform((value, ctx) => {
+    const normalized = normalizeCompatibleBaseUrl(value);
+    if (normalized) return normalized;
+    ctx.addIssue({ code: 'custom', message: 'Enter an HTTP or HTTPS API base URL without embedded credentials.' });
+    return z.NEVER;
+  }),
+  toolsWhenUnknown: z.boolean().optional().default(false)
+}).strict();
+
+export const providerCompactionSchema = z.partialRecord(z.enum(CHAT_PROVIDERS), z.object({
+  contextTokens: z.number().int().min(MIN_PROVIDER_CONTEXT_TOKENS).max(MAX_PROVIDER_CONTEXT_TOKENS).optional(),
+  auto: z.boolean().optional(),
+  autoTokens: z.number().int().min(MIN_PROVIDER_CONTEXT_TOKENS).max(MAX_PROVIDER_CONTEXT_TOKENS).optional()
+}));
 
 export const browserBridgePortSchema = z.union([z.literal('auto'), z.literal(BROWSER_BRIDGE_PORTS)]);
 const chatModelAffinitySchema = z.object({
@@ -339,6 +357,7 @@ const configSchema = z.object({
     defaultChatReasoning: z.enum(REASONING_EFFORTS).optional().catch(undefined),
     chatProvider: z.enum(CHAT_PROVIDERS).optional().default('gemini'),
     ollama: z.object({ enabled: z.boolean(), port: z.number().int().min(1).max(65535), contextTokens: z.number().int().min(4096).max(262144) }).strict().optional().catch(undefined),
+    openAICompatible: openAICompatibleSchema.optional().catch(undefined),
     strata: z.object({ enabled: z.boolean(), port: z.number().int().min(1).max(65535), contextTokens: z.number().int().min(4096).max(1048576) }).strict().optional().catch(undefined),
     chatBrowser: z.enum(CHAT_BROWSERS).optional().default('chrome'),
     browserExecutables: z.object({ chrome: z.string().max(4096).optional(), edge: z.string().max(4096).optional(), brave: z.string().max(4096).optional(), firefox: z.string().max(4096).optional() }).strict().optional().catch(undefined),
@@ -411,6 +430,7 @@ const configSchema = z.object({
     .default({ ...DEFAULT_SESSIONS, storageLimitGiB: DEFAULT_RECORDING_STORAGE_GIB }),
   compaction: z
     .object({
+      byProvider: providerCompactionSchema.optional(),
       auto: z.boolean().optional().default(DEFAULT_COMPACTION.auto),
       // The floor is high enough that the threshold cannot be set somewhere a fresh chat
       // is already past, which would compact every conversation the moment it started.

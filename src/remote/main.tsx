@@ -14,7 +14,7 @@ import './workspace-reader.css';
 import { Icon, ModelMenu, DictationButton, NativeReasoningSwitch } from './composer-controls.js';
 import { Transcript, CurrentPlan, AuthoredText } from './transcript.js';
 import { useComposerCompletion } from './composer-completion.js';
-import { resolveChatModel, currentModelChoiceLabel, nativeReasoningControl, type NativeModelSurface } from '../shared/chat-models.js';
+import { resolveChatModel, currentModelChoiceLabel, nativeReasoningControl, requiresDetectedApiModel, type NativeModelSurface } from '../shared/chat-models.js';
 import '../renderer/icons.css';
 import { MAX_MESSAGE_ATTACHMENTS, type InputAttachment } from '../shared/input.js';
 import { historyRoute, mergeHistory } from './history.js';
@@ -325,6 +325,18 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     catch (cause) { if (selectedRef.current === sessionId) setError((cause as Error).message); }
     finally { setCompacting(current => current === sessionId ? null : current); }
   };
+  const context = currentDetail?.live?.context;
+  const compactBusy = !!(currentDetail?.live?.compactionBusy || currentDetail?.live?.job?.busy);
+  const canCancelCompact = !!(currentDetail?.live?.canCancelCompaction || currentDetail?.live?.job?.busy);
+  const contextCount = context && new Intl.NumberFormat();
+  const tokenUsage = context && contextCount
+    ? contextCount.format(context.tokens) + (context.limit ? ' / ' + contextCount.format(context.limit) : '') + ' tokens'
+    : 'Context';
+  const contextDescription = context && contextCount
+    ? 'Estimated context · ' + tokenUsage + (context.auto && context.threshold
+      ? ' · Auto-compaction at ' + contextCount.format(context.threshold) : !context.auto ? ' · Auto-compaction off' : '')
+    : 'Estimated context';
+
   const unfinishedTurn = currentDetail?.live?.unfinishedTurnId ?? activeTurn;
   const actualProvider = selected ? summary?.provider ?? null : provider;
   const actualMode = modeChanged || !selected ? mode : (['goal', 'loop'].includes(currentDetail?.live?.automation ?? '') ? currentDetail!.live!.automation as 'goal' | 'loop' : 'off');
@@ -334,7 +346,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
     if (modelEdited || !catalog) return;
     const observed = currentDetail?.selection;
     const saved = !selected && actualProvider === bootstrap?.preferences.chatProvider ? bootstrap.preferences : null;
-    const preferredLocal = !selected && (actualProvider === 'ollama' || actualProvider === 'strata') ? catalog.models.preferredModel : undefined;
+    const preferredLocal = !selected && requiresDetectedApiModel(actualProvider ?? undefined) ? catalog.models.preferredModel : undefined;
     const nextModel = observed?.model ?? preferredLocal ?? saved?.defaultChatModel ?? '';
     const affinity = saved?.defaultChatModelAffinity;
     setModel(nextModel); setEffort(observed?.reasoningEffort ?? (preferredLocal ? '' : saved?.defaultChatReasoning ?? ''));
@@ -354,7 +366,7 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
   }, [nextNoticeExpiry]);
   const delivering = visiblePending.find(row => row.receipt && inputDeliveryInProgress(row.receipt) && !queuedFollowups.includes(row.receipt));
   const verifyModelSurface = actualProvider === 'chatgpt' && !!model && !!modelSurface && currentModel?.nativeSurface !== modelSurface;
-  const modelProblem = verifyModelSurface ? '' : (actualProvider === 'ollama' || actualProvider === 'strata') && !model ? 'Choose a detected local model.' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
+  const modelProblem = verifyModelSurface ? '' : requiresDetectedApiModel(actualProvider ?? undefined) && !model ? 'Choose a detected model.' : model && !currentModel ? 'This model is unavailable. Choose a model from the current provider.'
     : effort && currentModel?.effortsObserved !== false && !currentModel?.efforts.includes(effort as ReasoningEffort) ? 'Choose a supported thinking effort.' : '';
   const send = async (event: FormEvent) => {
     event.preventDefault();
@@ -566,8 +578,6 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           {input.canSendNow && input.conversationId === currentDetail?.session.conversationId && (unfinishedTurn || currentDetail?.live?.canSendQueuedWhenIdle) &&
             <button type="button" disabled={!connected} onClick={() => { void mutate({ action: 'sendQueuedNow', sessionId: selected, inputId: input.id, expectedTurnId: unfinishedTurn }); }}>{unfinishedTurn ? 'Steer' : 'Send now'}</button>}
           <button type="button" onClick={() => { void mutate({ action: 'cancel', inputId: input.id }); }}>Cancel</button></div>)}
-         {currentDetail?.live?.job?.busy && <div className="queued" role="status"><span>Compacting conversation…</span>
-           <button type="button" disabled={!connected || compacting === selected} onClick={() => { void requestCompact(true); }}>Cancel</button></div>}
         <CurrentPlan sessionId={selected} plan={currentDetail?.plan} />
         {currentDetail?.recoveryEpisode && <details className={`remote-recovery${currentDetail.recoveryEpisode.stopped ? ' stopped' : ''}`}>
           <summary>{currentDetail.recoveryEpisode.stopped ? 'Recovery stopped' : 'Chat recovery'} · since {new Date(currentDetail.recoveryEpisode.since).toLocaleTimeString()} · {currentDetail.recoveryEpisode.attempts} attempts</summary>
@@ -623,9 +633,19 @@ function Workspace({ disconnect, initialBootstrap }: { disconnect(): void; initi
           {!!attachments.length && <div className="attachment-chips">{attachments.map(file => <span className="attachment-chip" key={file.id}>{file.mimeType.startsWith('image/')
             ? <button type="button" className="attachment-open" disabled={sending || !!pending} onClick={() => { void previewAttachment(file); }} aria-label={`Preview ${file.name}`}>{file.preview && <img src={file.preview} alt="" />}{file.name}{previewingAttachment === file.id ? ' …' : ''}</button>
             : <span className="attachment-name">{file.name}</span>}<button type="button" className="attachment-remove" disabled={sending || !!pending} onClick={() => setAttachments(rows => rows.filter(row => row.id !== file.id))} aria-label={`Remove ${file.name}`}>×</button></span>)}</div>}
+          {summary?.conversationId && <div className="composer-context">
+            <span className="composer-context-usage" title={contextDescription} aria-label={contextDescription}>
+              {tokenUsage}{context && context.limit > 0 && <span className="composer-context-percent"> · {Math.round(100 * context.tokens / context.limit)}%</span>}
+            </span>
+            {compactBusy && !canCancelCompact ? <span role="status">Compacting…</span>
+              : <button type="button" disabled={!connected || !currentDetail?.live || !!currentDetail.live.blocked || !!compacting}
+                onClick={() => { void requestCompact(canCancelCompact); }}>
+                {canCancelCompact ? 'Cancel compaction' : compacting === selected ? 'Starting…' : 'Compact & resume'}
+              </button>}
+          </div>}
           <div className="composer-toolbar">
             <input ref={files} type="file" multiple hidden onChange={event => { void upload(event.target.files); }} />
-             <details className="add-menu" ref={addMenu}><summary aria-label="Add photos, files or skills" aria-disabled={sending || !!pending || uploading} onClick={event => { if (sending || pending || uploading) event.preventDefault(); }}><Icon name="plus" /></summary><div className="model-popover"><button type="button" disabled={uploading || sending || !!pending} onClick={() => files.current?.click()}>Add photos &amp; files</button>{selected && <button type="button" onClick={() => { if (addMenu.current) addMenu.current.open = false; showWorkbench(); }}>Workbench browser</button>}{summary?.conversationId && <button type="button" disabled={!connected || compacting === selected} onClick={() => { if (addMenu.current) addMenu.current.open = false; void requestCompact(); }}>Compact conversation</button>}<button type="button" onClick={async () => { try { setSkills(await request('skills')); setSkillsLoaded(true); setShowSkills(value => !value); } catch (error) { setError((error as Error).message); } }}>Skills <span>＋</span></button>{showSkills && skills.map(skill => <button type="button" key={skill.id} title={skill.description} onClick={() => { updateDraft(`/${skill.id}\n${draft}`); setShowSkills(false); if (addMenu.current) addMenu.current.open = false; }}>{skill.name}</button>)}{showSkills && !skills.length && <small>No installed skills</small>}</div></details>
+             <details className="add-menu" ref={addMenu}><summary aria-label="Add photos, files or skills" aria-disabled={sending || !!pending || uploading} onClick={event => { if (sending || pending || uploading) event.preventDefault(); }}><Icon name="plus" /></summary><div className="model-popover"><button type="button" disabled={uploading || sending || !!pending} onClick={() => files.current?.click()}>Add photos &amp; files</button>{selected && <button type="button" onClick={() => { if (addMenu.current) addMenu.current.open = false; showWorkbench(); }}>Workbench browser</button>}<button type="button" onClick={async () => { try { setSkills(await request('skills')); setSkillsLoaded(true); setShowSkills(value => !value); } catch (error) { setError((error as Error).message); } }}>Skills <span>＋</span></button>{showSkills && skills.map(skill => <button type="button" key={skill.id} title={skill.description} onClick={() => { updateDraft(`/${skill.id}\n${draft}`); setShowSkills(false); if (addMenu.current) addMenu.current.open = false; }}>{skill.name}</button>)}{showSkills && !skills.length && <small>No installed skills</small>}</div></details>
             <ModelMenu models={catalog?.models.models ?? []} catalog={catalog?.models} model={model} effort={effort} provider={actualProvider ?? undefined} disabled={sending || !!pending} unverified={verifyModelSurface} choose={(nextModel, nextEffort) => {
               const observed = resolveChatModel(catalog?.models.models ?? [], nextModel);
               setModelSurface(observed?.nativeSurface ?? (nextModel === model ? modelSurface : undefined));

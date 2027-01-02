@@ -1,4 +1,5 @@
-import { chatProviderForConversation } from '../../shared/chat-provider.js';
+import { chatProviderForConversation, isBrowserChatProvider } from '../../shared/chat-provider.js';
+import { providerContextPolicy } from '../../shared/provider-context.js';
 /**
  * Durable session history.
  *
@@ -1223,7 +1224,8 @@ export function automaticCompactionAllowed(summary?: SessionSummary | null): boo
   const config = getConfig();
   const selected = summary?.selectedModel;
   // The selected model owns this exemption; Infinite Astra with Sol still compacts.
-  return config.compaction.auto &&
+  const provider = chatProviderForConversation(summary?.conversationId);
+  return providerContextPolicy(config, provider).auto &&
     !(selected?.conversationId === summary?.conversationId && isProModel(selected?.model, selected?.reasoningEffort));
 }
 
@@ -1258,8 +1260,8 @@ export function autoCompactionReady(
   // and "this chat's page lost its turn while it kept working", and only the second should pass.
   if (refusal?.conversationId === summary.conversationId &&
       (summary.activeTurnId ? summary.activeTurnId === refusal.turnId : !working)) return false;
-  const config = getConfig().compaction;
-  return automaticCompactionAllowed(summary) && config.autoTokens > 0 && summary.contextTokens >= config.autoTokens;
+  const { threshold } = providerContextPolicy(getConfig(), chatProviderForConversation(summary.conversationId));
+  return automaticCompactionAllowed(summary) && threshold > 0 && summary.contextTokens >= threshold;
 }
 
 /** Persist eligibility before retiring the ticket, so a restart cannot refile the refused turn. */
@@ -3694,7 +3696,7 @@ export async function clearSessionName(id: string): Promise<void> {
 
 function validSessionModel(model: unknown, conversationId: string): model is string {
   const provider = chatProviderForConversation(conversationId);
-  return provider === 'claude' || provider === 'openrouter' || provider === 'ollama' || provider === 'strata'
+  return provider === 'claude' || !isBrowserChatProvider(provider)
     ? isNativeModelId(model, provider)
     : typeof model === 'string' && /^[a-zA-Z0-9 ._-]{1,80}$/.test(model);
 }
@@ -3723,7 +3725,7 @@ export async function observeSessionModel(
 /** Recover older API selections from the latest accepted authored input. */
 function restoreApiModelSelection(summary: SessionSummary, events: Iterable<CanonicalEvent>): boolean {
   const conversationId = summary.conversationId;
-  if (!conversationId || !['openrouter', 'ollama', 'strata'].includes(chatProviderForConversation(conversationId)) ||
+  if (!conversationId || isBrowserChatProvider(chatProviderForConversation(conversationId)) ||
       summary.selectedModel?.conversationId === conversationId) return false;
   let latest: Extract<SessionEvent, { kind: 'user_message' }> | undefined;
   for (const event of events) {

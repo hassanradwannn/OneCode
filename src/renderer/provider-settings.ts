@@ -4,6 +4,15 @@ import { t, ui } from './i18n.js';
 
 let ollamaAvailable = false;
 let strataAvailable = false;
+let compatibleAvailable = false;
+export function setCompatiblePickerAvailability(enabled: boolean): void {
+  if (enabled === compatibleAvailable) return;
+  compatibleAvailable = enabled;
+  for (const id of ['chatProvider', 'setupChatProvider', 'newChatProvider']) {
+    const select = document.getElementById(id) as HTMLSelectElement | null;
+    if (select) populateProviderPicker(select);
+  }
+}
 export function setOllamaPickerAvailability(enabled: boolean): void {
   if (enabled === ollamaAvailable) return;
   ollamaAvailable = enabled;
@@ -22,7 +31,8 @@ export function setStrataPickerAvailability(enabled: boolean): void {
 }
 export function populateProviderPicker(select: HTMLSelectElement): void {
   const selected = select.value;
-  select.replaceChildren(...CHAT_PROVIDERS.filter(provider => (provider !== 'ollama' || ollamaAvailable) && (provider !== 'strata' || strataAvailable)).map(provider => {
+  select.replaceChildren(...CHAT_PROVIDERS.filter(provider => (provider !== 'ollama' || ollamaAvailable) && (provider !== 'strata' || strataAvailable) &&
+    (provider !== 'openai-compatible' || compatibleAvailable)).map(provider => {
     const option = document.createElement('option'); option.value = provider; option.textContent = chatProviderLabel(provider); return option;
   }));
   if ([...select.options].some(option => option.value === selected)) select.value = selected;

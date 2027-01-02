@@ -168,7 +168,12 @@ const entrySchema = inputArgs.extend({
   /** One checkpoint shares this browser send and its receipt with the user's correction. */
   companionInputId: z.string().uuid().optional(),
   /** `rotation`: the app's automatic continue that starts a fresh turn in a long one (#1402). */
-  purpose: z.enum(['user', 'decision', 'rotation', 'tool-limit-continue']).optional(),
+  purpose: z.enum(['user', 'decision', 'rotation', 'tool-limit-continue', 'api-compaction-resume']).optional(),
+  compatibleEndpointId: z.string().regex(/^[0-9a-f]{32}$/).optional(),
+  apiCompactionResume: z.object({
+    workflowId: z.string().regex(/^api-[a-f0-9-]{36}$/i),
+    questionId: z.string().min(1).max(256)
+  }).optional(),
   lifetime: z.literal('temporary-planner').optional(),
   decisionSourceSessionId: z.string().min(8).max(64).optional(),
   response: z.string().max(16000).optional(),
@@ -549,7 +554,7 @@ export function deliveryProof(row: Readonly<InputEntry>): DeliveryProof {
 }
 const preparable = (row: InputEntry): boolean => (row.recovery?.retryAt ?? 0) <= Date.now() &&
   (row.state === 'queued' || (row.state === 'browser' && row.requiresAuthorization === true && row.sendAuthorizedAt === undefined));
-const needsHistory = (row: InputEntry): boolean => row.purpose !== 'decision' && !row.historyRecorded &&
+const needsHistory = (row: InputEntry): boolean => row.purpose !== 'decision' && row.purpose !== 'api-compaction-resume' && !row.historyRecorded &&
   ((row.state === 'tool' && Number.isFinite(row.offeredAt)) || ((row.state === 'sent' || row.state === 'cancelled') && !!row.messageId));
 const pendingStages = (row: InputEntry): boolean => row.state === 'sent' && !!row.stages?.length && !row.stagesApplied;
 const ordered = (rows: InputEntry[]): InputEntry[] => [...rows].sort((a, b) =>
@@ -1122,6 +1127,36 @@ async function toolLimitContinuationCurrent(row: InputEntry): Promise<boolean> {
   return !!final && isToolLimitCutoffText(final.text) && allowed();
 }
 
+/** A manual API handoff files its next inference against the original question.
+ * The durable queue gives a newer explicit send priority and preserves Send receipts.
+ */
+export function fileApiCompactionResumeInput(input: {
+  sessionId: string; conversationId: string; questionId: string; workflowId: string;
+  model: string; reasoningEffort: InputEntry['reasoningEffort']; signal: AbortSignal;
+}): Promise<InputEntry | null> {
+  return serial(async () => {
+    const { sessionId, conversationId, questionId, workflowId, model, reasoningEffort, signal } = input;
+    const provider = chatProviderForConversation(conversationId);
+    const current = await load();
+    if (isBrowserChatProvider(provider) || current.some(row => row.sessionId === sessionId && !terminal(row))) return null;
+    const session = await getSession(sessionId);
+    const question = await readLatestUserMessage(sessionId);
+    if (session?.conversationId !== conversationId || session.activeTurnId || question?.messageId !== questionId ||
+        isChatBlocked(conversationId) || await conversationWasSuperseded(conversationId)) return null;
+    signal.throwIfAborted();
+    const now = Date.now();
+    const entry: InputEntry = {
+      id: randomUUID(), sessionId, conversationId, chatProvider: provider, model, reasoningEffort,
+      mode: 'auto', dueAt: now, createdAt: now, state: 'queued', owner: null,
+      purpose: 'api-compaction-resume', authoredSource: 'none', apiCompactionResume: { workflowId, questionId },
+      ...(provider === 'openai-compatible' ? { compatibleEndpointId: conversationId.split(':')[1] } : {}),
+      text: 'Continue the latest task using the saved context and tool results. Check work already started by its existing IDs. Do not restart completed work or repeat an operation whose outcome is uncertain. If the task is already finished, report the verified result.'
+    };
+    await commit(append(current, entry));
+    return entry;
+  });
+}
+
 export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwner'], scheduleId?: string, immediateSteerConversation?: string): Promise<InputEntry> {
   const selectedProvider = raw.provider ?? getConfig().ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
   return serial(async () => {
@@ -1197,6 +1232,12 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     let policy = input.sessionId ? await sessionInputPolicy(input.sessionId, undefined, authoredAt) : null;
     const previousOpening = [...current].reverse().find(row => row.opening && row.sessionId === input.sessionId);
     const inputProvider = chatProviderForConversation(requestedSession?.conversationId, previousOpening?.chatProvider ?? selectedProvider);
+    const compatibleSettings = inputProvider === 'openai-compatible' ? getConfig().ui.openAICompatible : undefined;
+    const endpointId = compatibleSettings
+      ? (await import('../openai-compatible/catalog.js')).compatibleEndpointId(compatibleSettings.baseUrl) : undefined;
+    if (inputProvider === 'openai-compatible' && (!endpointId || requestedSession?.conversationId &&
+        !requestedSession.conversationId.startsWith(inputProvider + ':' + endpointId + ':')))
+      throw new Error('Restore this chat’s API base URL or start a new chat.');
     if (input.modelSurface && inputProvider !== 'chatgpt') throw new Error('This provider does not support a native Chat/Work model surface');
     if (input.provider && previousOpening?.chatProvider && !requestedSession?.conversationId && previousOpening.chatProvider !== input.provider)
       throw new Error('An opening chat keeps its provider');
@@ -1244,6 +1285,7 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     const directTurn = steerSource ?? (!input.steerTurnId && !toolDelivery && input.mode === 'auto' && !finishOwner && input.dueAt <= Date.now() ? policy?.directTurn : null);
     const observedModel = input.model ? resolveChatModel(getChatModels(inputProvider).models, input.model) : undefined;
     const entry: InputEntry = { ...input, ...(scheduleId ? { scheduleId } : {}), chatProvider: inputProvider,
+      ...(endpointId ? { compatibleEndpointId: endpointId } : {}),
       ...(observedModel?.label ? { modelLabel: observedModel.label } : {}), ...(queuedTurn ? { queuedTurn } : {}), ...(toolImages ? { toolImages } : {}), ...(directTurn ? { directTurn } : {}),
       ...(steerSource ? { steerReady: true as const } : {}),
       ...(injectionOwner ? { toolTurnId: injectionOwner.turnId } : {}), ...(transportIntent ? { transportIntent } : {}),
@@ -1293,7 +1335,8 @@ export function enqueueInput(raw: InputArgs, finishOwner?: InputEntry['finishOwn
     // Offered tool receipts retain their identity until a later request proves receipt.
     const prioritized = !finishOwner ? current.map(row => row.sessionId === entry.sessionId &&
       ((row.finishOwner && row.state === 'queued') || (row.recovery && !terminal(row) && row.sendAuthorizedAt === undefined) ||
-        ((row.purpose === 'rotation' || row.purpose === 'tool-limit-continue' && authoredAt !== undefined) &&
+        ((row.purpose === 'rotation' || (row.purpose === 'tool-limit-continue' || row.purpose === 'api-compaction-resume') &&
+          authoredAt !== undefined) &&
          !terminal(row) && row.sendAuthorizedAt === undefined))
       ? { ...row, state: 'cancelled' as const, error: 'Replaced by your new instruction before delivery.' } : row) : current;
     const stackDirect = entry.sendNowAt !== undefined ||
@@ -2827,7 +2870,8 @@ export function claimOpenRouterInput(id: string, conversationId: string): Promis
   return serial(async () => {
     const { apiProvider, apiInputOwner } = await import('../api/providers.js');
     const provider = chatProviderForConversation(conversationId);
-    if (!apiProvider(provider) || !isChatProviderConversationId(conversationId, provider) || isChatBlocked(conversationId) ||
+    const adapter = apiProvider(provider);
+    if (!adapter || !isChatProviderConversationId(conversationId, provider) || isChatBlocked(conversationId) ||
         await conversationWasSuperseded(conversationId)) return null;
     const current = await load();
     const entry = current.find(row => row.id === id);
@@ -2836,9 +2880,19 @@ export function claimOpenRouterInput(id: string, conversationId: string): Promis
         entry.purpose === 'decision' || entry.mode === 'finish' || entry.delivery ||
         entry.attachmentDelivery || entry.stages?.length ||
         (entry.conversationId && entry.conversationId !== conversationId)) return null;
+    if (provider === 'openai-compatible' && (!adapter.endpointId || adapter.endpointId !== entry.compatibleEndpointId ||
+        conversationId.split(':')[1] !== adapter.endpointId)) return null;
     const session = await getSession(entry.sessionId);
     if (!session || (session.conversationId && session.conversationId !== conversationId) ||
         session.activeTurnId || session.origin?.kind === 'worker' && !entry.apiWorker) return null;
+    if (entry.purpose === 'api-compaction-resume') {
+      const question = await readLatestUserMessage(session.id);
+      if (session.conversationId !== conversationId || !entry.apiCompactionResume ||
+          question?.messageId !== entry.apiCompactionResume.questionId) {
+        await commit(current.map(row => row === entry ? { ...row, state: 'cancelled', error: 'The task changed before it could resume.' } : row));
+        return null;
+      }
+    }
     if (entry.steerTurnId) {
       const source = entry.directTurn;
       const ended = session.timelineTurns?.[entry.steerTurnId];

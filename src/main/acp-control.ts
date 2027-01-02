@@ -16,7 +16,7 @@ import { getConfig } from "./config.js";
 import { inFlightToolCalls, runningAcpTools } from "./mcp/call-context.js";
 import { readAsset } from "./session/store.js";
 import { acpCancelledBeforeInsertion, acpInputOwner, acpOwner, acpOwners, requireAcpProject, settledAcpSession } from "./acp-sessions.js";
-import { CHAT_PROVIDERS, chatProviderForStoredConversation } from "../shared/chat-provider.js";
+import { CHAT_PROVIDERS, chatProviderForStoredConversation, isBrowserChatProvider } from "../shared/chat-provider.js";
 import { getChatModels } from "./chat-models.js";
 import { currentModelChoiceLabel, currentEffortChoiceLabel, nativeReasoningControl } from "../shared/chat-models.js";
 
@@ -206,7 +206,7 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
     const cancelledBeforeInsertion = owner && acpCancelledBeforeInsertion(row);
     const empty = { input, turnId: null, canStop: false, endOrigin: null, events: [], nextFrom: from,
       canCancel: row.state === "queued" || row.state === "browser" &&
-        (deliveryProof(row) === "pending" || owner?.provider === "ollama" || owner?.provider === "strata" || owner?.provider === "openrouter"),
+        (deliveryProof(row) === "pending" || !!owner?.provider && !isBrowserChatProvider(owner.provider)),
       cancelledBeforeInsertion: Boolean(cancelledBeforeInsertion),
       reusableAfterCancel: Boolean(cancelledBeforeInsertion && (owner.previousInputId || row.conversationId)) };
     const sessionId = row.deliveredSessionId ?? row.sessionId;
@@ -231,7 +231,7 @@ export async function serveAcpRead(route: string, params: URLSearchParams, scope
     let diffBudget = 96 * 1024;
     const events = [];
     const provider = chatProviderForStoredConversation(after.conversationId);
-    const api = provider === "openrouter" || provider === "ollama" || provider === "strata";
+    const api = provider !== null && !isBrowserChatProvider(provider);
     for (const e of page.events.filter(e => e.turnId === turnId && positionOf(e) >= turn.origin)) {
       const projected = projectReadableEvent(e);
       if (e.kind === "assistant_message" && !projected.unreadable) {

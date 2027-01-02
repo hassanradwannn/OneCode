@@ -4,7 +4,8 @@ import type { SessionSummary } from '../shared/session.js';
 import type { ReasoningEffort } from '../shared/session.js';
 import { isProModel } from '../shared/chat-models.js';
 import { modelContextWindow } from './chat-models.js';
-import type { ChatProvider } from '../shared/chat-provider.js';
+import { isBrowserChatProvider, type ChatProvider } from '../shared/chat-provider.js';
+import { providerContextPolicy } from '../shared/provider-context.js';
 
 /**
  * A short token count in the interface language. Some locales
@@ -25,50 +26,45 @@ export function paintContextMeter(session: SessionSummary | null, config: Config
   const panel = document.getElementById('contextMeterInfo');
   const arc = document.getElementById('contextMeterArc');
   if (!button || !panel || !arc) return;
-  const used = Math.max(0, (provider==='openrouter' || provider==='ollama' || provider==='strata') && apiContext ? apiContext.tokens : session?.contextTokens ?? 0);
+  const api = !isBrowserChatProvider(provider);
+  const used = Math.max(0, api ? apiContext?.tokens ?? 0 : session?.contextTokens ?? 0);
   // The picker owns the next send choice; the recording may still describe the
   // preceding turn (or not exist yet in a new chat).
   const observed = session?.selectedModel;
   const selection = composer ?? (observed?.conversationId === session?.conversationId ? observed : null);
-  const api = provider === 'openrouter' || provider === 'ollama' || provider === 'strata';
-  const localApi = provider === 'ollama' || provider === 'strata';
   const pro = !api && isProModel(selection?.model, selection?.reasoningEffort ?? undefined);
-  const observedLimit = api ? modelContextWindow(provider, selection?.model) ?? (apiContext?.limit || null) : null;
-  const limit = api ? observedLimit ?? 0 : config.sessions.limitTokens;
+  const observedLimit = api ? modelContextWindow(provider, selection?.model) ?? apiContext?.limit : undefined;
+  const { limit, threshold, auto } = providerContextPolicy(config, provider, observedLimit);
+  const showLimit = limit > 0;
   const percent = limit > 0 ? Math.round(used / limit * 100) : 0;
   const boundedPercent = Math.min(100, percent);
-  arc.setAttribute('stroke-dasharray', `${pro || api && !observedLimit ? 0 : boundedPercent * 0.377} 37.7`);
+  arc.setAttribute('stroke-dasharray', `${!showLimit ? 0 : boundedPercent * 0.377} 37.7`);
   const tokens = () => new Intl.NumberFormat(currentLanguage()).format(used);
   const root = document.getElementById('contextMeter')!;
   const values = root.dataset.display === 'values';
   const compact = document.getElementById('contextMeterCompact');
   const short = (value: number) => compactTokens(value, currentLanguage());
-  const counts = () => pro || api && !observedLimit ? short(used) : `${short(used)} / ${short(limit)}`;
+  const counts = () => !showLimit ? short(used) : `${short(used)} / ${short(limit)}`;
   if (compact) {
-    ui(compact, 'textContent', () => values || pro || api && !observedLimit ? counts() : `${percent}%`);
+    ui(compact, 'textContent', () => values || !showLimit ? counts() : `${percent}%`);
   }
-  const description = () => [t('Session context · estimated'), pro
-    ? t('{0} tokens used', [tokens()])
-    : api ? observedLimit
-      ? t('{0} / {1} estimated tokens · {2}% of model context', [tokens(), new Intl.NumberFormat(currentLanguage()).format(limit), percent])
-      : t('Model context unknown until the provider catalog loads')
-    : t('{0} / {1} estimated tokens · {2}% of OneCode reference', [tokens(), new Intl.NumberFormat(currentLanguage()).format(limit), percent]),
-    api ? config.compaction.auto ? localApi ? 'Local context compacts automatically near 68% of the model window; original history is retained' : t('API context compacts automatically near 72% of the model window; original history is retained') : t('Automatic compaction is off; use Compact context to reduce API history') : pro ? t('Auto-compaction off for Pro') : config.compaction.auto
-      ? t('Auto-compaction at {0} tokens', [new Intl.NumberFormat(currentLanguage()).format(config.compaction.autoTokens)])
-    : t('Auto-compaction off'), localApi ? 'The configured local context is capped by the detected model limit.' : api ? t('The upstream model chosen by OpenRouter may have a different effective limit.')
-      : t('This local estimate does not block messages or tools and is not the provider’s context limit.')].join('\n');
-  // One fact per row: the estimate, the limit from Settings, the share, and when compaction starts.
+  const exact = (value: number) => new Intl.NumberFormat(currentLanguage()).format(value);
+  const autoText = () => pro ? t('Auto-compaction off for Pro') : !auto ? t('Auto-compaction off')
+    : threshold ? t('Auto-compaction at {0} tokens', [exact(threshold)]) : t('Automatic compaction enabled');
+  const description = () => [t('Session context · estimated'), showLimit
+    ? t('{0} / {1} estimated tokens · {2}%', [tokens(), exact(limit), percent])
+    : t('{0} tokens used', [tokens()]), autoText()].join('\n');
   ui(document.getElementById('contextTokens')!, 'textContent', () => short(used));
   const limitRow = document.getElementById('contextLimit');
   if (limitRow) {
-    ui(limitRow, 'textContent', () => pro || api && !observedLimit ? '—' : short(limit));
+    ui(limitRow, 'textContent', () => showLimit ? short(limit) : '—');
     const label = limitRow.previousElementSibling;
-    if (label) ui(label, 'textContent', () => api ? t('Selected model context (estimate)') : t('OneCode reference'));
+    if (label) ui(label, 'textContent', () => api ? t('Effective model context (estimate)') : t('OneCode reference'));
   }
-  ui(document.getElementById('contextPercent')!, 'textContent', () => pro || api && !observedLimit ? '—' : `${percent}%`);
-  ui(document.getElementById('contextThreshold')!, 'textContent', () => api ? config.compaction.auto ? localApi ? 'Automatic at ~68%' : t('Automatic at ~72%') : t('Off') : pro ? t('Auto-compaction off for Pro') : config.compaction.auto ? short(config.compaction.autoTokens) : t('Off'));
+  ui(document.getElementById('contextPercent')!, 'textContent', () => showLimit ? String(percent) + '%' : '—');
+  ui(document.getElementById('contextThreshold')!, 'textContent', autoText);
   const progress = panel.querySelector<HTMLElement>('.context-progress')!;
-  progress.hidden = pro || api && !observedLimit;
+  progress.hidden = !showLimit;
   progress.style.setProperty('--context-used', `${boundedPercent}%`);
   progress.setAttribute('aria-valuenow', String(boundedPercent));
   const display = document.getElementById('contextDisplay') as HTMLButtonElement;

@@ -24,7 +24,7 @@ import { desktopAutomationSupported } from './platform.js';
 import { publishPluginSurface, unpublishPluginSurface } from './plugin-refresh.js';
 import { pluginManager } from './plugins/manager.js';
 import { startProviderMcpServers, type ProviderEndpoints } from './mcp/provider-servers.js';
-import { MCP_CHAT_PROVIDERS, DEFAULT_CHAT_PROVIDER, type ChatProvider } from '../shared/chat-provider.js';
+import { MCP_CHAT_PROVIDERS, DEFAULT_CHAT_PROVIDER, isBrowserChatProvider, type ChatProvider } from '../shared/chat-provider.js';
 import { inFlightToolCalls } from './mcp/call-context.js';
 import { canRestartTailscale, restartSystemTailscale } from './tunnel/tailscale-repair.js';
 
@@ -294,7 +294,7 @@ export function liveSurfaceToolNames(id: SurfaceId, provider?: ChatProvider): st
   // Use the endpoint's real exposure projection, not the pre-connection preview
   // catalog. New tools such as save_handoff must enter approval policy with
   // exactly the same enabled declarations that the provider receives.
-  const owner = provider === 'ollama' || provider === 'strata' ? undefined : provider ? endpoint?.providers[provider] : endpoint;
+  const owner = !provider ? endpoint : provider === 'openrouter' || isBrowserChatProvider(provider) ? endpoint?.providers[provider] : undefined;
   owner?.publication?.(id, (_name, _version, _instructions, tools) => names.push(...tools.map(tool => tool.name)));
   return [...new Set(names)];
 }

@@ -4,7 +4,7 @@ import { mcpProvider } from './provider-context.js';
 import { guard, ok, fail, type SurfaceRegistrar } from './kernel.js';
 import { getConfig } from '../config.js';
 import { getSession } from '../session/store.js';
-import { CHAT_PROVIDERS, chatProviderForStoredConversation } from '../../shared/chat-provider.js';
+import { CHAT_PROVIDERS, chatProviderForStoredConversation, isBrowserChatProvider } from '../../shared/chat-provider.js';
 import { REASONING_EFFORTS } from '../../shared/session.js';
 import { chatScheduler } from '../chat-schedules.js';
 
@@ -44,7 +44,7 @@ export function registerAutomationsTool(reg: SurfaceRegistrar): void {
     if (input.action === 'create') {
       if ((input.interval_minutes !== undefined) === (input.cron !== undefined))
         return fail('Specify exactly one cadence: interval_minutes or cron.');
-      if (!input.cron && ['ollama', 'strata', 'openrouter'].includes(provider)) return fail('Use cron for an API fresh-chat job.');
+      if (!input.cron && !isBrowserChatProvider(provider)) return fail('Use cron for an API fresh-chat job.');
       return ok(JSON.stringify(view(await chatScheduler.create(owner, {
         key: input.key, title: input.title, message: input.message, intervalMinutes: input.interval_minutes,
         cron: input.cron, runProvider: input.run_provider, model: input.model, reasoningEffort: input.reasoning_effort }))));

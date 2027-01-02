@@ -136,7 +136,7 @@ export class OllamaClient {
     const body = { model: input.model, messages: ollamaMessages(input.messages), stream,
       ...(input.tools?.length && model.supportsTools ? { tools: input.tools } : {}),
       ...(model.supportedParameters.includes('reasoning') && think !== undefined ? { think } : {}),
-      options: { num_ctx: model.contextLength, num_predict: Math.min(input.maxCompletionTokens ?? 8192, model.maxCompletionTokens ?? 8192) } };
+      options: { num_ctx: Math.min(model.contextLength, input.contextLength ?? model.contextLength), num_predict: Math.min(input.maxCompletionTokens ?? 8192, model.maxCompletionTokens ?? 8192) } };
     const bytes = Buffer.byteLength(JSON.stringify(body));
     if (bytes > 16 * 1024 * 1024) throw new ApiError('REQUEST_TOO_LARGE');
     await this.releaseOtherModels(row, tags, signal);

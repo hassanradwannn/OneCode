@@ -7,8 +7,8 @@ import { enqueueApiWorkerInput, listInputs, failBrowserInput, type InputEntry } 
 import { prepareSessionPrompt } from '../session/prompt.js';
 import { acceptAgentMutation } from '../agent-admission.js';
 import { lookupWorkerWorkspace, validateWorkerWorkspaceLease } from '../worktrees/index.js';
-import { apiProvider, apiInputOwner } from './providers.js';
-import { chatProviderForStoredConversation } from '../../shared/chat-provider.js';
+import { apiProvider, apiInputOwner, apiConversationId } from './providers.js';
+import { chatProviderForStoredConversation, isBrowserChatProvider } from '../../shared/chat-provider.js';
 import { logWarn } from '../logger.js';
 import { scheduleApiInput } from './runner.js';
 
@@ -46,7 +46,8 @@ async function spawn(worker: broker.WorkerSpawn): Promise<void> {
   const provider = providerId && apiProvider(providerId);
   if (!provider || !getConfig().multiAgent.enabled) return;
   const inputId = localId(`api-worker-start/${key(worker)}`);
-  const conversationId = `${provider.id}:${inputId}`;
+  if (provider.endpointId && worker.primeConversationId?.split(':')[1] !== provider.endpointId) return;
+  const conversationId = apiConversationId(provider, inputId);
   const stillOwned = () => getConfig().multiAgent.enabled &&
     (broker.pendingWorkerSpawns().some(row => key(row) === key(worker)) ||
       broker.agentConversation(worker.id, worker.runId) === conversationId &&
@@ -136,12 +137,14 @@ export async function finishApiWorker(entry: InputEntry, result: string, stopped
 export async function recoverApiWorkers(): Promise<void> {
   const entries = await listInputs();
   for (const entry of entries) {
-    if (!entry.chatProvider || !apiProvider(entry.chatProvider)) continue;
+    if (!entry.chatProvider || isBrowserChatProvider(entry.chatProvider)) continue;
     if (entry.state === 'browser' && entry.owner === apiInputOwner(entry.chatProvider))
       await failBrowserInput(entry.id, entry.owner, 'API request interrupted by application restart. Dispatch may have reached the provider; it was not repeated.');
     if (entry.sendAuthorizedAt !== undefined && entry.sessionId) {
       const session = await getSession(entry.sessionId);
-      if (session?.activeTurnId && session.timelineTurns?.[session.activeTurnId]?.questionId === entry.messageId) {
+      const resumeTurnId = entry.apiCompactionResume ? (entry.chatProvider === 'openrouter' ? 'or-' : 'api-') + entry.id : null;
+      if (session?.activeTurnId && (resumeTurnId ? session.activeTurnId === resumeTurnId :
+          session.timelineTurns?.[session.activeTurnId]?.questionId === entry.messageId)) {
         await appendEvent(session.id, { kind: 'chat_error', source: 'app', time: Date.now(), turnId: session.activeTurnId,
           message: { text: 'API_REQUEST_INTERRUPTED', chars: 23, truncated: false } });
         await appendEvent(session.id, { kind: 'turn_end', source: 'app', time: Date.now(),
