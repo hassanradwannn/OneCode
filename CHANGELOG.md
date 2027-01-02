@@ -1,8 +1,8 @@
 # OneCode changelog
 
-## [2.0.7] — 2027-01-02
+## [2.0.8] — 2027-01-02
 
-Fix Steer during long API turns and group Desktop model thinking into one collapsible block per turn. Tool calls, edits, and replies keep their own rows. See [2.0.7 notes](docs/release-notes/v2.0.7.md).
+Stream Strata and Ollama text smoothly in Desktop, fix Steer during long API turns, and group Desktop model thinking into one collapsible block per turn. See [2.0.8 notes](docs/release-notes/v2.0.8.md).
 
 ## [2.0.5] — 2027-01-02
 

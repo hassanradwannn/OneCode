@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { chatProviderForConversation, isLocalApiProvider } from '../../shared/chat-provider.js';
 import { providerContextPolicy } from '../../shared/provider-context.js';
+import type { LocalModelText } from '../../shared/session.js';
 import { setTimeout as wait } from 'node:timers/promises';
 import { getConfig } from "../config.js";
 import { flushDurableName, readDurable, writeDurableNow } from "../durable.js";
@@ -30,6 +31,7 @@ import { compactApiContext, pruneStaleLocalToolOutputs, apiContextNeedsCompactio
 import { apiCompactionProgress } from './compaction-progress.js';
 import { apiUserMessage, assertApiInputSupported, validApiUserParts } from './attachments.js';
 import { DESKTOP_CUA_GUIDANCE, WORKBENCH_TOOL_GUIDANCE } from '../mcp/browser-guidance.js';
+import { localModelStream, LOCAL_MODEL_CHECKPOINT_MS, LOCAL_THINKING_CHARS } from './local-model-stream.js';
 export { apiTurnStatus } from './activity.js';
 
 const MAX_HISTORY_MESSAGES = 20_000;
@@ -326,6 +328,7 @@ async function perform(entry: InputEntry): Promise<void> {
   let turnId: string | null = null;
   let painting = Promise.resolve();
   let paintTimer: ReturnType<typeof setTimeout> | null = null;
+  let liveModel: ReturnType<typeof localModelStream> | undefined;
   let displayed = '', answerId = '', modelId = '';
   let ownedThread: Thread | null = null;
   let responseSaved = false;
@@ -398,6 +401,8 @@ async function perform(entry: InputEntry): Promise<void> {
     const reasoning = model.reasoningEfforts?.find(effort => effort === entry.reasoningEffort);
     if (entry.reasoningEffort && !reasoning) throw new ApiError('MODEL_REASONING_UNAVAILABLE');
     const localApi = isLocalApiProvider(provider.id);
+    if (localApi) liveModel = localModelStream(turn.sessionId, controller.signal);
+    const replyCheckpointMs = localApi ? LOCAL_MODEL_CHECKPOINT_MS : 180;
     let desiredOutput = provider.id === 'ollama' ? 8192 : provider.id === 'strata' ? Math.min(model.maxCompletionTokens ?? 32_768, 32_768) : 65_536, truncatedRounds = 0;
     const refusals = new ApiRefusalWatch();
     const failedRounds = new FailedToolRounds();
@@ -418,6 +423,7 @@ async function perform(entry: InputEntry): Promise<void> {
     const user = await apiUserMessage(submitted, claimed, model, controller.signal);
     let messages: ApiMessage[] = [...thread.messages, user];
     let paintedAt = 0;
+    let replyAnchor: Extract<LocalModelText['anchor'], { kind: 'assistant_message' }> | undefined;
     let browserImages: ApiUserPart[] = [];
     const inferenceMessages = (): ApiMessage[] => {
       const base: ApiMessage[] = [{ role: 'system', content: system }, ...(!accepted ? messages : thread.messages)];
@@ -430,15 +436,24 @@ async function perform(entry: InputEntry): Promise<void> {
       if (!accepted || controller.signal.aborted || !displayed) return;
       paintedAt = Date.now();
       const snapshot = displayed, snapshotId = answerId;
-      painting = painting.then(() => upsertMessageEvent(turn.sessionId, assistantRow(snapshot, snapshotId, messageId, turnId!, model.id, false)))
-        .then(() => notifyChanged(turn.sessionId));
+      painting = painting.then(async () => {
+        const { event } = await upsertMessageEvent(turn.sessionId, assistantRow(snapshot, snapshotId, messageId, turnId!, model.id, false));
+        if (liveModel && answerId === snapshotId && event.kind === 'assistant_message') {
+          if (replyAnchor?.messageId !== snapshotId) replyAnchor = event;
+          liveModel.update(replyAnchor, displayed);
+        }
+        notifyChanged(turn.sessionId);
+      });
       void painting.catch(error => controller.abort(error));
     };
     const paint = (addition: string) => {
+      if (!addition) return;
       displayed += addition; active.activity = { phase: 'responding' };
       if (!accepted) return;
-      if (Date.now() - paintedAt >= 180) flushPaint();
-      else if (!paintTimer) paintTimer = setTimeout(flushPaint, 180 - (Date.now() - paintedAt));
+      if (replyAnchor && replyAnchor.messageId === answerId) liveModel?.update(replyAnchor, displayed);
+      const untilCheckpoint = replyCheckpointMs - (Date.now() - paintedAt);
+      if (untilCheckpoint <= 0) flushPaint();
+      else if (!paintTimer) paintTimer = setTimeout(flushPaint, untilCheckpoint);
     };
     const firstAccepted = async () => {
       if (accepted) return;
@@ -463,6 +478,7 @@ async function perform(entry: InputEntry): Promise<void> {
       controller.signal.throwIfAborted();
       if (!await pendingDirection()) return false;
       clearPaintTimer(); await painting;
+      liveModel?.flush();
       if (displayed) {
         await upsertMessageEvent(turn.sessionId, assistantRow(displayed, answerId, messageId, turn.turnId, model.id, false));
         if (!responseSaved) {
@@ -590,14 +606,24 @@ async function perform(entry: InputEntry): Promise<void> {
       assertApiInputSupported(model, requestMessages);
       let { output, maximum } = apiOutputBudget(model, requestMessages, declarations, desiredOutput);
       let dispatchedAt = 0;
-      let thinkingText = '', lastThinkingAt = 0;
+      let thinkingText = '', lastThinkingAt = 0, savedThinkingChars = 0;
+      let thinkingAnchor: Extract<LocalModelText['anchor'], { kind: 'progress' }> | undefined;
+      const thinkingId = () => `api-thinking:${turn.turnId}:${answerId}`;
       const publishThinking = () => {
-        if (!accepted || !thinkingText || controller.signal.aborted) return;
+        if (!accepted || !thinkingText || thinkingText.length === savedThinkingChars) return;
         lastThinkingAt = Date.now();
-        const text = thinkingText.slice(0, 64000), progressId = `api-thinking:${turn.turnId}:${answerId}`;
+        const text = thinkingText.slice(0, LOCAL_THINKING_CHARS), progressId = thinkingId();
         const chars = thinkingText.length;
-        painting = painting.then(() => appendEvent(turn.sessionId, { kind: 'progress', source: 'app', time: Date.now(),
-          turnId: turn.turnId, progressId, message: { text, chars, truncated: chars > text.length } })).then(() => notifyChanged(turn.sessionId));
+        savedThinkingChars = chars;
+        painting = painting.then(async () => {
+          const event = await appendEvent(turn.sessionId, { kind: 'progress', source: 'app', time: Date.now(),
+            turnId: turn.turnId, progressId, message: { text, chars, truncated: chars > text.length } });
+          if (liveModel && thinkingId() === progressId && event.kind === 'progress') {
+            if (thinkingAnchor?.progressId !== progressId) thinkingAnchor = event;
+            liveModel.update(thinkingAnchor, thinkingText);
+          }
+          notifyChanged(turn.sessionId);
+        });
         void painting.catch(error => controller.abort(error));
       };
       let inference: AbortController | null = null;
@@ -629,7 +655,8 @@ async function perform(entry: InputEntry): Promise<void> {
         }, onText: paint,
         ...(localApi ? { onThinking: (addition: string) => {
           thinkingText += addition;
-          if (Date.now() - lastThinkingAt >= 750) publishThinking();
+          if (thinkingAnchor && thinkingAnchor.progressId === thinkingId()) liveModel?.update(thinkingAnchor, thinkingText);
+          if (Date.now() - lastThinkingAt >= LOCAL_MODEL_CHECKPOINT_MS) publishThinking();
         } } : {}),
         onDispatch: requestBytes => {
           networkAttempted = true;
@@ -657,7 +684,7 @@ async function perform(entry: InputEntry): Promise<void> {
       for (;;) {
         controller.signal.throwIfAborted();
         try {
-          thinkingText = ''; lastThinkingAt = 0;
+          thinkingText = ''; lastThinkingAt = 0; savedThinkingChars = 0;
           inference = localApi ? new AbortController() : null;
           const request = inference;
           if (request) {
@@ -759,6 +786,7 @@ async function perform(entry: InputEntry): Promise<void> {
       }
       clearPaintTimer();
       await painting;
+      liveModel?.flush();
       if (response.finishReason === 'length') {
         if (displayed || resultContent) {
           await upsertMessageEvent(turn.sessionId, assistantRow(displayed || resultContent, answerId, messageId, turn.turnId, model.id, false));
@@ -914,6 +942,7 @@ async function perform(entry: InputEntry): Promise<void> {
       await persistCriticalSwarmNow().catch(() => false);
     }
     if (accepted && turnId) {
+      await painting.catch(() => undefined);
       if (displayed && answerId && conversationId) {
         const question = await readLatestUserMessage(entry.sessionId).catch(() => null);
         if (question?.messageId) await upsertMessageEvent(entry.sessionId,
@@ -935,6 +964,7 @@ async function perform(entry: InputEntry): Promise<void> {
     // A result never included in a validated model request must be eligible for re-offer.
     for (const receipt of publications) receipt.failed = true;
     clearPaintTimer();
+    liveModel?.flush();
     dropWorkerStop?.();
     if (controllers.get(entry.id) === active) controllers.delete(entry.id);
     if (active.manualCompaction && !active.manualCompaction.signal.aborted && !controller.signal.aborted && conversationId) {

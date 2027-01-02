@@ -79,7 +79,7 @@ import type {
   Handoff,
   MessageReference,
   RunningToolActivity,
-  SessionChange,
+  SessionChange, LocalModelText,
   SessionEvent,
   SessionSearchLocation,
   SessionSummary,
@@ -4072,10 +4072,96 @@ function paintAgentFilter(): void {
 }
 
 function visibleEvents(): SessionEvent[] {
-  const visible = events.filter(event => event.kind !== 'chat_error' || hasChatErrorEvidence(event));
+  const visible = withLocalModelAnchors(events).filter(event => event.kind !== 'chat_error' || hasChatErrorEvidence(event));
   if (agentFilter === null) return visible;
   if (agentFilter === UNATTRIBUTED) return visible.filter((event) => !event.agent);
   return visible.filter((event) => event.agent === agentFilter);
+}
+
+let localModelSelection = -1;
+let localModelPaintQueued = false;
+const localModelText = new Map<string, LocalModelText>();
+const localTextPainted = new WeakMap<Element, string>();
+
+function localModelTextKey(event: SessionEvent): string | undefined {
+  if (event.kind === 'progress') return event.progressId;
+  if (event.kind === 'assistant_message') return event.messageId;
+  return undefined;
+}
+
+function localModelTextVisible(): boolean {
+  return visible && selectedId !== null && detailFor === selectedId && historyBefore === null && agentFilter === null &&
+    localModelSelection === selectionGeneration && timelineShown();
+}
+
+/** Drafts use their recorded position. Only saved rows update the history cursor. */
+function withLocalModelAnchors(rows: SessionEvent[]): SessionEvent[] {
+  if (!localModelText.size || !localModelTextVisible()) return rows;
+  const saved = new Map<string, LocalModelText['anchor']>();
+  const ended = new Set<string>();
+  for (const row of rows) {
+    if (row.kind === 'turn_end' && row.turnId) ended.add(row.turnId);
+    if (row.kind !== 'assistant_message' && row.kind !== 'progress') continue;
+    const key = localModelTextKey(row);
+    if (key && localModelText.has(key)) saved.set(key, row);
+  }
+  const anchors: SessionEvent[] = [];
+  for (const [key, { anchor, text }] of localModelText) {
+    const recorded = saved.get(key);
+    if (anchor.turnId && ended.has(anchor.turnId) || recorded?.kind === 'assistant_message' && recorded.final ||
+        recorded && recorded.message.text.length >= text.length) {
+      localModelText.delete(key);
+    } else if (!recorded) anchors.push(anchor);
+  }
+  return anchors.length ? [...rows, ...anchors].sort((a, b) => positionOf(a) - positionOf(b)) : rows;
+}
+
+function localModelTextBody(anchor: LocalModelText['anchor']): Element | undefined {
+  if (anchor.kind === 'progress') {
+    const row = rowCache.get(`model-thinking:turn:${anchor.turnId}`)?.row;
+    return row && [...(row.lastElementChild?.children ?? [])].find(part =>
+      (part as HTMLElement).dataset.progressId === anchor.progressId);
+  }
+  const row = rowCache.get(itemKey({ kind: 'event', event: anchor }))?.row;
+  return row?.querySelector('.said > .msg') ?? undefined;
+}
+
+function paintLocalModelText(): void {
+  if (!localModelTextVisible()) return;
+  for (const { anchor, text } of localModelText.values()) {
+    const target = localModelTextBody(anchor);
+    if (!target || localTextPainted.get(target) === text || text === anchor.message.text) continue;
+    if (anchor.kind === 'progress') {
+      target.textContent = (target.previousElementSibling ? '\n\n' : '') + text;
+      localTextPainted.set(target, text);
+    } else {
+      const next = eventBody({ ...anchor, message: { text, chars: text.length, truncated: false } }).querySelector('.msg');
+      if (next) { target.replaceWith(next); localTextPainted.set(next, text); }
+    }
+  }
+}
+
+function receiveLocalModelText(snapshot: LocalModelText): void {
+  if (!visible || snapshot.sessionId !== selectedId) return;
+  const key = localModelTextKey(snapshot.anchor);
+  if (!key) return;
+  if (localModelSelection !== selectionGeneration) {
+    localModelSelection = selectionGeneration;
+    localModelText.clear();
+  }
+  localModelText.set(key, snapshot);
+  // Frames from old phases fall away as their transcript checkpoints arrive.
+  if (localModelText.size > 8) localModelText.delete(localModelText.keys().next().value!);
+  if (localModelPaintQueued) return;
+  localModelPaintQueued = true;
+  // The runner already paces these updates. Paint even when Chromium delays frame callbacks.
+  queueMicrotask(() => {
+    localModelPaintQueued = false;
+    if (!localModelTextVisible()) return;
+    withLocalModelAnchors(events);
+    if ([...localModelText.values()].some(({ anchor }) => !localModelTextBody(anchor))) paintDetail();
+    else paintLocalModelText();
+  });
 }
 
 /** Eviction follows the measured reader viewport, not an arbitrary half-page.
@@ -4180,7 +4266,11 @@ function modelThinkingText(block: ModelThinkingBlock): string {
 function modelThinkingRow(block: ModelThinkingBlock, previous?: HTMLElement): HTMLElement {
   const row = previous ?? el('details', 'local-model-thinking');
   if (!previous) row.append(el('summary', '', () => t('Model thinking')), el('div', 'model-thinking-body'));
-  row.lastElementChild!.textContent = modelThinkingText(block);
+  row.lastElementChild!.replaceChildren(...block.snapshots.map((snapshot, index) => {
+    const part = el('span', '', (index ? '\n\n' : '') + snapshot.message.text);
+    part.dataset.progressId = snapshot.progressId;
+    return part;
+  }));
   return row;
 }
 
@@ -5006,6 +5096,7 @@ function paintDetail(followBottom = historyBefore === null): void {
   placeTurnLines(timelineRows, workedSeconds);
   reconcileChildren($('timeline'), groupImageRows(renderRounds(timelineRows, tracesFor === selectedId ? traces : {}, turnWorking,
     turnWorking ? openTurnId(events) : null, selectedId, toolGroups, sayRows, true)));
+  paintLocalModelText();
   // Rounds that arrive after this paint enter with a fade; the chat as it opened does not.
   roundsEnter = timelineRows.length > 0;
   paintPendingInputs();
@@ -8242,6 +8333,7 @@ export function initChat(next: Deps): void {
   });
 
   api.onSessionChanged(scheduleReload);
+  api.onLocalModelText?.(receiveLocalModelText);
   api.onBackgroundProcessesChanged(refreshBackgroundProcesses);
   api.onTaskProgress(progress => {
     if (!goalProgress || progress.requestId !== goalProgress.requestId || goalProgress.selection !== selectionGeneration) return;

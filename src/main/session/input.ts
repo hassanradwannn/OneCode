@@ -304,15 +304,18 @@ const geminiInput = (conversationId: string | null | undefined): boolean =>
 export function configureInputDelivery(hooks: InputDeliveryHooks): void { deliveryHooks = hooks; }
 /** One delivery policy for composer presentation, admission and the final send fence. */
 export async function sessionInputPolicy(sessionId: string, observedActivity?: InputActivity, authoredAt?: number): Promise<{ queueAtFinish: boolean; canInject: boolean; injectionTurnId: string | null; directTurn: InputEntry['directTurn'] | null; browserAllowed: boolean; settled: boolean }> {
+  const unavailable = { queueAtFinish: false, canInject: false, injectionTurnId: null, directTurn: null, browserAllowed: false, settled: false };
+  const initial = await getSession(sessionId);
+  if (!initial?.conversationId || isChatBlocked(initial.conversationId)) return unavailable;
+  if (!isBrowserChatProvider(chatProviderForConversation(initial.conversationId))) {
+    const directTurn = apiSteeringSource(initial, initial.activeTurnId);
+    const executing = runningToolProgress(initial.conversationId) !== null;
+    return { queueAtFinish: false, canInject: false, injectionTurnId: null, directTurn,
+      browserAllowed: !initial.activeTurnId && !executing, settled: !initial.activeTurnId && !executing };
+  }
   const [end] = await readRecentEvents(sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
   const session = await getSession(sessionId);
-  if (!session?.conversationId || isChatBlocked(session.conversationId)) return { queueAtFinish: false, canInject: false, injectionTurnId: null, directTurn: null, browserAllowed: false, settled: false };
-  if (!isBrowserChatProvider(chatProviderForConversation(session.conversationId))) {
-    const directTurn = session.activeTurnId ? await steeringSource(sessionId, session.conversationId, session.activeTurnId) : null;
-    const executing = runningToolProgress(session.conversationId) !== null;
-    return { queueAtFinish: false, canInject: false, injectionTurnId: null, directTurn,
-      browserAllowed: !session.activeTurnId && !executing, settled: !session.activeTurnId && !executing };
-  }
+  if (session?.conversationId !== initial.conversationId || isChatBlocked(session.conversationId)) return unavailable;
   const activity = observedActivity ?? deliveryHooks?.activity?.(session) ?? { possible: !!session.activeTurnId, exact: !!session.activeTurnId };
   const stopped = session.finishTurn?.released === true;
   const selection = session.selectedModel?.conversationId === session.conversationId ? session.selectedModel : null;
@@ -364,7 +367,7 @@ export async function sessionInputPolicy(sessionId: string, observedActivity?: I
   if (authoredNativeIdle) { canInject = false; injectionTurnId = null; }
   const current = await getSession(sessionId);
   if (current?.conversationId !== session.conversationId || current?.activeTurnId !== session.activeTurnId)
-    return { queueAtFinish: false, canInject: false, injectionTurnId: null, directTurn: null, browserAllowed: false, settled: false };
+    return unavailable;
   const settled = (terminal && (((end.outcome === 'completed' || end.outcome === 'stalled') && !activity.possible && !activity.exact) ||
     (end.outcome === 'failed' && end.reason === 'thinking_failed'))) ||
     (!astra && !!completed && !activity.possible && !activity.exact);
@@ -379,17 +382,21 @@ export async function sessionInputPolicy(sessionId: string, observedActivity?: I
     // comparison would leave the composer unsettled after the activity clock stopped.
     settled: settled && !executing && (!!completed || (session.lastToolCallAt ?? 0) <= (end?.time ?? 0)) };
 }
+/** An API turn's start can fall outside the recent journal. Its recorder owns the current identity. */
+function apiSteeringSource(session: SessionSummary, turnId: SessionSummary['activeTurnId']): InputEntry['directTurn'] | null {
+  if (!turnId || session.activeTurnId !== turnId) return null;
+  const turn = session.timelineTurns?.[turnId];
+  const question = session.nativeQuestion;
+  return turn && turn.endOrigin === undefined && question &&
+    turn.questionId === question.messageId && question.origin <= turn.origin
+    ? { id: turnId, startedAt: turn.time, questionId: question.messageId } : null;
+}
+
 /** Freeze only the actual canonical live task; a retained activity grant is insufficient. */
 async function steeringSource(sessionId: string, conversationId: string, turnId: string): Promise<InputEntry['directTurn'] | null> {
   if (!isBrowserChatProvider(chatProviderForConversation(conversationId))) {
     const session = await getSession(sessionId);
-    if (session?.conversationId !== conversationId || session.activeTurnId !== turnId) return null;
-    // API turns are recorded by OneCode. Their start can fall outside the recent journal window.
-    const turn = session.timelineTurns?.[turnId];
-    const question = session.nativeQuestion;
-    return turn && turn.endOrigin === undefined && question &&
-      turn.questionId === question.messageId && question.origin <= turn.origin
-      ? { id: turnId, startedAt: turn.time, questionId: question.messageId } : null;
+    return session?.conversationId === conversationId ? apiSteeringSource(session, turnId) : null;
   }
   const [boundary] = await readRecentEvents(sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
   const question = await readLatestUserMessage(sessionId);

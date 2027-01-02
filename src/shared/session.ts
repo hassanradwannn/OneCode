@@ -884,6 +884,13 @@ export interface SessionChange {
   allTranscripts?: true;
 }
 
+export interface LocalModelText {
+  sessionId: string;
+  /** The durable start of this reply or thinking phase. */
+  anchor: Extract<SessionEvent, { kind: 'assistant_message' | 'progress' }>;
+  text: string;
+}
+
 export interface HandoffProvenance {
   /** Absent only on legacy handoffs; never eligible for a new provider-scoped save. */
   sourceReceipt?: ContinuationSourceReceipt;

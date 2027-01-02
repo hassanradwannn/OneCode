@@ -24,7 +24,7 @@ import type { NativeMediaItem, NativeMediaSaveResult, NativeVideoPlayback, Nativ
 import type { WorkbenchBrowserBounds, WorkbenchBrowserContext, WorkbenchBrowserState, WorkbenchViewportMode } from '../shared/workbench-browser.js';
 import type { PetLibraryState, PetOverlayControlState, PetRuntimeAsset } from '../shared/pets.js';
 import type { SkillSummary, ManagedSkill, GitHubSkillUpdateCheck, SkillLibrary, SkillsDraftScope } from '../shared/skills.js';
-import type { RunningToolActivity, SessionChange, SessionSearchReply, SessionSearchLocation, ToolEditReview } from '../shared/session.js';
+import type { LocalModelText, RunningToolActivity, SessionChange, SessionSearchReply, SessionSearchLocation, ToolEditReview } from '../shared/session.js';
 import type { WorkspaceDeliverables, WorkspaceDocument } from '../shared/workspace-link.js';
 import type { TurnFileChange } from '../shared/turn-changes.js';
 import type { TurnTrace } from '../shared/turn-trace.js';
@@ -539,6 +539,11 @@ const api = {
     const wrapped = (_event: unknown, change?: SessionChange): void => listener(change);
     ipcRenderer.on('session:changed', wrapped);
     return () => ipcRenderer.removeListener('session:changed', wrapped);
+  },
+  onLocalModelText: (listener: (snapshot: LocalModelText) => void): (() => void) => {
+    const wrapped = (_event: unknown, snapshot: LocalModelText): void => listener(snapshot);
+    ipcRenderer.on('session:localModelText', wrapped);
+    return () => ipcRenderer.removeListener('session:localModelText', wrapped);
   },
   onWriteSession: (listener: (id: string) => void): (() => void) => {
     const wrapped = (_event: unknown, id: string): void => listener(id);
