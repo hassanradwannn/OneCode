@@ -16,6 +16,12 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.0.6': {
+    lead: () => 'Collapse model thinking in the Desktop app.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'One thinking block per turn', text: () => 'Desktop groups model thinking in one block while tool calls, edits, and replies stay visible in the timeline.' }
+    ]
+  },
   '2.0.5': {
     lead: () => 'Browse your chats in Remote and manage context in Models & providers.',
     highlights: [

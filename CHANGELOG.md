@@ -1,5 +1,9 @@
 # OneCode changelog
 
+## [2.0.6] — 2027-01-02
+
+Group Desktop model thinking into one collapsible block per turn. Tool calls, edits, and replies keep their own rows. See [2.0.6 notes](docs/release-notes/v2.0.6.md).
+
 ## [2.0.5] — 2027-01-02
 
 Restore Remote chat lists for installations with API chats and put context settings with their providers. See [2.0.5 notes](docs/release-notes/v2.0.5.md).
