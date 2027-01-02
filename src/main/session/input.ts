@@ -381,6 +381,16 @@ export async function sessionInputPolicy(sessionId: string, observedActivity?: I
 }
 /** Freeze only the actual canonical live task; a retained activity grant is insufficient. */
 async function steeringSource(sessionId: string, conversationId: string, turnId: string): Promise<InputEntry['directTurn'] | null> {
+  if (!isBrowserChatProvider(chatProviderForConversation(conversationId))) {
+    const session = await getSession(sessionId);
+    if (session?.conversationId !== conversationId || session.activeTurnId !== turnId) return null;
+    // API turns are recorded by OneCode. Their start can fall outside the recent journal window.
+    const turn = session.timelineTurns?.[turnId];
+    const question = session.nativeQuestion;
+    return turn && turn.endOrigin === undefined && question &&
+      turn.questionId === question.messageId && question.origin <= turn.origin
+      ? { id: turnId, startedAt: turn.time, questionId: question.messageId } : null;
+  }
   const [boundary] = await readRecentEvents(sessionId, 1, { kinds: ['turn_start', 'turn_end'] });
   const question = await readLatestUserMessage(sessionId);
   const session = await getSession(sessionId);

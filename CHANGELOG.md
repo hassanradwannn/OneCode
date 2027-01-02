@@ -1,8 +1,8 @@
 # OneCode changelog
 
-## [2.0.6] — 2027-01-02
+## [2.0.7] — 2027-01-02
 
-Group Desktop model thinking into one collapsible block per turn. Tool calls, edits, and replies keep their own rows. See [2.0.6 notes](docs/release-notes/v2.0.6.md).
+Fix Steer during long API turns and group Desktop model thinking into one collapsible block per turn. Tool calls, edits, and replies keep their own rows. See [2.0.7 notes](docs/release-notes/v2.0.7.md).
 
 ## [2.0.5] — 2027-01-02
 

@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.0.7': {
+    lead: () => 'Steer long API turns and collapse model thinking in the Desktop app.',
+    highlights: [
+      { icon: 'i-retry', title: () => 'Steer long API turns', text: () => 'OneCode recognizes the current turn when you steer a chat with a long history of tool activity.' },
+      { icon: 'i-chat', title: () => 'One thinking block per turn', text: () => 'Desktop groups model thinking in one block while tool calls, edits, and replies stay visible in the timeline.' }
+    ]
+  },
   '2.0.6': {
     lead: () => 'Collapse model thinking in the Desktop app.',
     highlights: [
