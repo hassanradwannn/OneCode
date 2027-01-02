@@ -1,0 +1,141 @@
+name: Build macOS 2.0.8 on the verified published runtime
+
+on:
+  push:
+    branches: [prep/macos-staging-2.0.8]
+
+permissions:
+  contents: read
+
+env:
+  SOURCE_REF: 2d202a88b9b67e5cc5a6e221b6ce33afdde688da
+  BASE_SOURCE: 35b5d99a97b32a58ee0e0cd9b5c6ca169aa9a579
+  RELEASE_ID: '507513561'
+  RELEASE_TAG: v2.0.8
+  GOMAXPROCS: '2'
+  NODE_OPTIONS: --max-old-space-size=4096
+
+jobs:
+  build:
+    name: macOS ${{ matrix.arch }} compatible base and capsule
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    timeout-minutes: 36
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: workflow-source
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.SOURCE_REF }}
+          path: app-source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 24.22.0
+          architecture: ${{ matrix.arch }}
+          package-manager-cache: false
+          cache: npm
+          cache-dependency-path: app-source/package-lock.json
+      - name: Build the application from the exact release source
+        working-directory: app-source
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_REF"
+          immutable_sources=(
+            native electron-builder.yml electron.vite.config.ts resources/updater src/main/bootstrap.ts
+            scripts/afterpack-hotfix-runtime.mjs scripts/afterpack-macos-adhoc-seal.mjs
+            scripts/prepare-macos-desktop-helper.mjs scripts/prepare-packaging-native.mjs scripts/stage-cua-driver.mjs
+            scripts/fetch-node-runtime.mjs scripts/fetch-ripgrep.mjs scripts/fetch-tunnel-client.mjs scripts/packaging-versions.mjs
+          )
+          git diff --exit-code "$BASE_SOURCE" "$SOURCE_REF" -- "${immutable_sources[@]}"
+          npm ci
+          node scripts/package.mjs --platform darwin --arch "$ARCH" --dir
+      - name: Reuse the verified 2.0.0 native files and make the DMG and capsule
+        working-directory: app-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          qa="$(mktemp -d "$RUNNER_TEMP/onecode-compatible-mac.XXXXXX")"
+          qa="$(cd "$qa" && pwd -P)"
+          mkdir "$qa/base" "$qa/mount"
+          old_dmg="OneCode-macOS-$ARCH.dmg"
+          old_receipt="OneCode-macOS-Base-$ARCH.json"
+          gh release download v2.0.0 --repo "$GITHUB_REPOSITORY" --dir "$qa/base" \
+            --pattern "$old_dmg" --pattern "$old_receipt" --pattern 'SHA256SUMS.txt'
+          (
+            cd "$qa/base"
+            grep -E "  OneCode-macOS-($ARCH\.dmg|Base-$ARCH\.json)$" SHA256SUMS.txt > base.sha256
+            test "$(wc -l < base.sha256)" -eq 2
+            shasum -a 256 -c base.sha256
+          )
+          hdiutil verify "$qa/base/$old_dmg" -quiet
+          hdiutil attach "$qa/base/$old_dmg" -readonly -nobrowse -mountpoint "$qa/mount" -quiet
+          trap 'hdiutil detach "$qa/mount" -quiet || true' EXIT
+          codesign --verify --deep --strict "$qa/mount/OneCode.app"
+          new_app="$PWD/release/mac/OneCode.app"
+          if [[ "$ARCH" == arm64 ]]; then new_app="$PWD/release/mac-arm64/OneCode.app"; fi
+          node ../workflow-source/scripts/reuse-macos-release-runtime.mjs "$PWD" "$qa/mount/OneCode.app" "$new_app" \
+            "$qa/base/$old_receipt" "$BASE_SOURCE"
+          hdiutil detach "$qa/mount" -quiet
+          trap - EXIT
+          node scripts/smoke-packaged-runtime.mjs --platform darwin --arch "$ARCH"
+          node node_modules/electron-builder/out/cli/cli.js --mac dmg "--$ARCH" --prepackaged "$new_app" --publish never
+          node scripts/prepare-macos-release.mjs prepare release "$ARCH" 2.0.0
+      - name: Boot the new DMG and upload the verified draft assets
+        working-directory: app-source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          qa="$(mktemp -d "$RUNNER_TEMP/onecode-released-mac.XXXXXX")"
+          qa="$(cd "$qa" && pwd -P)"
+          mkdir "$qa/mount"
+          dmg="OneCode-macOS-$ARCH.dmg"
+          hdiutil verify "release/$dmg" -quiet
+          hdiutil attach "release/$dmg" -readonly -nobrowse -mountpoint "$qa/mount" -quiet
+          trap 'hdiutil detach "$qa/mount" -quiet || true' EXIT
+          ditto "$qa/mount/OneCode.app" "$qa/OneCode.app"
+          hdiutil detach "$qa/mount" -quiet
+          codesign --verify --deep --strict "$qa/OneCode.app"
+          mkdir "$qa/profile"
+          printf '%s\n' '{"ui":{"autoConnect":false}}' > "$qa/profile/config.json"
+          ONECODE_USER_DATA="$qa/profile" "$qa/OneCode.app/Contents/MacOS/OneCode" > "$qa/startup.log" 2>&1 &
+          pid="$!"
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..55}; do
+            if ! kill -0 "$pid" 2>/dev/null || grep -q 'window loaded' "$qa/profile/app.log" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          grep -q 'window loaded' "$qa/profile/app.log" || { tail -n 60 "$qa/startup.log"; exit 1; }
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/releases/$RELEASE_ID" --jq 'select(.draft and .tag_name == "v2.0.8") | .target_commitish')" = "$SOURCE_REF"
+          test "$(gh api "$api/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$SOURCE_REF"
+          cd release
+          shasum -a 256 "$dmg" "OneCode-macOS-Base-$ARCH.json" "OneCode-macOS-Hotfix-$ARCH.zip" \
+            "OneCode-macOS-Hotfix-$ARCH.unsigned.json" > "SHA256SUMS-darwin-$ARCH.txt"
+          shasum -a 256 -c "SHA256SUMS-darwin-$ARCH.txt"
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "$dmg" "OneCode-macOS-Base-$ARCH.json" "OneCode-macOS-Hotfix-$ARCH.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-${{ matrix.arch }}-signing-records
+          path: |
+            app-source/release/OneCode-macOS-Base-${{ matrix.arch }}.json
+            app-source/release/OneCode-macOS-Hotfix-${{ matrix.arch }}.unsigned.json
+            app-source/release/SHA256SUMS-darwin-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 7
