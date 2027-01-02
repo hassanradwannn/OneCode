@@ -201,7 +201,9 @@ async function sessionList(params: URLSearchParams): Promise<ControlApiSessionLi
   const pressure = new Map(page.pressure.map((entry) => [entry.id, entry]));
   return {
     sessions: page.sessions.map((summary) => {
-      const { level, advisory, limit } = pressure.get(summary.id)!;
+      // The sidebar only has pressure for browser recordings. API usage is
+      // projected from the model's working context when the chat is opened.
+      const { level, advisory, limit } = pressure.get(summary.id) ?? { level: 'ok', advisory: 0, limit: 0 };
       return { ...projectSession(summary), pressure: { level, advisory, limit } };
     }),
     total: page.total,

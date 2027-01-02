@@ -151,6 +151,7 @@ export interface ControlApiSession {
 }
 
 export interface ControlApiSessionList {
+  /** A zero limit means the chat has no sidebar pressure measurement. */
   sessions: Array<ControlApiSession & { pressure: { level: string; advisory: number; limit: number } }>;
   total: number;
   /** Pass back as `cursor` for the next page; null on the last page. */

@@ -16,6 +16,13 @@ interface Highlight { icon: string; title: () => string; text: () => string }
 interface Release { lead: () => string; highlights: Highlight[] }
 
 const RELEASES: Readonly<Record<string, Release>> = {
+  '2.0.5': {
+    lead: () => 'Browse your chats in Remote and manage context in Models & providers.',
+    highlights: [
+      { icon: 'i-chat', title: () => 'Remote chat list', text: () => 'The chat list loads when browser and API chats appear on the same page.' },
+      { icon: 'i-retry', title: () => 'Context by provider', text: () => 'Find context controls with each provider. The desktop meter shows Used, Max, and one automatic compaction line.' }
+    ]
+  },
   '2.0.4': {
     lead: () => 'Set context limits per provider and continue API tasks after compaction.',
     highlights: [

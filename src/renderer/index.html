@@ -1246,16 +1246,18 @@
                 <div class="setting"><span class="setting-text"><b id="defaultChatReasoningTitle">Default effort</b><em>Uses the effort levels available for this model.</em></span><select id="defaultChatReasoning" aria-labelledby="defaultChatReasoningTitle"><option value="">Automatic</option></select></div>
               </div>
               <div class="setting"><span class="setting-text"><b>Available models</b><em id="chatModelStatus">Read model choices from the selected provider account.</em></span><button class="btn" id="refreshChatModels" type="button">Refresh</button></div>
-            <div class="setting"><span class="setting-text"><b>Provider accounts</b><em>Manage provider sign-in and connections.</em></span><button class="btn" id="providerSetupJump" type="button">Open Setup</button></div>
+              <div class="setting"><span class="setting-text"><b>Provider accounts</b><em>Manage provider sign-in and connections.</em></span><button class="btn" id="providerSetupJump" type="button">Open Setup</button></div>
+              <div id="providerContextSettings" class="provider-context-slot" hidden></div>
             </div>
             <details class="settings-advanced" id="ollamaOptions">
               <summary>Local models · Ollama</summary>
               <div class="settings-surface pane">
                 <label class="setting"><span class="setting-text"><b>Enable Ollama</b><em>Use only detected models stored on this computer. No cloud inference or automatic downloads.</em></span><input type="checkbox" id="ollamaEnabled"></label>
                 <label class="setting"><span class="setting-text"><b>Local server port</b><em>Connect to 127.0.0.1 on this computer.</em></span><input id="ollamaPort" type="number" min="1" max="65535" value="11434"></label>
-                <label class="setting"><span class="setting-text"><b>Maximum context</b><em>Caps the runtime context by each model's advertised limit. Larger windows use more RAM and VRAM.</em></span><select id="ollamaContext"><option value="4096">4K</option><option value="8192">8K</option><option value="16384">16K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option><option value="262144">256K</option></select></label>
+                <label class="setting"><span class="setting-text"><b>Runtime context ceiling</b><em>Caps the runtime context by each model's advertised limit. Larger windows use more RAM and VRAM.</em></span><select id="ollamaContext"><option value="4096">4K</option><option value="8192">8K</option><option value="16384">16K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option><option value="262144">256K</option></select></label>
                 <div class="setting"><span class="setting-text"><b>Detected local models</b><em id="ollamaStatus" role="status">Enable Ollama to check for installed models.</em></span><button id="ollamaRefresh" class="btn" type="button">Detect models</button></div>
                 <div id="ollamaModelDetails" class="setting" style="display:block" hidden></div>
+                <div class="provider-context-slot" data-provider-context="ollama"></div>
               </div>
             </details>
             <details class="settings-advanced" id="strataOptions">
@@ -1263,9 +1265,10 @@
               <div class="settings-surface pane">
                 <label class="setting"><span class="setting-text"><b>Enable Strata</b><em>Connect directly to your local Strata inference server (tools, vision, thinking levels, and compact local context).</em></span><input type="checkbox" id="strataEnabled"></label>
                 <label class="setting"><span class="setting-text"><b>Local server port</b><em>Connect to 127.0.0.1 on this computer (default 8080).</em></span><input id="strataPort" type="number" min="1" max="65535" value="8080"></label>
-                <label class="setting"><span class="setting-text"><b>Maximum context</b><em>Drag to cap runtime context up to 1M tokens (bounded by Strata’s loaded context limit).</em></span><div style="display:flex;align-items:center;gap:10px;min-width:210px"><input id="strataContext" type="range" min="8192" max="1048576" step="8192" value="131072" style="flex:1;accent-color:var(--accent)" /><output id="strataContextValue" for="strataContext" style="min-width:44px;text-align:right;font-variant-numeric:tabular-nums">128K</output></div></label>
+                <label class="setting"><span class="setting-text"><b>Runtime context ceiling</b><em>Drag to cap runtime context up to 1M tokens (bounded by Strata’s loaded context limit).</em></span><div style="display:flex;align-items:center;gap:10px;min-width:210px"><input id="strataContext" type="range" min="8192" max="1048576" step="8192" value="131072" style="flex:1;accent-color:var(--accent)" /><output id="strataContextValue" for="strataContext" style="min-width:44px;text-align:right;font-variant-numeric:tabular-nums">128K</output></div></label>
                 <div class="setting"><span class="setting-text"><b>Detected Strata model</b><em id="strataStatus" role="status">Enable Strata to detect your running local server.</em></span><button id="strataRefresh" class="btn" type="button">Detect models</button></div>
                 <div id="strataModelDetails" class="setting" style="display:block" hidden></div>
+                <div class="provider-context-slot" data-provider-context="strata"></div>
               </div>
             </details>
             <details class="settings-advanced" id="compatibleApiOptions">
@@ -1286,14 +1289,16 @@
                 </form>
                 <div class="setting"><span class="setting-text"><b>Detected models</b><em id="compatibleApiStatus" role="status">Enter an API base URL to detect models.</em></span>
                   <button id="compatibleRefresh" type="button" class="btn">Detect models</button></div>
+                <div class="provider-context-slot" data-provider-context="openai-compatible"></div>
               </div>
             </details>
             <details class="settings-advanced" id="automationApiOptions">
-              <summary>API for automation</summary>
+              <summary>OpenRouter</summary>
               <div class="settings-surface pane">
-                <div class="setting">
+                <div class="provider-context-slot" data-provider-context="openrouter"></div>
+                <div class="setting automation-api-provider">
                 <span class="setting-text">
-                <b id="goalProviderTitle">API provider</b>
+                <b id="goalProviderTitle">Automation provider</b>
                 <em>Choose OpenRouter or an OpenAI-compatible endpoint.</em>
                 </span>
                 <select id="goalProvider" aria-labelledby="goalProviderTitle">
@@ -1355,6 +1360,17 @@
                 </div>
               </div>
             </details>
+            <details class="settings-advanced" id="contextDefaults">
+              <summary>Compaction defaults</summary>
+              <div class="settings-surface pane">
+                <div class="setting">
+                  <span class="setting-text"><b id="autoCompactTitle">Default automatic compaction</b><em id="autoCompactHint"></em></span>
+                  <input id="autoCompactTokens" aria-labelledby="autoCompactTitle" class="num" type="number" min="10000" max="4000000" step="10000" />
+                  <span class="unit">tokens</span>
+                  <span class="sw"><input type="checkbox" id="autoCompact" aria-labelledby="autoCompactTitle" /><i></i></span>
+                </div>
+              </div>
+            </details>
           </div>
         </section>
         <section class="panel task-settings-panel" data-panel="browser-settings">
@@ -1398,15 +1414,6 @@
             <div class="settings-surface pane">
               <div class="setting">
               <span class="setting-text">
-              <b id="autoCompactTitle">Default automatic compaction</b>
-              <em id="autoCompactHint"></em>
-              </span>
-              <input id="autoCompactTokens" aria-labelledby="autoCompactTitle" class="num" type="number" min="10000" max="4000000" step="10000" />
-              <span class="unit">tokens</span>
-              <span class="sw"><input type="checkbox" id="autoCompact" aria-labelledby="autoCompactTitle" /><i></i></span>
-              </div>
-              <div class="setting">
-              <span class="setting-text">
               <b id="handoffLengthTitle">Handoff length</b>
               <em>Choose how much detail the next chat receives.</em>
               </span>
@@ -1417,13 +1424,6 @@
               </select>
               </div>
               <label class="setting"><span class="setting-text"><b>Include tool results in Compact &amp; Resume</b><em>Keep tool calls and results in the handoff.</em></span><input id="goalIncludeToolCalls" type="checkbox" /></label>
-            </div>
-            <header class="settings-section-head automation-section-head">
-              <div><h2 class="settings-section-title">Context by provider</h2></div>
-            </header>
-            <div class="settings-surface pane">
-              <p class="hint">Blank fields use the default. Browser windows are estimates. API windows are capped by the selected model.</p>
-              <div id="providerContextSettings"></div>
             </div>
             <details class="settings-advanced">
               <summary>Handoff prompt</summary>
@@ -1554,7 +1554,7 @@
                   <div class="setting"><span class="setting-text"><b id="goalBackendTitle">Goal follow-ups</b><em>Continue until the objective is complete.</em></span><select id="goalBackend" aria-labelledby="goalBackendTitle"><option value="chatgpt">Separate chat on the same provider</option><option value="api">API</option><option value="templates">Built-in follow-ups</option></select></div>
                   <div class="setting"><span class="setting-text"><b id="loopBackendTitle">Loop follow-ups</b><em>Repeat until you turn Loop off.</em></span><select id="loopBackend" aria-labelledby="loopBackendTitle"><option value="api">API</option><option value="chatgpt">Separate chat on the same provider</option></select></div>
                   <label class="setting"><span class="setting-text"><b>Plan generation</b><em>Turn a request into a plan you can review.</em></span><select id="planBackend"><option value="chatgpt">Provider chat</option><option value="api">API</option></select></label>
-                  <div class="setting" id="automationApiSettings" hidden><span class="setting-text"><b>API for automation</b><em>Choose the API model and connection for the modes set to API.</em></span><button class="btn" type="button" id="automationApiJump">Configure API</button></div>
+                  <div class="setting" id="automationApiSettings" hidden><span class="setting-text"><b>OpenRouter</b><em>Choose the model and endpoint for API-backed automation.</em></span><button class="btn" type="button" id="automationApiJump">Configure</button></div>
                 </div>
                 <div class="settings-surface pane"><div class="setting"><span class="setting-text"><b>Scheduled checks and cron jobs</b><em>Create and manage scheduled messages in Cron jobs.</em></span><button class="btn" id="automationCronJobsJump" type="button"><i class="ico ph ph-alarm" aria-hidden="true"></i>Open cron jobs</button></div></div>
                 <details class="settings-advanced">
@@ -1669,12 +1669,15 @@
                   <button class="composer-dictation-button" id="dictationButton" type="button" aria-label="Start dictation" aria-pressed="false" aria-describedby="dictationStatus" data-state="idle" title="Start dictation" hidden disabled><i class="ico ph ph-microphone" aria-hidden="true"></i><span class="dictation-recording-dot" aria-hidden="true"></span></button>
                 </div>
                 <div class="context-meter" id="contextMeter">
-                  <button type="button" id="contextMeterButton" aria-label="Estimated session context" aria-expanded="false" aria-controls="contextMeterInfo">
+                  <button type="button" id="contextMeterButton" aria-label="Session context" aria-expanded="false" aria-controls="contextMeterInfo">
                     <svg viewBox="0 0 16 16" aria-hidden="true"><circle class="context-track" cx="8" cy="8" r="6"/><circle id="contextMeterArc" cx="8" cy="8" r="6" stroke-dasharray="0 37.7"/></svg><span id="contextMeterCompact" aria-hidden="true"></span>
                   </button>
-                  <div id="contextMeterInfo" role="dialog" aria-label="Session context · estimated">
-                    <dl class="context-data"><dt>This chat (estimate)</dt><dd id="contextTokens"></dd><dt>OneCode reference</dt><dd id="contextLimit"></dd><dt>Estimated share</dt><dd id="contextPercent"></dd><dt>Compacts automatically at</dt><dd id="contextThreshold"></dd></dl>
-                    <div class="context-progress" role="progressbar" aria-label="Estimated session context" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+                  <div id="contextMeterInfo" role="dialog" aria-label="Session context">
+                    <dl class="context-data">
+                      <dt>Used</dt><dd id="contextTokens"></dd>
+                      <dt>Max</dt><dd id="contextLimit"></dd>
+                    </dl>
+                    <p id="contextThreshold"></p>
                     <button type="button" class="context-action" id="contextDisplay"><i class="ico ph ph-arrows-clockwise" aria-hidden="true"></i><span>Show token values</span></button>
                     <button id="compactSession" class="context-action" type="button" hidden><i class="ico ph ph-copy" aria-hidden="true"></i><span>Compact &amp; resume</span></button>
                     <button id="cancelCompaction" class="context-action" type="button" hidden><i class="ico ph ph-x" aria-hidden="true"></i><span>Cancel compaction</span></button>

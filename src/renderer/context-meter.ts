@@ -39,7 +39,6 @@ export function paintContextMeter(session: SessionSummary | null, config: Config
   const percent = limit > 0 ? Math.round(used / limit * 100) : 0;
   const boundedPercent = Math.min(100, percent);
   arc.setAttribute('stroke-dasharray', `${!showLimit ? 0 : boundedPercent * 0.377} 37.7`);
-  const tokens = () => new Intl.NumberFormat(currentLanguage()).format(used);
   const root = document.getElementById('contextMeter')!;
   const values = root.dataset.display === 'values';
   const compact = document.getElementById('contextMeterCompact');
@@ -49,31 +48,28 @@ export function paintContextMeter(session: SessionSummary | null, config: Config
     ui(compact, 'textContent', () => values || !showLimit ? counts() : `${percent}%`);
   }
   const exact = (value: number) => new Intl.NumberFormat(currentLanguage()).format(value);
-  const autoText = () => pro ? t('Auto-compaction off for Pro') : !auto ? t('Auto-compaction off')
-    : threshold ? t('Auto-compaction at {0} tokens', [exact(threshold)]) : t('Automatic compaction enabled');
-  const description = () => [t('Session context · estimated'), showLimit
-    ? t('{0} / {1} estimated tokens · {2}%', [tokens(), exact(limit), percent])
-    : t('{0} tokens used', [tokens()]), autoText()].join('\n');
-  ui(document.getElementById('contextTokens')!, 'textContent', () => short(used));
-  const limitRow = document.getElementById('contextLimit');
-  if (limitRow) {
-    ui(limitRow, 'textContent', () => showLimit ? short(limit) : '—');
-    const label = limitRow.previousElementSibling;
-    if (label) ui(label, 'textContent', () => api ? t('Effective model context (estimate)') : t('OneCode reference'));
-  }
-  ui(document.getElementById('contextPercent')!, 'textContent', () => showLimit ? String(percent) + '%' : '—');
-  ui(document.getElementById('contextThreshold')!, 'textContent', autoText);
-  const progress = panel.querySelector<HTMLElement>('.context-progress')!;
-  progress.hidden = !showLimit;
-  progress.style.setProperty('--context-used', `${boundedPercent}%`);
-  progress.setAttribute('aria-valuenow', String(boundedPercent));
+  const autoText = () => auto && !pro && threshold
+    ? t('Auto compacts at {0} tokens', [exact(threshold)])
+    : t('No auto compaction set');
+  const description = () => showLimit
+    ? t('{0} / {1} estimated tokens · {2}%', [exact(used), exact(limit), percent])
+    : t('{0} tokens used', [exact(used)]);
+  const usedRow = document.getElementById('contextTokens')!;
+  ui(usedRow, 'textContent', () => short(used));
+  ui(usedRow, 'title', () => exact(used));
+  const limitRow = document.getElementById('contextLimit')!;
+  ui(limitRow, 'textContent', () => showLimit ? short(limit) : '—');
+  ui(limitRow, 'title', () => showLimit ? exact(limit) : '');
+  const thresholdRow = document.getElementById('contextThreshold')!;
+  ui(thresholdRow, 'textContent', autoText);
+  ui(thresholdRow, 'title', autoText);
   const display = document.getElementById('contextDisplay') as HTMLButtonElement;
   ui(display.querySelector('span')!, 'textContent', () => values ? t('Show percentage') : t('Show token values'));
   display.onclick = () => {
     root.dataset.display = values ? 'percent' : 'values';
     paintContextMeter(session, config, composer, provider,apiContext);
   };
-  ui(button, 'aria-label', () => description().replaceAll('\n', '. '));
+  ui(button, 'aria-label', () => [t('Session context'), description(), autoText()].join('. '));
 }
 
 export function initContextMeter(): void {

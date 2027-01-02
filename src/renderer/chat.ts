@@ -6405,10 +6405,6 @@ function wireGoal(save: () => Promise<void>): void {
   });
 }
 
-/**
- * One clause under the row, not a paragraph: what the switch will do, and the fact that
- * the number it fires on is this app's own estimate rather than Gemini's accounting.
- */
 const PROVIDER_CONTEXT_FIELDS = ['contextTokens', 'auto', 'autoTokens'] as const;
 
 function providerContextInputId(provider: ChatProvider, field: keyof ProviderCompactionSettings): string {
@@ -6416,19 +6412,23 @@ function providerContextInputId(provider: ChatProvider, field: keyof ProviderCom
 }
 
 function initProviderContextSettings(): void {
-  const root = $('providerContextSettings');
+  const selectedHost = $('providerContextSettings');
   for (const provider of CHAT_PROVIDERS) {
+    const providerHost = document.querySelector<HTMLElement>('[data-provider-context="' + provider + '"]');
+    const card = document.createElement('div');
+    card.className = 'provider-context';
+    card.id = provider + '-context-settings';
+    card.hidden = !providerHost;
+    const heading = document.createElement('h3');
+    ui(heading, 'textContent', () => providerHost ? t('Context') : t('{0} context', [chatProviderLabel(provider)]));
     const row = document.createElement('div');
-    row.className = 'provider-context-row';
-    const name = document.createElement('b');
-    name.textContent = chatProviderLabel(provider);
-    row.append(name);
+    row.className = 'provider-context-fields';
     for (const field of PROVIDER_CONTEXT_FIELDS) {
-      const label = document.createElement('label');
-      label.className = 'field';
+      const column = document.createElement('div');
+      column.className = 'field';
       const title = field === 'auto' ? 'Auto-compaction' : field === 'contextTokens' ? 'Context limit' : 'Compact at';
-      const caption = document.createElement('span');
-      ui(caption, 'textContent', () => t(title));
+      const label = document.createElement('label');
+      ui(label, 'textContent', () => t(title));
       const control = field === 'auto' ? document.createElement('select') : document.createElement('input');
       if (control instanceof HTMLSelectElement) {
         for (const [value, text] of [['', 'Default'], ['true', 'On'], ['false', 'Off']] as const) {
@@ -6443,10 +6443,12 @@ function initProviderContextSettings(): void {
       }
       control.id = providerContextInputId(provider, field);
       ui(control, 'aria-label', () => chatProviderLabel(provider) + ' · ' + t(title));
-      label.append(caption, control);
-      row.append(label);
+      label.htmlFor = control.id;
+      column.append(label, control);
+      row.append(column);
     }
-    root.append(row);
+    card.append(heading, row);
+    (providerHost ?? selectedHost).append(card);
   }
 }
 
@@ -6576,6 +6578,16 @@ export function chatApply(state: AppState, previous?: Config): void {
     String(config.sessions.storageLimitGiB ?? DEFAULT_RECORDING_STORAGE_GIB),
     previous === undefined ? undefined : String(previous.sessions.storageLimitGiB ?? DEFAULT_RECORDING_STORAGE_GIB)
   );
+  const provider = config.ui.chatProvider ?? DEFAULT_CHAT_PROVIDER;
+  const selectedHost = $('providerContextSettings');
+  selectedHost.hidden = !isBrowserChatProvider(provider);
+  for (const card of selectedHost.children) {
+    (card as HTMLElement).hidden = card.id !== provider + '-context-settings';
+  }
+  if (provider !== previous?.ui.chatProvider) {
+    const disclosure = $(provider + '-context-settings').closest('details');
+    if (disclosure) disclosure.open = true;
+  }
   for (const provider of CHAT_PROVIDERS) {
     for (const field of PROVIDER_CONTEXT_FIELDS) {
       const value = config.compaction.byProvider?.[provider]?.[field];

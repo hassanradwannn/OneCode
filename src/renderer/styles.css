@@ -2429,7 +2429,8 @@ input[readonly] {
 .composer { --hover: color-mix(in srgb, var(--card) 88%, var(--ink)); --control-selected: color-mix(in srgb, var(--card) 94%, var(--ink)); --control-pressed: color-mix(in srgb, var(--card) 82%, var(--ink)); position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto 36px; align-content: end; align-items: center; gap: 8px; width: calc(100% - 48px); max-width: 860px; margin: 14px auto 24px; border: 1px solid var(--composer-edge); border-radius: 22px; background: var(--card); padding: 14px 12px 10px; }
 /* Keep the upstream resting optical center independent of a growing draft. */
 #timelineEmpty { position: absolute; top: calc(50% - var(--welcome-resting-composer) / 2 + 1em + 8px - 5vh); left: 24px; right: 24px; min-height: 0; margin: 0; padding: 0; transform: translateY(-50%); pointer-events: none; }
-.composer.is-resizing { overflow: clip; will-change: height; }
+.composer.is-resizing { will-change: height; }
+.composer.is-resizing:not(:has(.context-meter.pinned)) { overflow: clip; }
 /* Skills library and selection design adapted from igorbelchior86's #260. */
 .composer-selected-skills { grid-column: 1 / -1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 2px 8px; min-width: 0; }
 .composer-selected-skills[hidden] { display: none; }
@@ -3680,11 +3681,11 @@ select option:hover, select option:focus { background: var(--hover); outline: no
 select option:checked { background: color-mix(in srgb, var(--accent) 16%, var(--card)); }
 select option:disabled { color: var(--soft); opacity: .55; }
 select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink); }
-:is(#defaultChatModel, #defaultChatReasoning, #workerModel, #workerReasoning, #helperModel, #helperReasoning)::picker(select) {
+:is(#chatProvider, #setupChatProvider, #defaultChatModel, #defaultChatReasoning, #workerModel, #workerReasoning, #helperModel, #helperReasoning)::picker(select) {
   width: max-content; min-width: anchor-size(width); max-width: min(260px, calc(100vw - 24px));
   left: auto; right: anchor(right);
 }
-:is(#defaultChatModel, #defaultChatReasoning, #workerModel, #workerReasoning, #helperModel, #helperReasoning) option {
+:is(#chatProvider, #setupChatProvider, #defaultChatModel, #defaultChatReasoning, #workerModel, #workerReasoning, #helperModel, #helperReasoning) option {
   white-space: nowrap; overflow-wrap: normal;
 }
 
@@ -4339,14 +4340,18 @@ select option::checkmark { order: 1; margin-inline-start: auto; color: var(--ink
 #contextMeterButton:hover { background: var(--hover); }
 #contextMeterButton svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; transform: rotate(-90deg); }
 .context-track { opacity: .35; }
-#contextMeterInfo { display: none; position: absolute; z-index: 30; bottom: calc(100% + 8px); right: 0; width: 310px; max-width: calc(100vw - 32px); padding: 14px 8px 8px; border: 1px solid var(--edge); border-radius: 12px; background: var(--popover, var(--card)); color: var(--ink); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.6; box-shadow: 0 8px 24px #0003; text-align: left; }
+#contextMeterInfo { display: none; position: absolute; z-index: 30; bottom: calc(100% + 8px); right: 0; width: max-content; min-width: min(15rem, calc(100vw - 32px)); max-width: calc(100vw - 32px); padding: 10px 8px 8px; border: 1px solid var(--edge); border-radius: 12px; background: var(--popover, var(--card)); color: var(--ink); font-size: calc(12px * var(--text-scale, 1)); line-height: 1.6; box-shadow: 0 8px 24px #0003; text-align: left; }
 .context-meter.pinned #contextMeterInfo { display: block; animation: surface-in 140ms ease-out; }
-.context-data { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; margin: 0 8px; font-size: calc(12px * var(--text-scale, 1)); }
+.context-data { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content); gap: 4px 12px; margin: 0 8px; }
 .context-data dt { color: var(--soft); }
 .context-data dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.context-progress { height: 5px; margin: 16px 8px 10px; overflow: hidden; border-radius: 3px; background: var(--edge); }
-.context-progress span { display: block; width: var(--context-used, 0%); height: 100%; background: var(--accent); }
-.context-action { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+#contextThreshold, #sessionControlStatus { margin: 0 8px; color: var(--soft); }
+#contextThreshold { padding: 8px 0; margin-top: 7px; border-top: 1px solid var(--line); }
+#sessionControlStatus { padding-top: 5px; }
+#sessionControlStatus:empty { display: none; }
+#contextMeterInfo :is(dt, dd, p, .context-action > span) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-action { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.context-action .ico { flex: none; }
 .context-action:disabled { opacity: .45; cursor: default; }
 .context-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .queue-delivery { flex-shrink: 0; font-size: calc(11px * var(--text-scale, 1)); padding: 3px 7px; }

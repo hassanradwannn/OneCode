@@ -4,11 +4,11 @@ OneCode connects AI providers to local files, commands, MCP plugins, skills and 
 
 ## Install and set up
 
-**Latest Stable [OneCode 2.0.4](https://github.com/hassanradwannn/OneCode/releases/tag/v2.0.4)** · [Release notes](docs/release-notes/v2.0.4.md) · [SHA-256 checksums](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.4/SHA256SUMS.txt)
+**Latest Stable [OneCode 2.0.5](https://github.com/hassanradwannn/OneCode/releases/tag/v2.0.5)** · [Release notes](docs/release-notes/v2.0.5.md) · [SHA-256 checksums](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.5/SHA256SUMS.txt)
 
-- **Windows x64** [Installer](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.4/OneCode-Setup-x64.exe)
-- **macOS 13.5 or later** [Apple Silicon DMG](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.4/OneCode-macOS-arm64.dmg) · [Intel DMG](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.4/OneCode-macOS-x64.dmg)
-- **Linux x64** [AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.4/OneCode-Linux-x64.AppImage) · [DEB](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.4/OneCode-Linux-x64.deb)
+- **Windows x64** [Installer](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.5/OneCode-Setup-x64.exe)
+- **macOS 13.5 or later** [Apple Silicon DMG](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.5/OneCode-macOS-arm64.dmg) · [Intel DMG](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.5/OneCode-macOS-x64.dmg)
+- **Linux x64** [AppImage](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.5/OneCode-Linux-x64.AppImage) · [DEB](https://github.com/hassanradwannn/OneCode/releases/download/v2.0.5/OneCode-Linux-x64.deb)
 
 Already using OneCode? Open **Settings → General → Check for updates**.
 
